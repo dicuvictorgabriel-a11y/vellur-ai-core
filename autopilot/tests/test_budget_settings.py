@@ -151,3 +151,13 @@ def test_total_budget_cap_enforced_across_months_and_server_ceiling(tmp_path):
     b.record_provider_charge("vastai", "now-1", 0.15, t_now)
     st2 = b.status(settings.get(), None, t_now)
     assert st2["exhausted"] is True and st2["total_cap_exhausted"] is True
+
+
+def test_ui_material_setting_validated(parts):
+    db, settings, b = parts
+    for ok in ("", "glass", "aluminium:60:35:55:40", "resin:100:0:5:100"):
+        settings.update({"ui_material": ok})
+        assert settings.get()["ui_material"] == ok
+    for bad in ("Glass", "glass:101", "glass:1:2:3:4:5", "x", "glass;drop", "glass:-1"):
+        with pytest.raises(SettingsError):
+            settings.update({"ui_material": bad})

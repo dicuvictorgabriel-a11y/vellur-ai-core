@@ -1,7 +1,8 @@
-import { Checkbox, Select, SelectItem } from "@carbon/react";
+import { Button, Checkbox, Select, SelectItem, Slider } from "@carbon/react";
 import { Checkmark } from "@carbon/icons-react";
 import { PageHeader, SectionTitle } from "../components/Ui";
 import { THEMES, useTheme } from "../theme";
+import { DEFAULT_MATERIAL, MATERIALS, formatMaterial, parseMaterial, useMaterial, type MaterialPrefs } from "../material";
 
 export function ThemeStudio() {
   const { theme, preference, system, setTheme, setSystem, setFollowSystem } = useTheme();
@@ -15,8 +16,9 @@ export function ThemeStudio() {
       <PageHeader
         kicker="NOVA · System"
         title="Theme Studio"
-        description="Ten complete Carbon token sets. The choice is stored in the nova_theme cookie for the first paint and in the controller setting for every device."
+        description="Colour and material are independent: pick any of the ten palettes, then any material. Changes apply live everywhere and are saved for every device."
       />
+      <MaterialStudio />
       <div className="nova-card nova-theme-controls">
         <Checkbox
           id="follow-system"
@@ -49,6 +51,7 @@ export function ThemeStudio() {
           </div>
         ) : null}
       </div>
+      <h2 className="nova-studio-heading">Colour palette</h2>
       {(["nova", "carbon"] as const).map((group) => (
         <section key={group}>
           <SectionTitle hint={group === "nova" ? "Original NOVA token sets" : "Official IBM Carbon themes"}>
@@ -90,5 +93,84 @@ export function ThemeStudio() {
         <code>ui_theme</code> server setting, so every NOVA screen stays visually aligned.
       </p>
     </div>
+  );
+}
+
+
+const KNOBS: Array<{ key: keyof Omit<MaterialPrefs, "id">; label: string; help: string }> = [
+  { key: "intensity", label: "Depth", help: "Strength of light, gradients and shadows" },
+  { key: "transparency", label: "Transparency", help: "How much ambient light shows through glass, polymer and resin" },
+  { key: "edge", label: "Edge light", help: "Top highlights and accent rims" },
+  { key: "texture", label: "Texture", help: "Brushing and grain" },
+];
+
+function MaterialStudio() {
+  const { material, setMaterial, reset } = useMaterial();
+  const saved = formatMaterial(material);
+  const isDefault = saved === formatMaterial(DEFAULT_MATERIAL);
+  return (
+    <section className="nova-material-studio" aria-label="Material">
+      <h2 className="nova-studio-heading">Material</h2>
+      <div className="nova-material-grid" role="radiogroup" aria-label="Materials">
+        {MATERIALS.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            role="radio"
+            aria-checked={material.id === item.id}
+            className={`nova-material-card${material.id === item.id ? " is-active" : ""}`}
+            data-material-swatch={item.id}
+            onClick={() => setMaterial({ id: item.id })}
+          >
+            <span className="nova-material-swatch" data-material-swatch={item.id} aria-hidden="true" />
+            <strong>{item.name}</strong>
+            <small>{item.note}</small>
+            {material.id === item.id ? <Checkmark className="nova-theme-check" size={16} /> : null}
+          </button>
+        ))}
+      </div>
+      {material.id !== "flat" ? (
+        <div className="nova-card nova-material-knobs">
+          {KNOBS.map((knob) => (
+            <Slider
+              key={knob.key}
+              id={`mat-${knob.key}`}
+              labelText={`${knob.label} — ${knob.help}`}
+              min={0}
+              max={100}
+              step={5}
+              value={material[knob.key]}
+              hideTextInput
+              onChange={({ value }: { value: number }) => setMaterial({ [knob.key]: value }, false)}
+              onRelease={({ value }: { value: number }) => setMaterial({ [knob.key]: value })}
+            />
+          ))}
+          <div className="nova-actions">
+            <Button kind="ghost" size="sm" disabled={isDefault} onClick={reset}>
+              Reset material to default
+            </Button>
+            <Button
+              kind="ghost"
+              size="sm"
+              onClick={() => void navigator.clipboard?.writeText(saved).catch(() => undefined)}
+              title="Copy this material recipe to reuse or share it"
+            >
+              Copy recipe
+            </Button>
+            <Button
+              kind="ghost"
+              size="sm"
+              onClick={() => {
+                const text = window.prompt("Paste a material recipe, e.g. glass:70:50:60:20");
+                if (text) setMaterial(parseMaterial(text.trim()));
+              }}
+            >
+              Paste recipe
+            </Button>
+            <code className="nova-material-recipe">{saved}</code>
+          </div>
+        </div>
+      ) : null}
+    </section>
   );
 }

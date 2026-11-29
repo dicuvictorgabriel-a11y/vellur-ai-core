@@ -11,6 +11,8 @@ export default defineConfig({
   use: {
     baseURL: process.env.NOVA_URL || "http://127.0.0.1:5173",
     trace: "off",
+    // Optional: point at a preinstalled Chromium (sandboxes without `playwright install`).
+    ...(process.env.PW_CHROMIUM ? { launchOptions: { executablePath: process.env.PW_CHROMIUM } } : {}),
     screenshot: "only-on-failure",
   },
   webServer: [
