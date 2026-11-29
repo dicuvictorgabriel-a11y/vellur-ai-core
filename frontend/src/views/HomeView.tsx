@@ -1,279 +1,311 @@
-import { Button, Tag } from "@carbon/react";
-import { Add, ArrowRight, Bot, Chat, Meter, Money, Play } from "@carbon/icons-react";
+import { useMemo, useState } from "react";
+import {
+  ArrowRight,
+  Bot,
+  Chat,
+  ChevronDown,
+  Close,
+  Folder,
+  Meter,
+  Money,
+  Activity as ActivityIcon,
+  Send,
+  Dashboard,
+} from "@carbon/icons-react";
 import { api } from "../api/client";
-import type { AgentTask } from "../api/types";
+import type { Status } from "../api/types";
+import { classifyTasks, formatAcked, parseAcked, taskTitle, type AttentionItem } from "../attention";
 import { Pearl, greeting, useIdentity } from "../components/Pearl";
-import { EmptyState, LoadError, Loading, PageHeader, SectionTitle, Stat } from "../components/Ui";
+import { Loading } from "../components/Ui";
+import { setHandoff } from "../handoff";
 import { useAsync } from "../hooks";
+import { RUNNING_STATES, useLive } from "../live";
 import { navigate } from "../router";
-import { dateTime, duration, money, num, percent, tagType, timeAgo } from "../utils";
+import { duration, money, percent, timeAgo } from "../utils";
 
-type Task = AgentTask;
+export function HomeView() {
+  const identity = useIdentity();
+  const live = useLive();
+  const costs = useAsync(() => api.costs(), []);
+  const conversations = useAsync(() => api.conversations(), []);
+  const timeline = useAsync(() => api.timeline("limit=6"), []);
+  const projects = useAsync(() => api.projects(), []);
+  const [ackOverride, setAckOverride] = useState<Set<number> | null>(null);
 
-const RUNNING = new Set(["running", "working", "started", "publishing", "cancelling", "queued"]);
-const FAILED = new Set(["failed", "timeout", "over_budget"]);
+  const acked = ackOverride ?? parseAcked(live.status?.settings?.ui_attention_ack);
+  const tasks = live.agent?.tasks ?? [];
+  const items = useMemo(() => classifyTasks(tasks, acked), [tasks, acked]);
+  const s = live.status;
 
-/** Groups real task records by what the owner should do next. Nothing is inferred beyond the stored fields. */
-function classify(task: Task): { kind: string; label: string; detail: string; tone: "ok" | "warn" | "bad" | "info" } | null {
-  const state = String(task.state || "");
-  if (RUNNING.has(state)) return { kind: "running", label: "Running", detail: "The agent is working on it", tone: "ok" };
-  if (FAILED.has(state)) return { kind: "failed", label: "Needs a decision", detail: String(task.error || "The run stopped before finishing"), tone: "bad" };
-  if (state === "done" && Number(task.files_changed || 0) > 0 && !task.pr_url)
-    return { kind: "review", label: "Ready to review", detail: `${task.files_changed} changed files, not published yet`, tone: "warn" };
-  if (state === "done" && task.pr_url) return { kind: "published", label: "Pull request open", detail: "Merge it on GitHub, then approve the release", tone: "info" };
-  return null;
+  const acknowledge = (id: number) => {
+    const next = new Set(acked);
+    next.add(id);
+    setAckOverride(next);
+    void api.updateSettings({ ui_attention_ack: formatAcked(next) }).catch(() => setAckOverride(null));
+  };
+
+  if (live.loading && !s) return <Loading label="Reading controller state" />;
+
+  return (
+    <div className="nova-view mc">
+      <header className="mc-head">
+        <span className="n-eyebrow"><span className="mc-rule" />Mission Control</span>
+        <h1 className="n-title">{greeting(identity.name)}</h1>
+        <p className="n-sub">Your AI development and production workspace.</p>
+      </header>
+
+      <div className="mc-grid">
+        <section className="mc-kpis" aria-label="System at a glance">
+          {s ? <Kpis status={s} tasks={tasks.length} running={tasks.filter((t) => RUNNING_STATES.has(String(t.state))).length} /> : null}
+        </section>
+
+        <Composer seed={identity.seed} available={Boolean(live.agent?.available)} why={String(live.agent?.why || "")} />
+
+        <Attention items={items} loading={live.loading && !live.agent} onAck={acknowledge} />
+
+        <section className="n-panel mc-panel mc-continue" aria-label="Continue">
+          <div className="nova-sectiontitle"><h2>Continue</h2><span><a href="#/chat">All conversations</a></span></div>
+          <ul className="n-list">
+            {(conversations.data?.conversations ?? []).slice(0, 3).map((c) => (
+              <li key={`c${c.id}`}>
+                <a className="n-row" href={`#/chat/${c.id}`}>
+                  <span className="n-icon-badge"><Chat size={16} /></span>
+                  <span className="n-row-main"><strong>{c.title || `Conversation ${c.id}`}</strong><small>Conversation · {timeAgo(c.updated)}</small></span>
+                  <ArrowRight size={16} className="mc-go" />
+                </a>
+              </li>
+            ))}
+            {[...tasks]
+              .sort((a, b) => Number(b.updated || 0) - Number(a.updated || 0))
+              .slice(0, 2)
+              .map((t) => (
+                <li key={`t${t.id}`}>
+                  <a className="n-row" href={`#/agent/${t.id}`}>
+                    <span className="n-icon-badge"><Bot size={16} /></span>
+                    <span className="n-row-main"><strong>{taskTitle(t)}</strong><small>Agent task · {t.state} · {timeAgo(t.updated)}</small></span>
+                    <ArrowRight size={16} className="mc-go" />
+                  </a>
+                </li>
+              ))}
+          </ul>
+          {!conversations.loading && !(conversations.data?.conversations ?? []).length && !tasks.length ? (
+            <p className="n-empty-line">Nothing to continue yet. Start a conversation or give the agent a task.</p>
+          ) : null}
+          {(projects.data?.projects ?? []).length ? (
+            <>
+              <div className="nova-sectiontitle mc-subtitle"><h2>Projects</h2><span><a href="#/project">All projects</a></span></div>
+              <div className="mc-projects">
+                {(projects.data?.projects ?? []).slice(0, 4).map((p) => (
+                  <a key={p.repo} className="mc-project n-control" href={`#/project/${encodeURIComponent(p.repo)}`}>
+                    <Folder size={16} />
+                    <span><strong>{p.name}</strong><small>{p.tasks} task{p.tasks === 1 ? "" : "s"} · {timeAgo(p.updated)}</small></span>
+                  </a>
+                ))}
+              </div>
+            </>
+          ) : null}
+        </section>
+
+        <SpendPanel days={costs.data?.by_day ?? []} budget={s?.budget} loading={costs.loading && !costs.data} />
+
+        <section className="n-panel mc-panel mc-activity" aria-label="Recent activity">
+          <div className="nova-sectiontitle"><h2>Recent activity</h2><span><a href="#/activity">Activity</a></span></div>
+          {timeline.loading && !timeline.data ? <Loading label="Reading activity" /> : null}
+          <ul className="mc-feed">
+            {(timeline.data?.events ?? []).slice(0, 6).map((e) => (
+              <li key={e.id}>
+                <span className={`n-dot ${e.outcome === "failed" ? "is-bad" : e.outcome === "done" || e.outcome === "completed" ? "is-ok" : "is-accent"}`} />
+                <span className="mc-feed-text">{e.title}</span>
+                <time>{timeAgo(e.occurred_at)}</time>
+              </li>
+            ))}
+          </ul>
+          {!timeline.loading && !(timeline.data?.events ?? []).length ? <p className="n-empty-line">No activity recorded yet.</p> : null}
+        </section>
+      </div>
+    </div>
+  );
 }
 
-function Attention({ tasks, loading }: { tasks: Task[]; loading: boolean }) {
-  const items = [...tasks]
-    .sort((a, b) => Number(b.updated ?? 0) - Number(a.updated ?? 0))
-    .map((task) => ({ task, c: classify(task) }))
-    .filter((x): x is { task: Task; c: NonNullable<ReturnType<typeof classify>> } => x.c !== null);
-  const order = ["failed", "review", "running", "published"];
-  items.sort((a, b) => order.indexOf(a.c.kind) - order.indexOf(b.c.kind));
-  const shown = items.slice(0, 4);
+function Kpis({ status: s, tasks, running }: { status: Status; tasks: number; running: number }) {
+  const session = s.session;
+  const pct = Math.min(100, Math.max(0, Number(s.budget.percent) || 0));
   return (
-    <section className="nova-attention" aria-label="Needs your attention">
-      <h2 className="nova-attention-title">{shown.length ? "Needs your attention" : "All clear"}</h2>
-      {loading ? <Loading label="Reading agent tasks" /> : null}
-      {!loading && shown.length === 0 ? (
-        <p className="nova-note">Nothing is running or waiting for you. Start a conversation or give the agent a task.</p>
-      ) : null}
-      <div className="nova-attention-grid">
-        {shown.map(({ task, c }) => (
-          <a key={task.id} href={`#/agent/${task.id}`} className={`nova-attention-item is-${c.tone}`}>
-            <span className="nova-attention-state">{c.label}</span>
-            <strong>{task.title || task.prompt || `Task ${task.id}`}</strong>
-            <small>{c.detail}</small>
-            <small className="nova-attention-meta">
-              {task.repo || "no repository"} · {timeAgo(task.updated)}
-            </small>
-          </a>
-        ))}
+    <>
+      <a className="n-tile is-feature mc-kpi" href="#/gpu">
+        <span className="mc-kpi-head"><Dashboard size={16} />Controller</span>
+        <strong className="mc-kpi-value">
+          <span className={`n-dot ${s.phase === "offline" ? "is-bad" : "is-ok"}`} />
+          {s.phase.charAt(0).toUpperCase() + s.phase.slice(1)}
+        </strong>
+        <span className="mc-kpi-sub">{s.live_mode ? "Live actions enabled" : "Dry run · paid starts blocked"}</span>
+      </a>
+      <a className="n-tile mc-kpi" href="#/gpu">
+        <span className="mc-kpi-head"><Meter size={16} />GPU session</span>
+        <strong className="mc-kpi-value">{session ? String(session.gpu || session.provider || "Active") : "None"}</strong>
+        <span className="mc-kpi-sub">
+          {session ? `${duration(s.idle_shutdown_in_s)} to idle stop` : s.provider.display}
+        </span>
+      </a>
+      <a className="n-tile mc-kpi" href="#/costs">
+        <span className="mc-kpi-head"><Money size={16} />Month spend</span>
+        <strong className="mc-kpi-value n-num">{money(s.budget.total_usd)}</strong>
+        <span className="n-progress" aria-label={`${percent(pct)} of the monthly budget`}><span style={{ width: `${pct}%` }} /></span>
+        <span className="mc-kpi-sub">{percent(pct)} of {money(s.budget.budget_usd, 0)}</span>
+      </a>
+      <a className="n-tile mc-kpi" href="#/agent">
+        <span className="mc-kpi-head"><Bot size={16} />Agent tasks</span>
+        <strong className="mc-kpi-value n-num">{tasks}</strong>
+        <span className="mc-kpi-sub">{running ? `${running} running now` : "None running"}</span>
+      </a>
+    </>
+  );
+}
+
+function Composer({ seed, available, why }: { seed: number; available: boolean; why: string }) {
+  const [text, setText] = useState("");
+  const go = (target: "chat" | "task") => {
+    const value = text.trim();
+    if (value) setHandoff(target, { text: value, source: "Mission Control" });
+    navigate(target === "chat" ? "chat/new" : "agent/new");
+  };
+  return (
+    <section className="n-panel mc-composer" aria-label="Ask NOVA or delegate a task">
+      <div className="mc-orb">{seed ? <Pearl seed={seed} /> : <span className="mc-orb-blank" />}</div>
+      <strong className="mc-composer-name">NOVA</strong>
+      <span className="mc-composer-role">AI development agent</span>
+      <span className="n-chip mc-ready" title={available ? "" : why}>
+        <span className={`n-dot ${available ? "is-ok" : "is-warn"}`} />
+        {available ? "Ready" : "Agent unavailable"}
+      </span>
+      <div className="mc-input n-control">
+        <textarea
+          id="mc-composer-input"
+          aria-label="Ask anything or describe a task"
+          placeholder="Ask anything or give me a task…"
+          rows={3}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) go("chat");
+          }}
+        />
+        <div className="mc-input-actions">
+          <button type="button" className="n-btn is-sm" onClick={() => go("task")}>
+            <Bot size={16} /> Delegate to agent
+          </button>
+          <button type="button" className="n-btn is-sm is-primary" onClick={() => go("chat")} aria-label="Ask in chat">
+            <Send size={16} /> Ask
+          </button>
+        </div>
       </div>
     </section>
   );
 }
 
-export function HomeView() {
-  const identity = useIdentity();
-  const status = useAsync(() => api.status(), []);
-  const agent = useAsync(() => api.agent(), []);
-  const projects = useAsync(() => api.projects(), []);
-  const release = useAsync(() => api.release(), []);
-
-  if (status.loading && !status.data) return <Loading label="Reading controller state" />;
-  if (status.error && !status.data) return <LoadError message={status.error} onRetry={status.reload} />;
-
-  const s = status.data!;
-  const tasks = agent.data?.tasks ?? [];
-  const running = tasks.filter((task) => ["running", "working", "started"].includes(String(task.state))).length;
-  const recent = [...tasks].sort((a, b) => Number(b.updated ?? 0) - Number(a.updated ?? 0)).slice(0, 5);
-  const session = s.session;
-
+function Attention({ items, loading, onAck }: { items: AttentionItem[]; loading: boolean; onAck: (id: number) => void }) {
+  const [open, setOpen] = useState<number | null>(null);
+  const [showHistory, setShowHistory] = useState(false);
+  const now = items.filter((i) => i.group !== "history");
+  const history = items.filter((i) => i.group === "history");
+  const counts = {
+    active: now.filter((i) => i.group === "active").length,
+    review: now.filter((i) => i.group === "review").length,
+    failure: now.filter((i) => i.group === "failure").length,
+  };
   return (
-    <div className="nova-view">
-      <div className="nova-hero">
-        {identity.seed ? <Pearl seed={identity.seed} /> : null}
-        <PageHeader
-          kicker="NOVA · Mission control"
-          title={greeting(identity.name)}
-        description="What needs you first, then everything that is running. Press Ctrl K (or Search) to go anywhere."
-        actions={
-          <>
-            <Button kind="primary" renderIcon={Chat} onClick={() => navigate("chat")}>
-              New conversation
-            </Button>
-            <Button kind="tertiary" renderIcon={Add} onClick={() => navigate("agent/new")}>
-              Give the agent a task
-            </Button>
-          </>
-        }
-        />
+    <section className="n-panel mc-panel mc-attention" aria-label="Needs you">
+      <div className="nova-sectiontitle">
+        <h2>{now.length ? "Needs you" : "All clear"}</h2>
+        <span className="mc-attn-counts">
+          {counts.active ? <span className="n-chip"><span className="n-dot is-ok is-live" />{counts.active} running</span> : null}
+          {counts.review ? <span className="n-chip"><span className="n-dot is-warn" />{counts.review} to review</span> : null}
+          {counts.failure ? <span className="n-chip"><span className="n-dot is-bad" />{counts.failure} failed</span> : null}
+        </span>
       </div>
-
-      <Attention tasks={tasks} loading={agent.loading && !agent.data} />
-
-      <section className="nova-stat-grid" aria-label="System at a glance">
-        <Stat
-          label="Controller"
-          value={<Tag type={tagType(s.phase)}>{s.phase}</Tag>}
-          detail={s.live_mode ? "Live actions enabled" : "Dry run — no paid starts"}
-          tone={s.phase === "offline" ? "bad" : "ok"}
-        />
-        <Stat
-          label="GPU session"
-          value={session ? String(session.gpu || session.provider || "active") : "None"}
-          detail={
-            session
-              ? `${duration(s.idle_shutdown_in_s)} to idle stop · ${money(session.price_per_hour ?? session.rate_usd_per_hour, 2)}/h`
-              : s.provider.display
-          }
-          tone={session ? "ok" : "warn"}
-        />
-        <Stat
-          label="Month spend"
-          value={money(s.budget.total_usd)}
-          detail={`${percent(s.budget.percent)} of ${money(s.budget.budget_usd, 0)} · ${money(s.budget.remaining_usd)} left`}
-          tone={s.budget.percent > 85 ? "bad" : "accent"}
-        />
-        <Stat label="Agent tasks" value={num(tasks.length)} detail={`${running} running now`} tone={running ? "ok" : undefined} />
-      </section>
-
-      <div className="nova-columns">
-        <section className="nova-card nova-span-2">
-          <SectionTitle hint={<a href="#/agent">All tasks</a>}>Agent work</SectionTitle>
-          {agent.error ? <LoadError message={agent.error} onRetry={agent.reload} /> : null}
-          {recent.length === 0 ? (
-            <EmptyState
-              title="No agent tasks yet"
-              detail="Describe a change; the agent runs in an isolated workspace and reports files, tests and outcome."
-              action={
-                <Button size="sm" renderIcon={Play} onClick={() => navigate("agent/new")}>
-                  Start a task
-                </Button>
-              }
-            />
-          ) : (
-            <ul className="nova-list">
-              {recent.map((task) => (
-                <li key={task.id}>
-                  <a href={`#/agent/${task.id}`} className="nova-list-row">
-                    <span className="nova-list-main">
-                      <strong>{task.prompt || `Task ${task.id}`}</strong>
-                      <small>
-                        {task.repo || "no repository"} · {timeAgo(task.updated)}
-                      </small>
-                    </span>
-                    <Tag type={tagType(task.state)}>{task.state || "unknown"}</Tag>
-                    {task.outcome ? <Tag type={tagType(task.outcome)}>{task.outcome}</Tag> : null}
-                    <ArrowRight size={16} />
-                  </a>
-                </li>
+      {loading ? <Loading label="Reading agent tasks" /> : null}
+      {!loading && !now.length ? (
+        <p className="n-empty-line">Nothing is running or waiting for you.</p>
+      ) : null}
+      <ul className="n-list mc-attn-list">
+        {now.slice(0, 5).map((item) => (
+          <AttentionRow key={item.task.id} item={item} open={open === item.task.id} onToggle={() => setOpen(open === item.task.id ? null : item.task.id)} onAck={onAck} />
+        ))}
+      </ul>
+      {history.length ? (
+        <div className="mc-history">
+          <button type="button" className="mc-history-toggle" aria-expanded={showHistory} onClick={() => setShowHistory(!showHistory)}>
+            <ChevronDown size={16} className={showHistory ? "is-open" : undefined} />
+            {history.length} older or acknowledged item{history.length === 1 ? "" : "s"}
+          </button>
+          {showHistory ? (
+            <ul className="n-list mc-attn-list is-history">
+              {history.slice(0, 12).map((item) => (
+                <AttentionRow key={item.task.id} item={item} open={open === item.task.id} onToggle={() => setOpen(open === item.task.id ? null : item.task.id)} />
               ))}
             </ul>
-          )}
-        </section>
+          ) : null}
+        </div>
+      ) : null}
+    </section>
+  );
+}
 
-        <section className="nova-card">
-          <SectionTitle hint={<a href="#/gpu">GPU</a>}>Inference</SectionTitle>
-          <dl className="nova-kv">
-            <div>
-              <dt>Provider</dt>
-              <dd>{s.provider.display}</dd>
-            </div>
-            <div>
-              <dt>Requests in flight</dt>
-              <dd>{s.inflight}</dd>
-            </div>
-            <div>
-              <dt>Queued</dt>
-              <dd>{s.queued}</dd>
-            </div>
-            <div>
-              <dt>Idle policy</dt>
-              <dd>{s.settings.idle_timeout_min ?? "—"} min</dd>
-            </div>
-            <div>
-              <dt>Protected until</dt>
-              <dd>{s.protected_until ? dateTime(s.protected_until) : "—"}</dd>
-            </div>
-            <div>
-              <dt>Explain</dt>
-              <dd>{s.explain || "—"}</dd>
-            </div>
-          </dl>
-          <Button kind="tertiary" size="sm" renderIcon={Meter} onClick={() => navigate("gpu")}>
-            Open GPU control
-          </Button>
-        </section>
-
-        <section className="nova-card">
-          <SectionTitle hint={<a href="#/project">Projects</a>}>Projects</SectionTitle>
-          {projects.data?.projects.length ? (
-            <ul className="nova-list compact">
-              {projects.data.projects.slice(0, 5).map((project) => (
-                <li key={project.repo}>
-                  <a className="nova-list-row" href={`#/project/${encodeURIComponent(project.repo)}`}>
-                    <span className="nova-list-main">
-                      <strong>{project.name}</strong>
-                      <small>
-                        {project.tasks} tasks · {project.knowledge ?? 0} knowledge records
-                      </small>
-                    </span>
-                    <ArrowRight size={16} />
-                  </a>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <EmptyState title="No projects yet" detail="Projects appear after the first agent task or knowledge record." />
-          )}
-        </section>
-
-        <section className="nova-card nova-span-2">
-          <SectionTitle hint={<a href="#/costs">Costs</a>}>Money this month</SectionTitle>
-          <div className="nova-money">
-            <div>
-              <span>Total</span>
-              <strong>{money(s.budget.total_usd)}</strong>
-            </div>
-            <div>
-              <span>Confirmed</span>
-              <strong>{money(s.budget.confirmed_usd)}</strong>
-            </div>
-            <div>
-              <span>Estimated</span>
-              <strong>{money(s.budget.estimated_unconfirmed_usd)}</strong>
-            </div>
-            <div>
-              <span>Remaining</span>
-              <strong>{money(s.budget.remaining_usd)}</strong>
-            </div>
-          </div>
-          <div className="nova-meter" aria-label={`${percent(s.budget.percent)} of budget used`}>
-            <span style={{ width: `${Math.min(100, Math.max(0, s.budget.percent))}%` }} />
-          </div>
-          <div className="nova-row">
-            <Button kind="ghost" size="sm" renderIcon={Money} onClick={() => navigate("costs")}>
-              Cost ledger
-            </Button>
-            <Button kind="ghost" size="sm" renderIcon={Bot} onClick={() => navigate("models")}>
-              Model routes
-            </Button>
-          </div>
-        </section>
-
-        <section className="nova-card">
-          <SectionTitle hint={<a href="#/activity">Activity</a>}>Release</SectionTitle>
-          {release.data ? (
-            <dl className="nova-kv">
-              <div>
-                <dt>Installed</dt>
-                <dd>{release.data.installed || "not reported"}</dd>
-              </div>
-              <div>
-                <dt>Approved</dt>
-                <dd>{release.data.approved || "no pending approval"}</dd>
-              </div>
-              <div>
-                <dt>Branch</dt>
-                <dd>
-                  {release.data.repo} · {release.data.branch}
-                </dd>
-              </div>
-              <div>
-                <dt>Latest</dt>
-                <dd>{release.data.latest?.message || release.data.error || "GitHub not checked"}</dd>
-              </div>
-            </dl>
-          ) : release.loading ? (
-            <Loading label="Checking release" />
-          ) : (
-            <LoadError message={release.error} onRetry={release.reload} />
-          )}
-        </section>
+function AttentionRow({ item, open, onToggle, onAck }: { item: AttentionItem; open: boolean; onToggle: () => void; onAck?: (id: number) => void }) {
+  const t = item.task;
+  return (
+    <li className={`mc-attn is-${item.tone}`}>
+      <div className="mc-attn-line">
+        <a className="n-row" href={`#/agent/${t.id}`}>
+          <span className={`n-dot is-${item.tone}${item.group === "active" ? " is-live" : ""}`} />
+          <span className="n-row-main">
+            <strong>{taskTitle(t)}</strong>
+            <small>
+              <b>{item.label}</b> · {item.summary} · {timeAgo(t.updated)}
+            </small>
+          </span>
+        </a>
+        {item.raw ? (
+          <button type="button" className="n-btn is-ghost is-icon is-sm" aria-expanded={open} onClick={onToggle} aria-label="Technical details">
+            <ActivityIcon size={16} />
+          </button>
+        ) : null}
+        {onAck && item.group !== "active" ? (
+          <button type="button" className="n-btn is-ghost is-icon is-sm" onClick={() => onAck(t.id)} aria-label={`Dismiss ${taskTitle(t)}`} title="Dismiss (stays in history)">
+            <Close size={16} />
+          </button>
+        ) : null}
       </div>
-    </div>
+      {open && item.raw ? <pre className="mc-attn-raw n-quiet">{item.raw}</pre> : null}
+    </li>
+  );
+}
+
+function SpendPanel({ days, budget, loading }: { days: Array<{ day: string; cost_usd: number; requests: number }>; budget?: Status["budget"]; loading: boolean }) {
+  const series = days.slice(-31);
+  const max = Math.max(0.01, ...series.map((d) => d.cost_usd));
+  const total = series.reduce((sum, d) => sum + d.cost_usd, 0);
+  const requests = series.reduce((sum, d) => sum + d.requests, 0);
+  return (
+    <section className="n-panel mc-panel mc-spend" aria-label="Spend this month">
+      <div className="nova-sectiontitle"><h2>Spend · this month</h2><span><a href="#/costs">Costs</a></span></div>
+      <div className="mc-spend-head">
+        <strong className="n-num">{money(budget?.total_usd ?? total)}</strong>
+        <small>{requests} requests · {money(budget?.remaining_usd)} left</small>
+      </div>
+      {loading ? <Loading label="Reading costs" /> : null}
+      {series.length ? (
+        <div className="mc-bars" role="img" aria-label={`Daily spend over ${series.length} days, highest ${money(max)}`}>
+          {series.map((d) => (
+            <span key={d.day} className="mc-bar" style={{ blockSize: `${Math.max(3, (d.cost_usd / max) * 100)}%` }} title={`${d.day}: ${money(d.cost_usd)} · ${d.requests} requests`} />
+          ))}
+        </div>
+      ) : !loading ? (
+        <p className="n-empty-line">No metered requests this month.</p>
+      ) : null}
+      {series.length ? (
+        <div className="mc-bars-axis"><span>{series[0].day.slice(5)}</span><span>max {money(max)}</span><span>{series[series.length - 1].day.slice(5)}</span></div>
+      ) : null}
+    </section>
   );
 }

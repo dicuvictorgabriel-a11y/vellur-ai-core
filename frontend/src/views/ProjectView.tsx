@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import { Button, Tag } from "@carbon/react";
-import { ArrowRight, Book } from "@carbon/icons-react";
+import { ArrowRight, Book, Bot, Chat } from "@carbon/icons-react";
+import { setHandoff } from "../handoff";
 import { api } from "../api/client";
 import type { AgentTask, ProjectInfo } from "../api/types";
 import { EmptyState, LoadError, Loading, PageHeader, SectionTitle, Stat } from "../components/Ui";
 import { useAsync } from "../hooks";
-import { type Route } from "../router";
+import { navigate, type Route } from "../router";
 import { dateOnly, money, num, tagType, timeAgo } from "../utils";
 
 export function ProjectView({ route }: { route: Route }) {
@@ -33,6 +34,18 @@ export function ProjectView({ route }: { route: Route }) {
         kicker="NOVA · Projects"
         title="Repositories and work"
         description="Where the agent has been, what it cost, and the memory it left behind."
+        actions={
+          selectedRepo ? (
+            <>
+              <Button kind="primary" renderIcon={Bot} onClick={() => { setHandoff("task", { text: "", repo: selectedRepo, source: `the project ${selectedRepo}` }); navigate("agent/new"); }}>
+                New task in this project
+              </Button>
+              <Button kind="secondary" renderIcon={Chat} onClick={() => navigate("chat/new")}>
+                Discuss an idea
+              </Button>
+            </>
+          ) : undefined
+        }
       />
       {projects.error ? <LoadError message={projects.error} onRetry={projects.reload} /> : null}
       {projects.loading && !projects.data ? <Loading label="Loading projects" /> : null}

@@ -6,6 +6,7 @@ import { IdentityProvider } from "./components/Pearl";
 import { Loading } from "./components/Ui";
 import { useAuth } from "./auth";
 import { useHashRoute } from "./router";
+import { LiveProvider } from "./live";
 
 const HomeView = lazy(() => import("./views/HomeView").then((m) => ({ default: m.HomeView })));
 const ChatView = lazy(() => import("./views/ChatView").then((m) => ({ default: m.ChatView })));
@@ -79,11 +80,13 @@ export function App() {
 
   return (
     <IdentityProvider>
-      <AppShell route={route}>
-        <ErrorBoundary key={route.name}>
-          <Suspense fallback={<Loading label="Loading view" />}>{view}</Suspense>
-        </ErrorBoundary>
-      </AppShell>
+      <LiveProvider>
+        <AppShell route={route}>
+          <ErrorBoundary key={route.name}>
+            <Suspense fallback={<Loading label="Loading view" />}>{view}</Suspense>
+          </ErrorBoundary>
+        </AppShell>
+      </LiveProvider>
     </IdentityProvider>
   );
 }

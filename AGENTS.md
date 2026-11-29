@@ -159,13 +159,14 @@ Any task that touches 3D Studio (`autopilot/app/static/3d/`, `studio3d.py`, `glb
 `docs/agent-handover/3d-studio-ui.md`: verified architecture, API/scene contracts, element ids and messages to keep,
 what works and what is broken, and the acceptance checklist. Precision Studio was removed (2026-11-16).
 
-## Navigation, materials and discoverability (2026-11-29, docs/THEMES.md "Materials")
+## Experience 3.0: shell, materials, workspace (2026-11-29, docs/EXPERIENCE-3.md)
 
-- Command palette (`components/CommandPalette.tsx`): Ctrl/⌘ K or the Search button; every view, "New conversation",
-  "Give the agent a task", recent tasks and projects. Add new destinations to `NAV` in `AppShell.tsx` so they appear in
-  the side nav and the palette.
-- Phones (< 672 px): bottom bar Home / Chat / Agent / Search / Menu (Menu opens the full side nav), safe-area aware.
-  Do not hide features in places only reachable on desktop.
-- Home starts with "Needs your attention" (failed, ready to review, running, PR open), derived only from task fields.
-- Materials are independent of themes (`material.tsx`, `styles/materials.css`, Theme Studio). Style new surfaces by
-  adding their class to the surface list in `materials.css`, never with per-card effects.
+- Shell: own floating rail + top bar (desktop/tablet) and tab bar + sheets (phones) in `components/AppShell.tsx`;
+  Carbon Header/SideNav are no longer used. Add destinations to `NAV` there (rail, More sheet and palette use it).
+- Design system: `styles/nova.css` (tokens `--n-*`, surface roles `.n-rail/.n-panel/.n-tile/.n-control/.n-quiet`,
+  primitives `n-btn/n-chip/n-seg/n-row/n-tabs`). New UI uses these; never per-card effects or hard-coded colours.
+- Materials/accent: `material.tsx` (cookie `nova_material`, setting `ui_material`); themes stay in `theme.tsx`.
+- Shared live data: `live.tsx` (status + agent tasks, 30 s while visible). Hand-offs between screens: `handoff.ts`
+  (memory only). Attention model: `attention.ts` (+ setting `ui_attention_ack`).
+- Agent task page = unified workspace (tabs Overview/Activity/Changes/Preview/Delivery). Keep `data-testid="agent-feed"`,
+  `#task-prompt`, `#task-repo`, `#task-follow`, `#nova-chat-input`, `.nova-conv`, `.nova-message.is-*` (tests use them).

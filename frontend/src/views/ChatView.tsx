@@ -1,54 +1,45 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  Button,
-  ComboBox,
-  IconButton,
-  InlineNotification,
-  TextArea,
-  TextInput,
-} from "@carbon/react";
-import { Add, Attachment, Close, Edit, Save, Send } from "@carbon/icons-react";
+import { InlineNotification } from "@carbon/react";
+import { Add, Attachment, Bot, Close, Copy, Edit, Menu, Save, Send, StopFilled, TrashCan } from "@carbon/icons-react";
 import { api, streamChat, uploadAttachment } from "../api/client";
 import type { Attachment as AttachmentInfo, ChatMessage, ConversationSummary } from "../api/types";
+import { Lightbox } from "../components/Lightbox";
 import { Markdown } from "../components/Markdown";
-import { EmptyState, LoadError, Loading, PageHeader } from "../components/Ui";
+import { Pearl, useIdentity } from "../components/Pearl";
+import { LoadError, Loading } from "../components/Ui";
+import { setHandoff, takeHandoff } from "../handoff";
 import { useAsync } from "../hooks";
 import { navigate, type Route } from "../router";
 import { assetUrl, dateTime, errorMessage, FILE_ACCEPT, timeAgo } from "../utils";
-
-function Lightbox({ url, onClose }: { url: string; onClose: () => void }) {
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
-  return (
-    <div className="nova-lightbox" role="dialog" aria-modal="true" aria-label="Image preview" onClick={onClose}>
-      <img src={url} alt="" />
-      <button type="button" className="nova-lightbox-close" aria-label="Close image preview" onClick={onClose}>
-        <Close size={20} />
-      </button>
-    </div>
-  );
-}
 
 interface PendingAttachment extends AttachmentInfo {
   localName?: string;
 }
 
 const MODELS = [
-  { id: "vellur-chat", label: "vellur-chat · general" },
-  { id: "vellur-coder", label: "vellur-coder · coding" },
-  { id: "vellur-max", label: "vellur-max · hardest problems" },
-  { id: "vellur-image", label: "vellur-image · image generation" },
+  { id: "vellur-chat", label: "Chat", hint: "general" },
+  { id: "vellur-coder", label: "Coder", hint: "coding" },
+  { id: "vellur-max", label: "Max", hint: "hardest problems" },
+  { id: "vellur-image", label: "Image", hint: "image generation" },
 ];
 
+// Guards "New conversation" against double creation (React StrictMode runs effects twice in development).
+let creating: Promise<number> | null = null;
+
+function groupByRecency(list: ConversationSummary[]) {
+  const now = Date.now() / 1000;
+  const groups: Array<[string, ConversationSummary[]]> = [["Today", []], ["Previous 7 days", []], ["Earlier", []]];
+  for (const c of list) {
+    const age = now - Number(c.updated || 0);
+    (age < 86400 ? groups[0][1] : age < 7 * 86400 ? groups[1][1] : groups[2][1]).push(c);
+  }
+  return groups.filter(([, items]) => items.length);
+}
+
 export function ChatView({ route }: { route: Route }) {
+  const identity = useIdentity();
   const conversations = useAsync(() => api.conversations(), []);
-  const llm = useAsync(() => api.llm(), []);
-  const [selected, setSelected] = useState<number | null>(route.param ? Number(route.param) : null);
+  const [selected, setSelected] = useState<number | null>(route.param && route.param !== "new" ? Number(route.param) : null);
   const [detail, setDetail] = useState<{ id: number; title: string; model: string; messages: ChatMessage[] } | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState("");
@@ -61,20 +52,47 @@ export function ChatView({ route }: { route: Route }) {
   const [filter, setFilter] = useState("");
   const [renaming, setRenaming] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
+  const [listOpen, setListOpen] = useState(false);
+  const [taskOpen, setTaskOpen] = useState(false);
+  const [zoom, setZoom] = useState<string | null>(null);
+  const [copied, setCopied] = useState<number | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const [zoom, setZoom] = useState<string | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   const abortRef = useRef<AbortController | null>(null);
-
   const list = conversations.data?.conversations ?? [];
 
+  // "chat/new": create a conversation once, carry over text from Mission Control, then open it.
   useEffect(() => {
-    if (route.param) setSelected(Number(route.param));
+    if (route.param !== "new") return;
+    const carried = takeHandoff("chat");
+    if (!creating) creating = api.newConversation({ model: "vellur-chat" }).then((c) => c.id);
+    let alive = true;
+    creating
+      .then((id) => {
+        if (!alive) return;
+        if (carried?.text) setDraft(carried.text);
+        conversations.reload();
+        setSelected(id);
+        window.history.replaceState(null, "", `#/chat/${id}`);
+      })
+      .catch((reason) => alive && setSendError(errorMessage(reason)))
+      .finally(() => {
+        window.setTimeout(() => (creating = null), 0);
+      });
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [route.param]);
 
   useEffect(() => {
-    if (selected == null && list.length > 0) setSelected(list[0].id);
-  }, [selected, list]);
+    if (route.param && route.param !== "new") setSelected(Number(route.param));
+  }, [route.param]);
+
+  useEffect(() => {
+    if (selected == null && list.length > 0 && route.param !== "new") setSelected(list[0].id);
+  }, [selected, list, route.param]);
 
   const loadDetail = useCallback(async (id: number) => {
     setDetailLoading(true);
@@ -94,6 +112,7 @@ export function ChatView({ route }: { route: Route }) {
   useEffect(() => {
     if (selected != null) void loadDetail(selected);
     else setDetail(null);
+    setListOpen(false);
   }, [selected, loadDetail]);
 
   useEffect(() => {
@@ -112,6 +131,7 @@ export function ChatView({ route }: { route: Route }) {
       conversations.reload();
       setSelected(created.id);
       navigate(`chat/${created.id}`);
+      window.setTimeout(() => inputRef.current?.focus(), 50);
     } catch (reason) {
       setSendError(errorMessage(reason));
     }
@@ -156,9 +176,7 @@ export function ChatView({ route }: { route: Route }) {
       created: Date.now() / 1000,
       meta: { attachments: pending },
     };
-    setDetail((current) =>
-      current ? { ...current, messages: [...current.messages, optimistic] } : current,
-    );
+    setDetail((current) => (current ? { ...current, messages: [...current.messages, optimistic] } : current));
     const attachments = pending.map((item) => item.id);
     setPending([]);
     const controller = new AbortController();
@@ -167,10 +185,7 @@ export function ChatView({ route }: { route: Route }) {
       await streamChat(
         selected,
         { content: text, model, attachments },
-        {
-          onDelta: (delta) => setStreamText((value) => value + delta),
-          onError: (message) => setSendError(message),
-        },
+        { onDelta: (delta) => setStreamText((value) => value + delta), onError: (message) => setSendError(message) },
         controller.signal,
       );
       await loadDetail(selected);
@@ -202,159 +217,145 @@ export function ChatView({ route }: { route: Route }) {
     }
   };
 
-  const editAndResend = (message: ChatMessage) => {
-    setDraft(message.content);
-    setSendError("");
-    document.getElementById("nova-chat-input")?.focus();
+  const copy = async (message: ChatMessage) => {
+    try {
+      await navigator.clipboard.writeText(message.content || "");
+      setCopied(message.id);
+      window.setTimeout(() => setCopied(null), 1500);
+    } catch {
+      /* clipboard unavailable */
+    }
   };
 
-  return (
-    <div className="nova-view nova-chat-view">
-      <PageHeader
-        kicker="NOVA · Chat"
-        title="Conversations"
-        description="Streaming answers through the controller router. Attachments are stored by the controller, never in the browser."
-        actions={
-          <Button kind="primary" renderIcon={Add} onClick={() => void createConversation()}>
-            New conversation
-          </Button>
-        }
-      />
-      <div className="nova-chat-layout">
-        <aside className="nova-chat-list" aria-label="Conversations">
-          <input
-            className="nova-filter"
-            placeholder="Filter conversations"
-            value={filter}
-            onChange={(event) => setFilter(event.target.value)}
-            aria-label="Filter conversations"
-          />
-          {conversations.loading ? <Loading label="Loading conversations" /> : null}
-          {conversations.error ? <LoadError message={conversations.error} onRetry={conversations.reload} /> : null}
-          <ul className="nova-conv-list">
-            {visible.map((conversation) => (
-              <li key={conversation.id}>
-                <a
-                  href={`#/chat/${conversation.id}`}
-                  className={`nova-conv${selected === conversation.id ? " is-active" : ""}`}
-                  onClick={() => setSelected(conversation.id)}
-                >
-                  <span className="nova-conv-title">{conversation.title || `Conversation ${conversation.id}`}</span>
-                  <span className="nova-conv-meta">
-                    {conversation.model || "model"} · {timeAgo(conversation.updated)}
-                  </span>
-                </a>
-                <IconButton
-                  label={`Delete ${conversation.title}`}
-                  size="sm"
-                  kind="ghost"
-                  onClick={() => void removeConversation(conversation)}
-                >
-                  <Close size={16} />
-                </IconButton>
-              </li>
-            ))}
-          </ul>
-          {!conversations.loading && visible.length === 0 ? (
-            <EmptyState title="No conversations" detail="Start one and NOVA will keep the history here." />
-          ) : null}
-        </aside>
+  const side = (
+    <aside className={`ch-side n-panel${listOpen ? " is-open" : ""}`} aria-label="Conversations">
+      <div className="ch-side-head">
+        <h1 className="ch-side-title">Chat</h1>
+        <button type="button" className="n-btn is-primary is-sm" onClick={() => void createConversation()}>
+          <Add size={16} /> New
+        </button>
+      </div>
+      <input className="n-field ch-filter nova-filter" placeholder="Search conversations" value={filter} onChange={(e) => setFilter(e.target.value)} aria-label="Filter conversations" />
+      {conversations.loading && !conversations.data ? <Loading label="Loading conversations" /> : null}
+      {conversations.error ? <LoadError message={conversations.error} onRetry={conversations.reload} /> : null}
+      <div className="nova-conv-list ch-list">
+        {groupByRecency(visible).map(([label, items]) => (
+          <div key={label} className="ch-group">
+            <span className="ch-group-label">{label}</span>
+            <ul>
+              {items.map((c) => (
+                <li key={c.id}>
+                  <a href={`#/chat/${c.id}`} className={`nova-conv${selected === c.id ? " is-active" : ""}`} onClick={() => setSelected(c.id)}>
+                    <span className="nova-conv-title">{c.title || `Conversation ${c.id}`}</span>
+                    <span className="nova-conv-meta">{MODELS.find((m) => m.id === c.model)?.label || c.model} · {timeAgo(c.updated)}</span>
+                  </a>
+                  <button type="button" className="n-btn is-ghost is-icon is-sm ch-del" aria-label={`Delete ${c.title}`} onClick={() => void removeConversation(c)}>
+                    <TrashCan size={14} />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ))}
+        {!conversations.loading && visible.length === 0 ? <p className="n-empty-line">{filter ? "No conversation matches." : "No conversations yet."}</p> : null}
+      </div>
+    </aside>
+  );
 
-        <section className="nova-chat-panel" aria-label="Conversation">
-          {selected == null ? (
-            <EmptyState title="Choose a conversation" detail="Or create a new one to talk to the router." />
-          ) : detailLoading && !detail ? (
-            <Loading label="Loading messages" />
-          ) : detailError ? (
-            <LoadError message={detailError} onRetry={() => void loadDetail(selected)} />
-          ) : detail ? (
-            <>
-              <div className="nova-chat-head">
-                <div className="nova-chat-title">
-                  {renaming ? (
-                    <div className="nova-row">
-                      <TextInput
-                        id="chat-title"
-                        labelText="Conversation title"
-                        hideLabel
-                        value={titleDraft}
-                        maxLength={200}
-                        onChange={(event) => setTitleDraft(event.target.value)}
-                        onKeyDown={(event) => {
-                          if (event.key === "Enter") void rename();
-                          if (event.key === "Escape") setRenaming(false);
-                        }}
-                      />
-                      <IconButton label="Save title" size="sm" kind="ghost" onClick={() => void rename()}>
-                        <Save size={16} />
-                      </IconButton>
-                    </div>
-                  ) : (
-                    <h2>
-                      {detail.title}
-                      <IconButton
-                        label="Rename conversation"
-                        size="sm"
-                        kind="ghost"
-                        onClick={() => {
-                          setTitleDraft(detail.title);
-                          setRenaming(true);
-                        }}
-                      >
-                        <Edit size={16} />
-                      </IconButton>
-                    </h2>
-                  )}
-                  <span>
-                    {detail.messages.length} messages · {detail.model}
-                  </span>
-                </div>
-                <ComboBox
-                  id="chat-model"
-                  titleText="Model"
-                  items={MODELS}
-                  itemToString={(item) => (item ? item.label : "")}
-                  selectedItem={MODELS.find((item) => item.id === model) ?? MODELS[0]}
-                  onChange={({ selectedItem }) => {
-                    if (selectedItem) setModel(selectedItem.id);
-                  }}
-                />
+  return (
+    <div className="ch">
+      {side}
+      {listOpen ? <div className="n-sheet-backdrop ch-backdrop" onClick={() => setListOpen(false)} /> : null}
+      <section className="ch-main" aria-label="Conversation">
+        {selected == null && route.param !== "new" ? (
+          <div className="ch-welcome">
+            {identity.seed ? <Pearl seed={identity.seed} className="ch-welcome-orb" /> : null}
+            <h2>What are we working on?</h2>
+            <p>Think an idea through here. When it is ready, turn the conversation into an agent task in one step.</p>
+            <button type="button" className="n-btn is-primary" onClick={() => void createConversation()}><Add size={16} /> New conversation</button>
+          </div>
+        ) : detailLoading && !detail ? (
+          <Loading label="Loading messages" />
+        ) : detailError ? (
+          <LoadError message={detailError} onRetry={() => selected != null && void loadDetail(selected)} />
+        ) : detail ? (
+          <>
+            <header className="ch-head">
+              <button type="button" className="n-btn is-ghost is-icon ch-list-btn" onClick={() => setListOpen(true)} aria-label="Conversations">
+                <Menu size={18} />
+              </button>
+              <div className="ch-title">
+                {renaming ? (
+                  <div className="ch-rename">
+                    <input
+                      id="chat-title"
+                      className="n-field"
+                      aria-label="Conversation title"
+                      value={titleDraft}
+                      maxLength={200}
+                      autoFocus
+                      onChange={(e) => setTitleDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") void rename();
+                        if (e.key === "Escape") setRenaming(false);
+                      }}
+                    />
+                    <button type="button" className="n-btn is-icon is-sm" aria-label="Save title" onClick={() => void rename()}><Save size={16} /></button>
+                  </div>
+                ) : (
+                  <h2>
+                    <span>{detail.title}</span>
+                    <button type="button" className="n-btn is-ghost is-icon is-sm" aria-label="Rename conversation" onClick={() => { setTitleDraft(detail.title); setRenaming(true); }}>
+                      <Edit size={14} />
+                    </button>
+                  </h2>
+                )}
+                <small>{detail.messages.length} messages</small>
               </div>
-              {llm.error ? <InlineNotification kind="warning" lowContrast title="Model catalog" subtitle={llm.error} hideCloseButton /> : null}
-              <div className="nova-messages" ref={scrollRef} aria-live="polite">
+              <button type="button" className="n-btn is-sm ch-totask" onClick={() => setTaskOpen(true)} disabled={!detail.messages.length}>
+                <Bot size={16} /> <span>Make it a task</span>
+              </button>
+            </header>
+
+            <div className="ch-messages nova-messages" ref={scrollRef} aria-live="polite">
+              <div className="ch-thread">
+                {detail.messages.length === 0 && !streaming ? (
+                  <p className="ch-empty">Ask anything. Paste an error, attach a file, or describe an idea to explore.</p>
+                ) : null}
                 {detail.messages.map((message) => (
-                  <article key={message.id} className={`nova-message is-${message.role}`}>
-                    <span className="nova-message-role">{message.role === "user" ? "You" : message.role}</span>
-                    <div className="nova-message-text">{message.role === "user" ? message.content : <Markdown text={message.content || ""} />}</div>
+                  <article key={message.id} className={`nova-message ch-msg is-${message.role}`}>
+                    {message.role !== "user" ? (
+                      <span className="nova-message-role ch-who">
+                        {identity.seed ? <Pearl seed={identity.seed} className="ch-who-orb" /> : null}NOVA
+                      </span>
+                    ) : (
+                      <span className="nova-message-role ch-sr">You</span>
+                    )}
+                    <div className="nova-message-text ch-text">
+                      {message.role === "user" ? message.content : <Markdown text={message.content || ""} />}
+                    </div>
                     {message.meta?.attachments?.length ? (
-                      <div className="nova-attach-list">
-                        {message.meta.attachments.map((attachment) => {
-                          const url = assetUrl(`/autopilot/api/attachments/${attachment.id}/content`);
-                          const isImage = attachment.mime?.startsWith("image/") || /\.(png|jpe?g|gif|webp|avif|bmp)$/i.test(attachment.name || "");
+                      <div className="nova-attach-list ch-atts">
+                        {message.meta.attachments.map((a) => {
+                          const url = assetUrl(`/autopilot/api/attachments/${a.id}/content`);
+                          const isImage = a.mime?.startsWith("image/") || /\.(png|jpe?g|gif|webp|avif|bmp)$/i.test(a.name || "");
                           return (
-                            <a
-                              key={attachment.id}
-                              href={url}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="nova-attachment"
-                              download={attachment.name || undefined}
-                            >
+                            <a key={a.id} href={url} target="_blank" rel="noreferrer" className="nova-attachment n-chip" download={a.name || undefined}>
                               {isImage ? (
                                 <img
                                   className="nova-attachment-thumb"
                                   src={url}
-                                  alt={attachment.name || "Attachment"}
-                                  onClick={(event) => {
-                                    event.preventDefault();
-                                    event.stopPropagation();
+                                  alt={a.name || "Attachment"}
+                                  onClick={(e) => {
+                                    e.preventDefault();
+                                    e.stopPropagation();
                                     setZoom(url);
                                   }}
                                 />
                               ) : (
                                 <Attachment size={14} />
                               )}
-                              {attachment.name || attachment.id}
+                              {a.name || a.id}
                             </a>
                           );
                         })}
@@ -364,103 +365,149 @@ export function ChatView({ route }: { route: Route }) {
                       ? message.meta.images.map((image, index) => {
                           const url = assetUrl(image.url || (image.id ? `/autopilot/api/images/${image.id}/content` : ""));
                           return (
-                            <img
-                              key={image.id || index}
-                              className="nova-message-image is-zoomable"
-                              src={url}
-                              alt={image.alt || "Generated image"}
-                              role="button"
-                              aria-label="View full size"
-                              onClick={() => setZoom(url)}
-                            />
+                            <img key={image.id || index} className="nova-message-image is-zoomable" src={url} alt={image.alt || "Generated image"} role="button" aria-label="View full size" onClick={() => setZoom(url)} />
                           );
                         })
                       : null}
-                    <small className="nova-message-time">
-                      {dateTime(message.created)}
+                    <div className="nova-message-time ch-actions">
+                      <time>{dateTime(message.created)}</time>
                       {message.role === "user" ? (
-                        <button type="button" className="nova-message-action" onClick={() => editAndResend(message)}>
+                        <button type="button" className="nova-message-action" onClick={() => { setDraft(message.content); inputRef.current?.focus(); }}>
                           Edit and resend
                         </button>
-                      ) : null}
-                    </small>
+                      ) : (
+                        <button type="button" className="nova-message-action" onClick={() => void copy(message)}>
+                          <Copy size={12} /> {copied === message.id ? "Copied" : "Copy"}
+                        </button>
+                      )}
+                    </div>
                   </article>
                 ))}
                 {streaming ? (
-                  <article className="nova-message is-assistant is-streaming">
-                    <span className="nova-message-role">assistant</span>
-                    <div className="nova-message-text">
-                      {streamText ? <Markdown text={streamText} /> : <span className="nova-typing">Waiting for the first token…</span>}
-                    </div>
+                  <article className="nova-message ch-msg is-assistant is-streaming">
+                    <span className="nova-message-role ch-who">{identity.seed ? <Pearl seed={identity.seed} className="ch-who-orb" /> : null}NOVA</span>
+                    <div className="nova-message-text ch-text">{streamText ? <Markdown text={streamText} /> : <span className="ch-typing"><i /><i /><i /></span>}</div>
                   </article>
                 ) : null}
               </div>
+            </div>
+
+            <div className="ch-dock">
               {sendError ? <InlineNotification kind="error" lowContrast title="Message failed" subtitle={sendError} hideCloseButton /> : null}
-              {pending.length ? (
-                <div className="nova-pending">
-                  {pending.map((file) => (
-                    <span key={file.id} className="nova-chip">
-                      <Attachment size={14} /> {file.localName || file.name}
-                      <button
-                        type="button"
-                        aria-label={`Remove ${file.localName || file.name}`}
-                        onClick={() => setPending((items) => items.filter((item) => item.id !== file.id))}
-                      >
-                        <Close size={12} />
-                      </button>
-                    </span>
-                  ))}
-                </div>
-              ) : null}
-              <div className="nova-composer">
-                <TextArea
+              <div className="ch-composer n-panel">
+                {pending.length ? (
+                  <div className="ch-pending">
+                    {pending.map((file) => (
+                      <span key={file.id} className="n-chip">
+                        <Attachment size={12} /> {file.localName || file.name}
+                        <button type="button" aria-label={`Remove ${file.localName || file.name}`} onClick={() => setPending((items) => items.filter((i) => i.id !== file.id))}>
+                          <Close size={12} />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
+                <textarea
                   id="nova-chat-input"
-                  labelText="Message"
-                  hideLabel
-                  rows={3}
+                  ref={inputRef}
+                  aria-label="Message"
+                  rows={1}
                   placeholder="Ask NOVA, paste a stack trace, or attach a file…"
                   value={draft}
-                  onChange={(event) => setDraft(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter" && !event.shiftKey) {
-                      event.preventDefault();
+                  onChange={(e) => setDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                      e.preventDefault();
                       void send();
                     }
                   }}
                 />
-                <div className="nova-composer-actions">
-                  <input
-                    ref={fileRef}
-                    type="file"
-                    accept={FILE_ACCEPT}
-                    multiple
-                    hidden
-                    onChange={(event) => void pickFiles(event.target.files)}
-                  />
-                  <Button kind="ghost" size="sm" renderIcon={Attachment} onClick={() => fileRef.current?.click()}>
-                    Attach
-                  </Button>
+                <div className="ch-composer-bar">
+                  <input ref={fileRef} type="file" accept={FILE_ACCEPT} multiple hidden onChange={(e) => void pickFiles(e.target.files)} />
+                  <button type="button" className="n-btn is-ghost is-icon is-sm" onClick={() => fileRef.current?.click()} aria-label="Attach">
+                    <Attachment size={16} />
+                  </button>
+                  <label className="ch-model">
+                    <span className="ch-sr">Model</span>
+                    <select id="chat-model" value={model} onChange={(e) => setModel(e.target.value)} aria-label="Model">
+                      {MODELS.map((m) => (
+                        <option key={m.id} value={m.id}>{m.label} · {m.hint}</option>
+                      ))}
+                    </select>
+                  </label>
                   {streaming ? (
-                    <Button kind="danger" size="sm" onClick={stop}>
-                      Stop
-                    </Button>
+                    <button type="button" className="n-btn is-danger is-sm ch-send" onClick={stop}><StopFilled size={16} /> Stop</button>
                   ) : (
-                    <Button kind="primary" size="sm" renderIcon={Send} disabled={!draft.trim()} onClick={() => void send()}>
-                      Send
-                    </Button>
+                    <button type="button" className="n-btn is-primary is-sm ch-send" disabled={!draft.trim()} onClick={() => void send()}>
+                      <Send size={16} /> Send
+                    </button>
                   )}
                 </div>
               </div>
-            </>
-          ) : null}
-        </section>
-      </div>
-      <p className="nova-note">
-        Conversations can be renamed and user messages reopened in the composer for an edited resend. The server keeps
-        the original turn in history; true in-place message rewriting is not exposed by the API. Click any image to
-        view it full size.
-      </p>
+            </div>
+          </>
+        ) : null}
+      </section>
+      {taskOpen && detail ? <ToTaskDialog title={detail.title} messages={detail.messages} onClose={() => setTaskOpen(false)} /> : null}
       {zoom ? <Lightbox url={zoom} onClose={() => setZoom(null)} /> : null}
     </div>
+  );
+}
+
+/** Turn a conversation into an agent task: the owner picks which messages travel with it. */
+function ToTaskDialog({ title, messages, onClose }: { title: string; messages: ChatMessage[]; onClose: () => void }) {
+  const usable = messages.filter((m) => (m.content || "").trim()).slice(-20);
+  const lastUser = [...usable].reverse().find((m) => m.role === "user");
+  const [goal, setGoal] = useState(lastUser?.content?.slice(0, 2000) || "");
+  const [picked, setPicked] = useState<Set<number>>(() => new Set(usable.slice(-6).map((m) => m.id)));
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  const toggle = (id: number) =>
+    setPicked((cur) => {
+      const next = new Set(cur);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  const build = () => {
+    const context = usable
+      .filter((m) => picked.has(m.id))
+      .map((m) => `${m.role === "user" ? "Owner" : "NOVA"}: ${(m.content || "").trim().slice(0, 1500)}`)
+      .join("\n\n");
+    const text = context ? `${goal.trim()}\n\n---\nContext from the conversation “${title}”:\n\n${context}`.slice(0, 18000) : goal.trim();
+    setHandoff("task", { text, source: `the conversation “${title}”` });
+    navigate("agent/new");
+  };
+  return (
+    <>
+      <div className="n-sheet-backdrop" onClick={onClose} />
+      <div className="ch-dialog n-panel" role="dialog" aria-modal="true" aria-label="Make it a task">
+        <div className="ch-dialog-head">
+          <strong>Make it a task</strong>
+          <button type="button" className="n-btn is-ghost is-icon is-sm" onClick={onClose} aria-label="Close"><Close size={16} /></button>
+        </div>
+        <label className="ag-label" htmlFor="to-task-goal">What should the agent do?</label>
+        <textarea id="to-task-goal" className="n-field ch-dialog-goal" rows={4} value={goal} onChange={(e) => setGoal(e.target.value)} />
+        <span className="ag-label">Context to include ({picked.size} of {usable.length} messages)</span>
+        <ul className="ch-dialog-list">
+          {usable.map((m) => (
+            <li key={m.id}>
+              <label>
+                <input type="checkbox" checked={picked.has(m.id)} onChange={() => toggle(m.id)} />
+                <b>{m.role === "user" ? "You" : "NOVA"}</b>
+                <span>{(m.content || "").replace(/\s+/g, " ").slice(0, 160)}</span>
+              </label>
+            </li>
+          ))}
+        </ul>
+        <div className="ch-dialog-foot">
+          <button type="button" className="n-btn is-ghost" onClick={onClose}>Cancel</button>
+          <button type="button" className="n-btn is-primary" disabled={!goal.trim()} onClick={build}><Bot size={16} /> Continue to task</button>
+        </div>
+      </div>
+    </>
   );
 }
