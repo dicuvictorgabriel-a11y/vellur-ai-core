@@ -40,3 +40,24 @@ name a colour; they read tokens, so every surface, Carbon web component (through
 
 ## Not themed
 User content (images, 3D scenes, code previews). The 3D Studio page keeps its own styles (it reads only dark/light).
+
+## Materials (NOVA Material Depth, 2026-11-29)
+
+Materials are **independent of colour themes**: any of the ten palettes works with any material. A material defines
+only light, depth, edges, texture and geometry; every colour it uses is mixed from the active theme's tokens
+(`--cds-layer-01`, `--cds-background`, `--cds-border-subtle`, `--nova-accent`, `--nova-secondary`).
+
+- Materials: Carbon Flat (original), Machined Aluminium (default), Smoked Optical Glass, Frosted Polymer, Liquid
+  Graphite, Ceramic Composite, Optical Resin.
+- Knobs (Theme Studio, 0–100): depth, transparency, edge light, texture → `--mat-intensity`, `--mat-transparency`,
+  `--mat-edge`, `--mat-texture` on `<html>`.
+- Implementation: `frontend/src/styles/materials.css` (one token set per `html[data-material]`, one primitive
+  surface list), `frontend/src/material.tsx` (provider, parse/format, persistence), Theme Studio section.
+- Storage: recipe `"<id>:<depth>:<transparency>:<edge>:<texture>"` in the `nova_material` cookie (first paint, read by
+  the boot script in `index.html`) and the `ui_material` server setting (validated in `app/settings.py`). Recipes can be
+  copied and pasted to reuse them. No localStorage.
+- Rules: no images, no canvas/WebGL, no continuous animation; backdrop blur only on chrome (header, side nav, phone
+  bar); semantic colours (success/warning/error) are never tinted by a material; `prefers-reduced-motion` and
+  `prefers-reduced-transparency` are respected; browsers without `color-mix` fall back to flat surfaces.
+
+Screenshots: `docs/experience/`.

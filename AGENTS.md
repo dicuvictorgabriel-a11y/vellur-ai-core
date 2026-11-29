@@ -159,9 +159,13 @@ Any task that touches 3D Studio (`autopilot/app/static/3d/`, `studio3d.py`, `glb
 `docs/agent-handover/3d-studio-ui.md`: verified architecture, API/scene contracts, element ids and messages to keep,
 what works and what is broken, and the acceptance checklist. Precision Studio was removed (2026-11-16).
 
-## Phone navigation and discoverability (2026-11-16)
+## Navigation, materials and discoverability (2026-11-29, docs/THEMES.md "Materials")
 
-Phones: the bottom bar's Menu opens "Everything in NOVA" (`#acctDlg`, `.hubgrid`: every view plus History, Search,
-3D Studio, Theme Studio, Project memory, GitHub connection); the top bar's History button (`#topHist`) opens the
-History sheet (`#histDlg`, conversations + agent tasks, searchable). Do not hide features in places only reachable on
-desktop; add new places to the hub.
+- Command palette (`components/CommandPalette.tsx`): Ctrl/⌘ K or the Search button; every view, "New conversation",
+  "Give the agent a task", recent tasks and projects. Add new destinations to `NAV` in `AppShell.tsx` so they appear in
+  the side nav and the palette.
+- Phones (< 672 px): bottom bar Home / Chat / Agent / Search / Menu (Menu opens the full side nav), safe-area aware.
+  Do not hide features in places only reachable on desktop.
+- Home starts with "Needs your attention" (failed, ready to review, running, PR open), derived only from task fields.
+- Materials are independent of themes (`material.tsx`, `styles/materials.css`, Theme Studio). Style new surfaces by
+  adding their class to the surface list in `materials.css`, never with per-card effects.

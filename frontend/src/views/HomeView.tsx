@@ -1,11 +1,59 @@
 import { Button, Tag } from "@carbon/react";
 import { Add, ArrowRight, Bot, Chat, Meter, Money, Play } from "@carbon/icons-react";
 import { api } from "../api/client";
+import type { AgentTask } from "../api/types";
 import { Pearl, greeting, useIdentity } from "../components/Pearl";
 import { EmptyState, LoadError, Loading, PageHeader, SectionTitle, Stat } from "../components/Ui";
 import { useAsync } from "../hooks";
 import { navigate } from "../router";
 import { dateTime, duration, money, num, percent, tagType, timeAgo } from "../utils";
+
+type Task = AgentTask;
+
+const RUNNING = new Set(["running", "working", "started", "publishing", "cancelling", "queued"]);
+const FAILED = new Set(["failed", "timeout", "over_budget"]);
+
+/** Groups real task records by what the owner should do next. Nothing is inferred beyond the stored fields. */
+function classify(task: Task): { kind: string; label: string; detail: string; tone: "ok" | "warn" | "bad" | "info" } | null {
+  const state = String(task.state || "");
+  if (RUNNING.has(state)) return { kind: "running", label: "Running", detail: "The agent is working on it", tone: "ok" };
+  if (FAILED.has(state)) return { kind: "failed", label: "Needs a decision", detail: String(task.error || "The run stopped before finishing"), tone: "bad" };
+  if (state === "done" && Number(task.files_changed || 0) > 0 && !task.pr_url)
+    return { kind: "review", label: "Ready to review", detail: `${task.files_changed} changed files, not published yet`, tone: "warn" };
+  if (state === "done" && task.pr_url) return { kind: "published", label: "Pull request open", detail: "Merge it on GitHub, then approve the release", tone: "info" };
+  return null;
+}
+
+function Attention({ tasks, loading }: { tasks: Task[]; loading: boolean }) {
+  const items = [...tasks]
+    .sort((a, b) => Number(b.updated ?? 0) - Number(a.updated ?? 0))
+    .map((task) => ({ task, c: classify(task) }))
+    .filter((x): x is { task: Task; c: NonNullable<ReturnType<typeof classify>> } => x.c !== null);
+  const order = ["failed", "review", "running", "published"];
+  items.sort((a, b) => order.indexOf(a.c.kind) - order.indexOf(b.c.kind));
+  const shown = items.slice(0, 4);
+  return (
+    <section className="nova-attention" aria-label="Needs your attention">
+      <h2 className="nova-attention-title">{shown.length ? "Needs your attention" : "All clear"}</h2>
+      {loading ? <Loading label="Reading agent tasks" /> : null}
+      {!loading && shown.length === 0 ? (
+        <p className="nova-note">Nothing is running or waiting for you. Start a conversation or give the agent a task.</p>
+      ) : null}
+      <div className="nova-attention-grid">
+        {shown.map(({ task, c }) => (
+          <a key={task.id} href={`#/agent/${task.id}`} className={`nova-attention-item is-${c.tone}`}>
+            <span className="nova-attention-state">{c.label}</span>
+            <strong>{task.title || task.prompt || `Task ${task.id}`}</strong>
+            <small>{c.detail}</small>
+            <small className="nova-attention-meta">
+              {task.repo || "no repository"} · {timeAgo(task.updated)}
+            </small>
+          </a>
+        ))}
+      </div>
+    </section>
+  );
+}
 
 export function HomeView() {
   const identity = useIdentity();
@@ -30,7 +78,7 @@ export function HomeView() {
         <PageHeader
           kicker="NOVA · Mission control"
           title={greeting(identity.name)}
-        description="One workspace for the controller, the coding agent, the GPU and the money. Nothing here is a mock."
+        description="What needs you first, then everything that is running. Press Ctrl K (or Search) to go anywhere."
         actions={
           <>
             <Button kind="primary" renderIcon={Chat} onClick={() => navigate("chat")}>
@@ -43,6 +91,8 @@ export function HomeView() {
         }
         />
       </div>
+
+      <Attention tasks={tasks} loading={agent.loading && !agent.data} />
 
       <section className="nova-stat-grid" aria-label="System at a glance">
         <Stat

@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 // iPhone-sized viewport: the live feed must not move the reader, and long output must not widen the page.
-test.use({ ...(process.env.PW_CHROMIUM ? { launchOptions: { executablePath: process.env.PW_CHROMIUM } } : {}), viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
 
 test("agent feed keeps the reading position, follows only at the bottom, readable logs", async ({ page }) => {
   let next = 1;

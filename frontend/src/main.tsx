@@ -4,19 +4,23 @@ import "@carbon/styles/css/styles.css";
 import "../../autopilot/app/static/carbon/carbon-tokens.css";
 import "../../autopilot/app/static/carbon/nova-themes.css";
 import "./styles/app.css";
+import "./styles/materials.css";
 import { App } from "./App";
 import { AuthProvider } from "./auth";
 import { ThemeProvider } from "./theme";
+import { MaterialProvider } from "./material";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <ThemeProvider>
+      <MaterialProvider>
       <AuthProvider>
         <ErrorBoundary>
           <App />
         </ErrorBoundary>
       </AuthProvider>
+      </MaterialProvider>
     </ThemeProvider>
   </StrictMode>,
 );

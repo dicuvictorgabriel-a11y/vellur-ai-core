@@ -255,6 +255,8 @@ export interface AgentTask {
   outcome?: string | null;
   why?: string;
   pr_url?: string;
+  title?: string;
+  error?: string | null;
   base?: string;
   files_changed?: number;
   can_publish?: boolean;

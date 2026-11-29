@@ -159,6 +159,8 @@ class Settings:
                                     "(the ceiling is changed only on the server)")
         if "ui_theme" in clean and not re.fullmatch(r"(|[a-z0-9-]{2,24}|system:[a-z0-9-]{2,24}/[a-z0-9-]{2,24})", clean["ui_theme"]):
             raise SettingsError("ui_theme must be a theme id or system:<dark>/<light>")
+        if "ui_material" in clean and not re.fullmatch(r"(|[a-z]{2,16}(:(100|[0-9]{1,2})){0,4})", clean["ui_material"]):
+            raise SettingsError("ui_material must be <material>[:<0-100>…] (Theme Studio)")
         if "routing_mode" in clean and clean["routing_mode"] not in ("auto", "economy", "balanced", "quality", "manual"):
             raise SettingsError("routing_mode must be auto, economy, balanced, quality or manual")
         if "auto_allowance_usd" in clean and not 0 <= clean["auto_allowance_usd"] <= self.env.hard_max_monthly_usd:

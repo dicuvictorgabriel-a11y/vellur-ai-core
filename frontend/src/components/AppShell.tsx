@@ -19,6 +19,9 @@ import {
   ColorPalette,
   Cube,
   Dashboard,
+  Folder,
+  Menu,
+  Search,
   Light,
   Logout,
   Meter,
@@ -26,12 +29,12 @@ import {
   Money,
   Music,
   Roadmap,
-  Settings,
   SettingsAdjust,
   Tools,
   Version,
 } from "@carbon/icons-react";
-import { useState, type ReactElement } from "react";
+import { useEffect, useState, type ReactElement } from "react";
+import { CommandPalette } from "./CommandPalette";
 import { AccountDialog } from "./AccountDialog";
 import { Pearl, useIdentity } from "./Pearl";
 import { useAuth } from "../auth";
@@ -54,7 +57,7 @@ const NAV: NavItem[] = [
   { id: "tools", label: "Tools", icon: <Tools />, group: "Work" },
   { id: "studio", label: "3D Studio", icon: <Cube />, group: "Work" },
   { id: "mission", label: "Mission", icon: <Roadmap />, group: "Operate" },
-  { id: "project", label: "Projects", icon: <Settings />, group: "Operate" },
+  { id: "project", label: "Projects", icon: <Folder />, group: "Work" },
   { id: "models", label: "Models", icon: <ModelAlt />, group: "Operate" },
   { id: "costs", label: "Costs", icon: <Money />, group: "Operate" },
   { id: "activity", label: "Activity", icon: <Activity />, group: "Operate" },
@@ -62,6 +65,9 @@ const NAV: NavItem[] = [
   { id: "release", label: "Release", icon: <Version />, group: "Operate" },
   { id: "settings", label: "Settings", icon: <SettingsAdjust />, group: "Operate" },
 ];
+
+// Phones: the everyday destinations sit under the thumb; everything else is in Menu and Search.
+const BOTTOM = NAV.filter((item) => ["home", "chat", "agent"].includes(item.id));
 
 export function navItems() {
   return NAV;
@@ -72,6 +78,18 @@ export function AppShell({ route, children }: { route: Route; children: React.Re
   const { theme, setTheme, setFollowSystem, system } = useTheme();
   const identity = useIdentity();
   const [acctOpen, setAcctOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((open) => !open);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   const toggleMode = () => setTheme(theme.mode === "dark" ? "porcelain" : "obsidian");
 
@@ -98,6 +116,13 @@ export function AppShell({ route, children }: { route: Route; children: React.Re
             </HeaderName>
             <span className="nova-header-product">VELLUR AI Core</span>
             <HeaderGlobalBar>
+              <HeaderGlobalAction
+                aria-label="Search and commands (Ctrl K)"
+                onClick={() => setPaletteOpen(true)}
+                tooltipAlignment="end"
+              >
+                <Search />
+              </HeaderGlobalAction>
               <HeaderGlobalAction
                 aria-label="Account"
                 onClick={() => setAcctOpen(true)}
@@ -167,6 +192,28 @@ export function AppShell({ route, children }: { route: Route; children: React.Re
           <main id="main-content" className="nova-main" tabIndex={-1}>
             {children}
           </main>
+          <nav className="nova-bottomnav" aria-label="Main">
+            {BOTTOM.map((item) => (
+              <a
+                key={item.id}
+                href={`#/${item.id}`}
+                className={route.name === item.id ? "is-active" : undefined}
+                aria-current={route.name === item.id ? "page" : undefined}
+              >
+                {item.icon}
+                <span>{item.label}</span>
+              </a>
+            ))}
+            <button type="button" onClick={() => setPaletteOpen(true)} aria-label="Search and commands">
+              <Search />
+              <span>Search</span>
+            </button>
+            <button type="button" onClick={onClickSideNavExpand} aria-expanded={isSideNavExpanded} aria-label="Everything in NOVA">
+              <Menu />
+              <span>Menu</span>
+            </button>
+          </nav>
+          <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} nav={NAV} />
           <AccountDialog open={acctOpen} onClose={() => setAcctOpen(false)} />
         </>
       )}
