@@ -20,14 +20,20 @@
           document.documentElement.style.colorScheme = dark[v] ? "dark" : "light";
           document.documentElement.dataset.theme = dark[v] ? "dark" : "light";
           var mm = document.cookie.match(/(?:^|; )nova_material=([^;]*)/);
-          var mp = (mm ? decodeURIComponent(mm[1]) : "aluminium:60:35:55:40").split(":");
+          var mp = (mm ? decodeURIComponent(mm[1]) : "glass:70:45:60:30").split(":");
+          var r = document.documentElement;
           if (/^[a-z]{2,16}$/.test(mp[0])) {
-            var r = document.documentElement;
             r.dataset.material = mp[0];
             ["--mat-intensity", "--mat-transparency", "--mat-edge", "--mat-texture"].forEach(function (k, i) {
               var n = Number(mp[i + 1]);
-              if (mp[i + 1] !== undefined && n >= 0 && n <= 100) r.style.setProperty(k, String(n / 100));
+              if (mp[i + 1] !== undefined && mp[i + 1] !== "" && n >= 0 && n <= 100) r.style.setProperty(k, String(n / 100));
             });
+            if (/^[0-9a-f]{6}$/.test(mp[5] || "")) {
+              r.dataset.accent = "custom";
+              r.style.setProperty("--nova-accent", "#" + mp[5]);
+              r.style.setProperty("--cds-button-primary", "#" + mp[5]);
+              r.style.setProperty("--cds-focus", "#" + mp[5]);
+            }
           }
         } catch (e) {}
       })();

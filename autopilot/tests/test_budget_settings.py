@@ -155,9 +155,19 @@ def test_total_budget_cap_enforced_across_months_and_server_ceiling(tmp_path):
 
 def test_ui_material_setting_validated(parts):
     db, settings, b = parts
-    for ok in ("", "glass", "aluminium:60:35:55:40", "resin:100:0:5:100"):
+    for ok in ("", "glass", "aluminium:60:35:55:40", "resin:100:0:5:100", "glass:70:40:60:20:b9a6ff"):
         settings.update({"ui_material": ok})
         assert settings.get()["ui_material"] == ok
-    for bad in ("Glass", "glass:101", "glass:1:2:3:4:5", "x", "glass;drop", "glass:-1"):
+    for bad in ("Glass", "glass:101", "glass:1:2:3:4:5", "x", "glass;drop", "glass:-1", "glass:1:2:3:4:#ffffff", "glass:1:2:3:4:zzzzzz"):
         with pytest.raises(SettingsError):
             settings.update({"ui_material": bad})
+
+
+def test_ui_attention_ack_setting_validated(parts):
+    db, settings, b = parts
+    for ok in ("", "7", "1,2,300"):
+        settings.update({"ui_attention_ack": ok})
+        assert settings.get()["ui_attention_ack"] == ok
+    for bad in ("a", "1,,2", "1;2", ",", "1," * 400):
+        with pytest.raises(SettingsError):
+            settings.update({"ui_attention_ack": bad})

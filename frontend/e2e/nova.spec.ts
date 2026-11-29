@@ -33,10 +33,12 @@ test("main views load without API errors", async ({ page }) => {
 
 test("theme choice changes tokens and survives reload", async ({ page }) => {
   await page.goto("/#/themes");
+  await page.getByRole("tab", { name: "Palette" }).click();
   await page.locator(".nova-theme-card", { hasText: "Porcelain" }).click();
   await expect(page.locator("html")).toHaveAttribute("data-nova-theme", "porcelain");
   await page.reload();
   await expect(page.locator("html")).toHaveAttribute("data-nova-theme", "porcelain");
+  await page.getByRole("tab", { name: "Palette" }).click();
   await page.locator(".nova-theme-card", { hasText: "Obsidian" }).click();
   await expect(page.locator("html")).toHaveAttribute("data-nova-theme", "obsidian");
 });
@@ -59,8 +61,8 @@ test("chat streams an answer and renders markdown", async ({ page }) => {
 test("mobile menu reaches a view", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/");
-  await page.locator(".cds--header__menu-toggle").click();
-  await page.getByRole("link", { name: "Music" }).click();
+  await page.getByRole("navigation", { name: "Main" }).getByRole("button", { name: "Everything in NOVA" }).click();
+  await page.getByRole("dialog", { name: "Everything in NOVA" }).getByRole("link", { name: "Music" }).click();
   await expect(page.getByRole("heading", { level: 1 })).toContainText("Releases");
   await expect(page.locator(".nova-tool-grid")).toHaveCount(0);
 });

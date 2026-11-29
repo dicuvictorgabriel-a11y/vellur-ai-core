@@ -1,0 +1,647 @@
+/* ══ NOVA design system 3.0 — Quiet Precision × Soft Industrial Luxury ═════════════════════════
+ *
+ * Layers
+ *   1. Palette   — the active theme's Carbon tokens (--cds-*) + --nova-accent (or a custom accent).
+ *   2. Semantics — --n-* tokens below: background, ink, lines, radii, elevation. Never hard-code colours.
+ *   3. Material  — html[data-material] chooses how each SURFACE ROLE is rendered:
+ *        .n-rail     structure (navigation rail, tab bar)
+ *        .n-panel    floating panels and cards
+ *        .n-tile     raised instruments (KPI tiles, swatches); .is-feature = the hero tile
+ *        .n-control  interactive controls (inputs, secondary buttons, segmented)
+ *        .n-quiet    dense reading surfaces (logs, code, long text)
+ *      Knobs (Theme Studio): --mat-intensity, --mat-transparency, --mat-edge, --mat-texture (0..1).
+ *   4. Components — n-btn, n-chip, n-seg, n-row, n-tabs… plus a global restyle of Carbon controls so every
+ *      screen inherits the language.
+ * Rules: no images (only a procedural SVG grain at very low opacity), no canvas/WebGL, no animation loops,
+ * backdrop blur only on panels/chrome and never on phones' long lists; semantic colours are never tinted.
+ */
+
+/* ── 2. Semantic tokens ───────────────────────────────────────────────────────────────────── */
+:root {
+  --mat-intensity: 0.7;
+  --mat-transparency: 0.45;
+  --mat-edge: 0.6;
+  --mat-texture: 0.3;
+
+  --n-accent: var(--nova-accent, #b9a6ff);
+  --n-accent-ink: var(--nova-accent-ink, #111);
+  --n-ink: var(--cds-text-primary);
+  --n-ink-2: var(--cds-text-secondary);
+  --n-ink-3: color-mix(in srgb, var(--cds-text-secondary) 70%, transparent);
+  --n-light: 255 255 255;      /* light source (rgb triplet) */
+  --n-shade: 0 0 0;            /* shadow colour */
+  --n-bg: color-mix(in srgb, var(--cds-background), #000 38%);
+  --n-base: var(--cds-layer-01);
+  --n-line: rgb(var(--n-light) / 0.08);
+  --n-line-2: rgb(var(--n-light) / 0.14);
+  --n-hover: rgb(var(--n-light) / 0.06);
+  --n-press: rgb(var(--n-light) / 0.1);
+  --n-accent-wash: color-mix(in srgb, var(--n-accent) 16%, transparent);
+  --n-accent-line: color-mix(in srgb, var(--n-accent) 45%, transparent);
+
+  --n-r-xs: 8px;
+  --n-r-sm: 11px;
+  --n-r-md: 15px;
+  --n-r-lg: 20px;
+  --n-r-xl: 26px;
+
+  --n-font: "IBM Plex Sans", "SF Pro Text", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --n-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+  --n-ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+
+  /* procedural grain (isotropic) and satin brushing (anisotropic, almost invisible) */
+  --n-grain: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='180' height='180'><filter id='g'><feTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 .5 0'/></filter><rect width='100%' height='100%' filter='url(%23g)'/></svg>");
+  --n-brush: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='240' height='240'><filter id='b'><feTurbulence type='fractalNoise' baseFrequency='.012 1.6' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 .55 0'/></filter><rect width='100%' height='100%' filter='url(%23b)'/></svg>");
+
+  /* ambient light behind everything: two soft volumes and a faint diagonal beam (static gradients) */
+  --n-ambient:
+    radial-gradient(70rem 42rem at 78% -12%, rgb(var(--n-light) / calc(0.07 * var(--mat-intensity))), transparent 62%),
+    radial-gradient(52rem 46rem at -8% 18%, color-mix(in srgb, var(--n-accent) calc(13% * var(--mat-intensity)), transparent), transparent 66%),
+    radial-gradient(44rem 34rem at 102% 96%, color-mix(in srgb, var(--nova-secondary, var(--n-accent)) calc(9% * var(--mat-intensity)), transparent), transparent 68%),
+    linear-gradient(112deg, transparent 38%, rgb(var(--n-light) / calc(0.028 * var(--mat-intensity))) 47%, transparent 56%);
+}
+:root[data-theme="light"] {
+  --n-bg: color-mix(in srgb, var(--cds-background), #dcdbe3 22%);
+  --n-shade: 40 38 60;
+  --n-line: rgb(var(--n-shade) / 0.1);
+  --n-line-2: rgb(var(--n-shade) / 0.16);
+  --n-hover: rgb(var(--n-shade) / 0.05);
+  --n-press: rgb(var(--n-shade) / 0.09);
+  --n-ambient:
+    radial-gradient(70rem 42rem at 78% -12%, rgb(255 255 255 / 0.9), transparent 62%),
+    radial-gradient(52rem 46rem at -8% 18%, color-mix(in srgb, var(--n-accent) calc(12% * var(--mat-intensity)), transparent), transparent 66%),
+    radial-gradient(44rem 34rem at 102% 96%, color-mix(in srgb, var(--nova-secondary, var(--n-accent)) calc(8% * var(--mat-intensity)), transparent), transparent 68%);
+}
+
+/* ── 3. Materials: one recipe per role ────────────────────────────────────────────────────── */
+/* Defaults = Smoked Optical Glass */
+:root {
+  --m-panel-bg:
+    linear-gradient(180deg, rgb(var(--n-light) / calc(0.075 * var(--mat-intensity))), rgb(var(--n-light) / calc(0.018 * var(--mat-intensity))) 40%, transparent),
+    color-mix(in srgb, var(--n-base) calc(100% - 58% * var(--mat-transparency)), transparent);
+  --m-panel-border: rgb(var(--n-light) / calc(0.05 + 0.08 * var(--mat-edge)));
+  --m-panel-shadow:
+    inset 0 1px 0 rgb(var(--n-light) / calc(0.16 * var(--mat-edge))),
+    inset 0 0 0 1px rgb(var(--n-light) / calc(0.02 * var(--mat-edge))),
+    0 30px 60px -34px rgb(var(--n-shade) / calc(0.75 * var(--mat-intensity)));
+  --m-blur: blur(22px) saturate(1.35);
+  --m-tile-bg:
+    radial-gradient(120% 90% at 0% 0%, rgb(var(--n-light) / calc(0.12 * var(--mat-intensity))), transparent 55%),
+    linear-gradient(180deg, rgb(var(--n-light) / calc(0.07 * var(--mat-intensity))), rgb(var(--n-light) / 0.015)),
+    color-mix(in srgb, var(--n-base) calc(100% - 50% * var(--mat-transparency)), transparent);
+  --m-feature-bg:
+    radial-gradient(90% 120% at 12% 0%, rgb(var(--n-light) / calc(0.3 * var(--mat-intensity))), transparent 60%),
+    linear-gradient(120deg, transparent 32%, rgb(var(--n-light) / calc(0.16 * var(--mat-intensity))) 48%, transparent 64%),
+    color-mix(in srgb, var(--n-base) calc(100% - 40% * var(--mat-transparency)), rgb(var(--n-light) / 0.06));
+  --m-tile-shadow:
+    inset 0 1px 0 rgb(var(--n-light) / calc(0.22 * var(--mat-edge))),
+    inset 0 -1px 0 rgb(var(--n-shade) / 0.2),
+    0 18px 40px -26px rgb(var(--n-shade) / calc(0.8 * var(--mat-intensity)));
+  --m-rail-bg:
+    linear-gradient(180deg, rgb(var(--n-light) / calc(0.06 * var(--mat-intensity))), rgb(var(--n-light) / 0.012)),
+    color-mix(in srgb, var(--n-bg) calc(100% - 45% * var(--mat-transparency)), transparent);
+  --m-control-bg: rgb(var(--n-light) / calc(0.035 + 0.04 * var(--mat-intensity)));
+  --m-control-border: rgb(var(--n-light) / calc(0.07 + 0.07 * var(--mat-edge)));
+  --m-quiet-bg: color-mix(in srgb, var(--n-bg) 72%, var(--n-base));
+  --m-texture: none;
+  --m-texture-opacity: 0;
+}
+
+:root[data-material="aluminium"] {
+  --n-r-lg: 18px;
+  --n-r-md: 14px;
+  /* broad satin reflection; character comes from luminance, not stripes */
+  --m-tile-bg:
+    radial-gradient(130% 100% at 0% 0%, rgb(var(--n-light) / calc(0.2 * var(--mat-intensity))), transparent 52%),
+    linear-gradient(115deg, transparent 26%, rgb(var(--n-light) / calc(0.1 * var(--mat-intensity))) 44%, rgb(var(--n-light) / 0.02) 56%, transparent 70%),
+    linear-gradient(180deg,
+      color-mix(in srgb, var(--n-base), #fff calc(9% * var(--mat-intensity))),
+      color-mix(in srgb, var(--n-base), #fff calc(3% * var(--mat-intensity))) 55%,
+      color-mix(in srgb, var(--n-base), #000 calc(12% * var(--mat-intensity))));
+  --m-feature-bg:
+    radial-gradient(90% 140% at 8% -10%, rgb(255 255 255 / calc(0.42 * var(--mat-intensity))), transparent 58%),
+    linear-gradient(118deg, transparent 22%, rgb(255 255 255 / calc(0.22 * var(--mat-intensity))) 42%, rgb(255 255 255 / 0.04) 55%, transparent 68%),
+    linear-gradient(180deg,
+      color-mix(in srgb, var(--n-base), #e6e8ee calc(30% * var(--mat-intensity))),
+      color-mix(in srgb, var(--n-base), #c9ccd4 calc(18% * var(--mat-intensity))) 50%,
+      color-mix(in srgb, var(--n-base), #000 calc(6% * var(--mat-intensity))));
+  --m-tile-shadow:
+    inset 0 1px 0 rgb(255 255 255 / calc(0.32 * var(--mat-edge))),
+    inset 0 0 0 1px rgb(255 255 255 / calc(0.04 * var(--mat-edge))),
+    inset 0 -1px 0 rgb(var(--n-shade) / 0.3),
+    0 1px 2px rgb(var(--n-shade) / 0.3),
+    0 20px 40px -24px rgb(var(--n-shade) / calc(0.8 * var(--mat-intensity)));
+  --m-rail-bg:
+    linear-gradient(100deg, rgb(255 255 255 / calc(0.07 * var(--mat-intensity))), transparent 60%),
+    linear-gradient(180deg, color-mix(in srgb, var(--n-base), #fff calc(5% * var(--mat-intensity))), color-mix(in srgb, var(--n-bg), var(--n-base) 40%));
+  --m-texture: var(--n-brush);
+  --m-texture-opacity: calc(0.09 * var(--mat-texture));
+}
+:root[data-material="polymer"] {
+  --n-r-lg: 24px;
+  --n-r-md: 18px;
+  --n-r-sm: 14px;
+  --m-panel-bg:
+    radial-gradient(140% 90% at 30% -10%, rgb(var(--n-light) / calc(0.1 * var(--mat-intensity))), transparent 60%),
+    color-mix(in srgb, var(--n-base) calc(100% - 40% * var(--mat-transparency)), rgb(var(--n-light) / 0.04));
+  --m-panel-shadow:
+    inset 0 1px 14px rgb(var(--n-light) / calc(0.06 * var(--mat-intensity))),
+    inset 0 0 0 1px rgb(var(--n-light) / calc(0.05 * var(--mat-edge))),
+    0 26px 50px -30px rgb(var(--n-shade) / calc(0.6 * var(--mat-intensity)));
+  --m-blur: blur(28px) saturate(1.15);
+  --m-tile-bg:
+    radial-gradient(130% 100% at 50% -20%, rgb(var(--n-light) / calc(0.16 * var(--mat-intensity))), transparent 62%),
+    color-mix(in srgb, var(--n-base) calc(100% - 35% * var(--mat-transparency)), rgb(var(--n-light) / 0.05));
+  --m-feature-bg:
+    radial-gradient(100% 120% at 30% -10%, rgb(var(--n-light) / calc(0.26 * var(--mat-intensity))), transparent 60%),
+    color-mix(in srgb, var(--n-base) 70%, rgb(var(--n-light) / 0.1));
+  --m-tile-shadow:
+    inset 0 1px 18px rgb(var(--n-light) / calc(0.08 * var(--mat-intensity))),
+    inset 0 0 0 1px rgb(var(--n-light) / calc(0.06 * var(--mat-edge))),
+    0 22px 40px -28px rgb(var(--n-shade) / calc(0.65 * var(--mat-intensity)));
+  --m-texture: var(--n-grain);
+  --m-texture-opacity: calc(0.05 * var(--mat-texture));
+}
+:root[data-material="graphite"] {
+  --n-r-lg: 16px;
+  --n-r-md: 12px;
+  --m-panel-bg:
+    linear-gradient(160deg, rgb(var(--n-light) / calc(0.06 * var(--mat-intensity))), transparent 40%, rgb(var(--n-light) / calc(0.025 * var(--mat-intensity))) 70%, transparent),
+    color-mix(in srgb, var(--n-base), #000 calc(30% * var(--mat-intensity)));
+  --m-panel-border: rgb(var(--n-light) / calc(0.04 + 0.06 * var(--mat-edge)));
+  --m-blur: none;
+  --m-tile-bg:
+    linear-gradient(155deg,
+      color-mix(in srgb, var(--n-base), #fff calc(8% * var(--mat-intensity))) 0%,
+      color-mix(in srgb, var(--n-base), #000 calc(26% * var(--mat-intensity))) 46%,
+      color-mix(in srgb, var(--n-base), #fff calc(3% * var(--mat-intensity))) 72%,
+      color-mix(in srgb, var(--n-base), #000 calc(34% * var(--mat-intensity))) 100%);
+  --m-feature-bg:
+    linear-gradient(120deg, transparent 30%, rgb(255 255 255 / calc(0.12 * var(--mat-intensity))) 46%, transparent 60%),
+    linear-gradient(155deg,
+      color-mix(in srgb, var(--n-base), #fff calc(14% * var(--mat-intensity))) 0%,
+      color-mix(in srgb, var(--n-base), #000 calc(22% * var(--mat-intensity))) 50%,
+      color-mix(in srgb, var(--n-base), #000 calc(36% * var(--mat-intensity))) 100%);
+  --m-rail-bg: linear-gradient(180deg, color-mix(in srgb, var(--n-base), #000 calc(20% * var(--mat-intensity))), color-mix(in srgb, var(--n-bg), #000 10%));
+  --m-texture: var(--n-grain);
+  --m-texture-opacity: calc(0.035 * var(--mat-texture));
+}
+:root[data-material="ceramic"] {
+  --n-r-lg: 24px;
+  --n-r-md: 18px;
+  --n-r-sm: 13px;
+  --m-panel-bg: color-mix(in srgb, var(--n-base), var(--n-ink) calc(2% * var(--mat-intensity)));
+  --m-panel-border: rgb(var(--n-light) / calc(0.03 + 0.04 * var(--mat-edge)));
+  --m-panel-shadow:
+    inset 0 1px 0 rgb(var(--n-light) / calc(0.06 * var(--mat-edge))),
+    0 1px 1px rgb(var(--n-shade) / 0.12),
+    0 14px 30px -20px rgb(var(--n-shade) / calc(0.5 * var(--mat-intensity)));
+  --m-blur: none;
+  --m-tile-bg: color-mix(in srgb, var(--n-base), var(--n-ink) calc(4% * var(--mat-intensity)));
+  --m-feature-bg:
+    radial-gradient(120% 120% at 10% 0%, rgb(var(--n-light) / calc(0.08 * var(--mat-intensity))), transparent 60%),
+    color-mix(in srgb, var(--n-base), var(--n-ink) calc(7% * var(--mat-intensity)));
+  --m-tile-shadow:
+    inset 0 1px 0 rgb(var(--n-light) / calc(0.07 * var(--mat-edge))),
+    0 1px 1px rgb(var(--n-shade) / 0.14),
+    0 12px 24px -16px rgb(var(--n-shade) / calc(0.5 * var(--mat-intensity)));
+  --m-rail-bg: color-mix(in srgb, var(--n-bg), var(--n-base) 60%);
+  --m-texture: var(--n-grain);
+  --m-texture-opacity: calc(0.045 * var(--mat-texture));
+}
+:root[data-material="resin"] {
+  --n-r-lg: 20px;
+  --m-panel-bg:
+    linear-gradient(170deg, color-mix(in srgb, var(--n-accent) calc(7% * var(--mat-intensity)), transparent), transparent 55%),
+    color-mix(in srgb, var(--n-base) calc(100% - 55% * var(--mat-transparency)), transparent);
+  --m-panel-border: color-mix(in srgb, var(--n-accent) calc(10% + 22% * var(--mat-edge)), rgb(var(--n-light) / 0.08));
+  --m-panel-shadow:
+    inset 0 2px 0 rgb(var(--n-light) / calc(0.14 * var(--mat-edge))),
+    inset 0 -2px 0 rgb(var(--n-shade) / 0.2),
+    inset 0 0 22px color-mix(in srgb, var(--n-accent) calc(7% * var(--mat-edge)), transparent),
+    0 26px 50px -30px rgb(var(--n-shade) / calc(0.7 * var(--mat-intensity)));
+  --m-tile-bg:
+    linear-gradient(165deg, color-mix(in srgb, var(--n-accent) calc(12% * var(--mat-intensity)), transparent), transparent 60%),
+    color-mix(in srgb, var(--n-base) calc(100% - 45% * var(--mat-transparency)), transparent);
+  --m-feature-bg:
+    radial-gradient(90% 120% at 10% 0%, color-mix(in srgb, var(--n-accent) calc(30% * var(--mat-intensity)), transparent), transparent 62%),
+    linear-gradient(120deg, transparent 35%, rgb(255 255 255 / calc(0.12 * var(--mat-intensity))) 48%, transparent 60%),
+    color-mix(in srgb, var(--n-base) 75%, transparent);
+  --m-tile-shadow:
+    inset 0 2px 0 rgb(255 255 255 / calc(0.2 * var(--mat-edge))),
+    inset 0 0 0 1px color-mix(in srgb, var(--n-accent) calc(25% * var(--mat-edge)), transparent),
+    inset 0 -2px 0 rgb(var(--n-shade) / 0.25),
+    0 20px 40px -26px rgb(var(--n-shade) / calc(0.7 * var(--mat-intensity)));
+}
+:root[data-material="flat"] {
+  --n-r-xs: 2px;
+  --n-r-sm: 2px;
+  --n-r-md: 4px;
+  --n-r-lg: 4px;
+  --n-r-xl: 6px;
+  --n-ambient: none;
+  --n-bg: var(--cds-background);
+  --m-panel-bg: var(--n-base);
+  --m-panel-border: var(--cds-border-subtle);
+  --m-panel-shadow: none;
+  --m-blur: none;
+  --m-tile-bg: var(--n-base);
+  --m-feature-bg: var(--cds-layer-02, var(--n-base));
+  --m-tile-shadow: none;
+  --m-rail-bg: var(--cds-background);
+  --m-control-bg: var(--cds-field-01, var(--n-base));
+  --m-control-border: var(--cds-border-strong-01, var(--cds-border-subtle));
+}
+
+/* ── Base ─────────────────────────────────────────────────────────────────────────────────── */
+html { background: var(--n-bg); }
+body {
+  margin: 0;
+  min-height: 100dvh;
+  background: var(--n-ambient), var(--n-bg);
+  background-attachment: fixed;
+  color: var(--n-ink);
+  font-family: var(--n-font);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+::selection { background: color-mix(in srgb, var(--n-accent) 40%, transparent); }
+:focus-visible { outline: 2px solid var(--n-accent); outline-offset: 2px; }
+
+/* ── Surface primitives ───────────────────────────────────────────────────────────────────── */
+.n-panel, .nova-card, .nova-empty, .nova-loaderror, .cds--modal-container {
+  position: relative;
+  border: 1px solid var(--m-panel-border);
+  border-radius: var(--n-r-lg);
+  background: var(--m-panel-bg);
+  box-shadow: var(--m-panel-shadow);
+  -webkit-backdrop-filter: var(--m-blur);
+  backdrop-filter: var(--m-blur);
+}
+.n-tile, .nova-stat {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  border: 1px solid var(--m-panel-border);
+  border-radius: var(--n-r-md);
+  background: var(--m-tile-bg);
+  box-shadow: var(--m-tile-shadow);
+}
+.n-tile.is-feature, .nova-stat:first-child { background: var(--m-feature-bg); }
+:is(.n-tile, .nova-stat, .n-rail)::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--m-texture);
+  opacity: var(--m-texture-opacity);
+  mix-blend-mode: overlay;
+  pointer-events: none;
+}
+.n-rail {
+  position: relative;
+  isolation: isolate;
+  background: var(--m-rail-bg);
+  border: 1px solid var(--m-panel-border);
+  box-shadow: inset 0 1px 0 rgb(var(--n-light) / calc(0.1 * var(--mat-edge))), 0 30px 60px -40px rgb(var(--n-shade) / 0.8);
+  -webkit-backdrop-filter: var(--m-blur);
+  backdrop-filter: var(--m-blur);
+}
+.n-control {
+  background: var(--m-control-bg);
+  border: 1px solid var(--m-control-border);
+  border-radius: var(--n-r-sm);
+}
+.n-quiet {
+  background: var(--m-quiet-bg);
+  border: 1px solid var(--n-line);
+  border-radius: var(--n-r-sm);
+}
+
+/* ── Typography ───────────────────────────────────────────────────────────────────────────── */
+.n-eyebrow, .nova-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+  color: var(--n-ink-2);
+  font-size: 0.72rem;
+  font-weight: 500;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+.n-title, .nova-pagehead h1 {
+  margin: 0;
+  font-size: clamp(1.75rem, 1.2rem + 1.6vw, 2.6rem);
+  font-weight: 400;
+  letter-spacing: -0.025em;
+  line-height: 1.08;
+}
+.n-sub, .nova-pagehead p {
+  margin: 0.45rem 0 0;
+  max-inline-size: 46rem;
+  color: var(--n-ink-2);
+  font-size: 1rem;
+  line-height: 1.5;
+}
+.n-h2, .nova-view h2, .nova-sectiontitle h2 { font-size: 1.02rem; font-weight: 500; letter-spacing: -0.005em; margin: 0; }
+.n-num { font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
+
+/* page header (shared by every view through components/Ui PageHeader) */
+.nova-pagehead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 1.25rem;
+  margin: 0 0 1.75rem;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.nova-pagehead { position: relative; padding-block-start: 0.9rem; }
+.nova-pagehead::before {
+  content: "";
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: 0;
+  inline-size: 2.6rem;
+  block-size: 3px;
+  border-radius: 3px;
+  background: linear-gradient(90deg, var(--n-accent), color-mix(in srgb, var(--n-accent) 20%, transparent));
+}
+.nova-pagehead > div:first-child { min-inline-size: 0; flex: 1 1 22rem; }
+.nova-pagehead .nova-kicker { margin-block-end: 0.5rem; }
+.nova-pagehead-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+.nova-sectiontitle {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+  margin: 0 0 0.9rem;
+  padding: 0;
+  border: 0;
+}
+.nova-sectiontitle > span, .nova-sectiontitle > span a { color: var(--n-ink-2); font-size: 0.8rem; }
+
+/* ── Buttons (own primitive + Carbon restyle) ─────────────────────────────────────────────── */
+.n-btn, .cds--btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-block-size: 2.5rem;
+  max-inline-size: none;
+  padding: 0 1rem;
+  border: 1px solid var(--m-control-border);
+  border-radius: var(--n-r-sm);
+  background: var(--m-control-bg);
+  color: var(--n-ink);
+  font: 500 0.875rem/1 var(--n-font);
+  letter-spacing: 0;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background 140ms var(--n-ease), border-color 140ms var(--n-ease), transform 140ms var(--n-ease), box-shadow 140ms var(--n-ease);
+}
+.cds--btn { padding-inline: 1rem; }
+.cds--btn .cds--btn__icon { position: static; margin: 0; inline-size: 1rem; block-size: 1rem; fill: currentColor; }
+.cds--btn--sm { min-block-size: 2rem; padding-inline: 0.8rem; font-size: 0.82rem; }
+.cds--btn--lg, .cds--btn--xl { min-block-size: 3rem; }
+.n-btn:hover, .cds--btn:hover { background: var(--n-hover); border-color: var(--n-line-2); color: var(--n-ink); }
+.n-btn:active, .cds--btn:active { transform: translateY(1px); }
+.n-btn:disabled, .cds--btn:disabled, .cds--btn.cds--btn--disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  transform: none;
+  background: var(--m-control-bg);
+  border-color: var(--m-control-border);
+  color: var(--n-ink-2);
+}
+.n-btn.is-primary, .cds--btn--primary {
+  border-color: color-mix(in srgb, var(--n-accent), #fff 22%);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--n-accent), #fff 16%), var(--n-accent));
+  color: var(--n-accent-ink);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.4), 0 10px 26px -14px var(--n-accent);
+}
+.n-btn.is-primary:hover, .cds--btn--primary:hover {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--n-accent), #fff 26%), color-mix(in srgb, var(--n-accent), #fff 6%));
+  color: var(--n-accent-ink);
+}
+.cds--btn--primary:disabled { background: color-mix(in srgb, var(--n-accent) 35%, var(--n-base)); color: var(--n-ink-2); box-shadow: none; }
+.cds--btn--secondary, .cds--btn--tertiary { color: var(--n-ink); }
+.cds--btn--tertiary { border-color: var(--n-accent-line); }
+.n-btn.is-ghost, .cds--btn--ghost { border-color: transparent; background: transparent; color: var(--n-ink-2); }
+.n-btn.is-ghost:hover, .cds--btn--ghost:hover { background: var(--n-hover); color: var(--n-ink); }
+.n-btn.is-danger, .cds--btn--danger, .cds--btn--danger--tertiary, .cds--btn--danger--ghost {
+  border-color: color-mix(in srgb, var(--cds-support-error) 55%, transparent);
+  background: color-mix(in srgb, var(--cds-support-error) 18%, transparent);
+  color: var(--cds-text-primary);
+}
+.cds--btn--danger:hover { background: color-mix(in srgb, var(--cds-support-error) 30%, transparent); }
+.n-btn.is-icon, .cds--btn--icon-only { inline-size: 2.5rem; padding: 0; }
+.cds--btn--icon-only.cds--btn--sm { inline-size: 2rem; }
+.n-btn.is-sm { min-block-size: 2rem; padding: 0 0.75rem; font-size: 0.82rem; }
+.n-btn.is-icon.is-sm { inline-size: 2rem; padding: 0; }
+.n-btn svg { flex: none; fill: currentColor; }
+.n-btn:focus-visible, .cds--btn:focus { outline: 2px solid var(--n-accent); outline-offset: 2px; box-shadow: none; border-color: transparent; }
+
+/* ── Fields (own + Carbon) ────────────────────────────────────────────────────────────────── */
+.n-field,
+.cds--text-input, .cds--text-area, .cds--select-input, .cds--number input[type="number"], .cds--search-input,
+.cds--date-picker__input, .cds--list-box, .cds--combo-box .cds--text-input, .nova-filter {
+  border: 1px solid var(--m-control-border);
+  border-radius: var(--n-r-sm);
+  background: var(--m-control-bg);
+  color: var(--n-ink);
+  font-family: var(--n-font);
+  outline: none;
+  transition: border-color 140ms var(--n-ease), box-shadow 140ms var(--n-ease);
+}
+.cds--text-input, .cds--select-input, .cds--number input[type="number"] { block-size: 2.75rem; padding-inline: 0.9rem; }
+.cds--text-area { padding: 0.75rem 0.9rem; line-height: 1.5; }
+.cds--list-box { block-size: 2.75rem; max-block-size: none; }
+.cds--combo-box .cds--text-input { border: 0; background: transparent; }
+.cds--list-box__field { block-size: 100%; }
+.n-field:focus, .cds--text-input:focus, .cds--text-area:focus, .cds--select-input:focus, .cds--search-input:focus,
+.cds--list-box--expanded, .cds--list-box:focus-within, .nova-filter:focus {
+  border-color: var(--n-accent-line);
+  box-shadow: 0 0 0 3px var(--n-accent-wash);
+  outline: none;
+}
+.cds--text-input::placeholder, .cds--text-area::placeholder, .n-field::placeholder { color: var(--n-ink-3); }
+.cds--label, .cds--form__helper-text { color: var(--n-ink-2); font-size: 0.78rem; letter-spacing: 0; }
+.cds--label { margin-block-end: 0.45rem; font-weight: 500; }
+.cds--select__arrow { fill: var(--n-ink-2); }
+.cds--list-box__menu {
+  border: 1px solid var(--m-panel-border);
+  border-radius: var(--n-r-md);
+  background: color-mix(in srgb, var(--n-base), var(--n-bg) 20%);
+  box-shadow: 0 24px 50px -20px rgb(var(--n-shade) / 0.7);
+  overflow: hidden;
+  margin-block-start: 0.35rem;
+}
+.cds--list-box__menu-item { color: var(--n-ink); }
+.cds--list-box__menu-item__option { border: 0; color: var(--n-ink); }
+.cds--list-box__menu-item:hover, .cds--list-box__menu-item--highlighted { background: var(--n-hover); }
+.cds--list-box__menu-item--active { background: var(--n-accent-wash); }
+.cds--checkbox-label::before { border-radius: 5px; border-color: var(--n-line-2); }
+.cds--checkbox:checked + .cds--checkbox-label::before { background: var(--n-accent); border-color: var(--n-accent); }
+.cds--checkbox:checked + .cds--checkbox-label::after { border-color: var(--n-accent-ink); }
+.cds--toggle__switch { background: var(--n-line-2); }
+.cds--toggle__input:checked + .cds--toggle__label .cds--toggle__switch,
+.cds--toggle__button[aria-checked="true"] + .cds--toggle__label .cds--toggle__switch { background: var(--n-accent); }
+.cds--slider__track { block-size: 4px; border-radius: 4px; background: var(--n-line-2); }
+.cds--slider__filled-track { block-size: 4px; border-radius: 4px; background: linear-gradient(90deg, color-mix(in srgb, var(--n-accent) 55%, transparent), var(--n-accent)); }
+.cds--slider__thumb { inline-size: 1.15rem; block-size: 1.15rem; background: #fff; box-shadow: 0 0 0 4px var(--n-accent-wash), 0 2px 6px rgb(0 0 0 / 0.4); }
+.cds--radio-button__appearance { border-color: var(--n-line-2); }
+.cds--radio-button:checked + .cds--radio-button__label .cds--radio-button__appearance::before { background: var(--n-accent); }
+
+/* ── Notifications, tags, tables, tabs, modals ────────────────────────────────────────────── */
+.cds--inline-notification {
+  max-inline-size: none;
+  border-radius: var(--n-r-md);
+  border: 1px solid var(--n-line-2);
+  background: color-mix(in srgb, var(--n-base) 80%, transparent);
+  color: var(--n-ink);
+  box-shadow: none;
+}
+.cds--inline-notification::before { display: none; }
+.cds--inline-notification--error { border-color: color-mix(in srgb, var(--cds-support-error) 45%, transparent); }
+.cds--inline-notification--warning { border-color: color-mix(in srgb, var(--cds-support-warning) 45%, transparent); }
+.cds--inline-notification--success { border-color: color-mix(in srgb, var(--cds-support-success) 45%, transparent); }
+.cds--inline-notification__title, .cds--inline-notification__subtitle { color: var(--n-ink); }
+.cds--tag { border-radius: 999px; min-block-size: 1.4rem; font-weight: 500; font-size: 0.72rem; letter-spacing: 0.01em; }
+.cds--data-table, .nova-table { background: transparent; border-collapse: collapse; }
+.cds--data-table th, .nova-table th { background: transparent; color: var(--n-ink-2); font-weight: 500; font-size: 0.75rem; border-block-end: 1px solid var(--n-line-2); }
+.cds--data-table td, .nova-table td { background: transparent; color: var(--n-ink); border-block-end: 1px solid var(--n-line); }
+.cds--data-table tr:hover td { background: var(--n-hover); }
+.cds--tabs .cds--tabs__nav-link { border-block-end-color: var(--n-line); color: var(--n-ink-2); }
+.cds--tabs .cds--tabs__nav-item--selected { border-block-end-color: var(--n-accent); color: var(--n-ink); }
+.cds--modal { background: rgb(var(--n-shade) / 0.45); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
+.cds--modal-container { overflow: hidden; background: color-mix(in srgb, var(--n-base) 92%, transparent); }
+.cds--modal-header__heading { font-weight: 500; }
+.cds--modal-footer { background: transparent; border-block-start: 1px solid var(--n-line); }
+.cds--modal-footer .cds--btn { flex: 1; max-inline-size: none; block-size: 3rem; border-radius: 0; border: 0; }
+.cds--inline-loading__text { color: var(--n-ink-2); }
+.cds--tooltip-content, .cds--popover-content { border-radius: var(--n-r-sm); }
+
+/* ── Legacy layout helpers used by the remaining screens (restyled into the new language) ── */
+.nova-view { max-inline-size: 92rem; margin: 0 auto; }
+.nova-card { padding: 1.25rem 1.35rem; }
+.nova-columns { gap: 1rem; }
+.nova-stat-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12.5rem, 1fr));
+  gap: 0.85rem;
+  margin-block-end: 1.25rem;
+  border: 0;
+  background: none;
+}
+.nova-stat { min-block-size: 7rem; padding: 1.05rem 1.15rem; gap: 0.4rem; }
+.nova-stat::before { display: none; }
+.nova-stat-label { color: var(--n-ink-2); font-size: 0.78rem; font-weight: 400; letter-spacing: 0; text-transform: none; }
+.nova-stat-value { font-size: 1.65rem; font-weight: 400; letter-spacing: -0.02em; }
+.nova-stat.is-ok .nova-stat-label::before, .nova-stat.is-warn .nova-stat-label::before, .nova-stat.is-bad .nova-stat-label::before, .nova-stat.is-accent .nova-stat-label::before {
+  content: ""; display: inline-block; inline-size: 0.45rem; block-size: 0.45rem; margin-inline-end: 0.45rem; border-radius: 50%; vertical-align: 0.08em;
+  background: var(--n-accent);
+}
+.nova-stat.is-ok .nova-stat-label::before { background: var(--cds-support-success); }
+.nova-stat.is-warn .nova-stat-label::before { background: var(--cds-support-warning); }
+.nova-stat.is-bad .nova-stat-label::before { background: var(--cds-support-error); }
+.nova-list-row { border-radius: var(--n-r-sm); border: 0; padding: 0.7rem 0.75rem; }
+.nova-list-row:hover { background: var(--n-hover); }
+.nova-list > li + li { border-block-start: 1px solid var(--n-line); }
+.nova-kv > div { border-block-end: 1px solid var(--n-line); }
+.nova-empty { display: flex; gap: 0.85rem; padding: 1.1rem 1.2rem; }
+.nova-loaderror { padding: 0.75rem; display: grid; gap: 0.5rem; }
+.nova-pre, .nova-diff-wrap pre { background: var(--m-quiet-bg); border: 1px solid var(--n-line); border-radius: var(--n-r-sm); color: var(--n-ink); }
+.nova-chip { border-radius: 999px; border: 1px solid var(--m-control-border); background: var(--m-control-bg); }
+.nova-note { color: var(--n-ink-2); }
+.nova-meter { block-size: 6px; border-radius: 6px; background: var(--n-line-2); overflow: hidden; }
+.nova-meter > span { display: block; block-size: 100%; border-radius: 6px; background: linear-gradient(90deg, color-mix(in srgb, var(--n-accent) 50%, transparent), var(--n-accent)); }
+.nova-seg button { border-radius: var(--n-r-xs); }
+
+/* ── Own small primitives ─────────────────────────────────────────────────────────────────── */
+.n-chip {
+  display: inline-flex; align-items: center; gap: 0.4rem; min-block-size: 1.6rem; padding: 0 0.6rem;
+  border-radius: 999px; border: 1px solid var(--n-line-2); background: var(--m-control-bg);
+  color: var(--n-ink-2); font-size: 0.75rem; font-weight: 500; white-space: nowrap;
+}
+.n-dot { inline-size: 0.5rem; block-size: 0.5rem; border-radius: 50%; background: var(--n-ink-3); flex: none; }
+.n-dot.is-ok { background: var(--cds-support-success); box-shadow: 0 0 0 3px color-mix(in srgb, var(--cds-support-success) 18%, transparent); }
+.n-dot.is-warn { background: var(--cds-support-warning); }
+.n-dot.is-bad { background: var(--cds-support-error); }
+.n-dot.is-accent { background: var(--n-accent); box-shadow: 0 0 0 3px var(--n-accent-wash); }
+.n-dot.is-live { animation: n-pulse 2.4s var(--n-ease) infinite; }
+@keyframes n-pulse { 50% { box-shadow: 0 0 0 6px transparent; opacity: 0.7; } }
+.n-seg {
+  display: inline-flex; gap: 2px; padding: 3px; border-radius: calc(var(--n-r-sm) + 3px);
+  background: var(--m-control-bg); border: 1px solid var(--m-control-border);
+}
+.n-seg > button {
+  min-block-size: 2rem; padding: 0 0.85rem; border: 0; border-radius: var(--n-r-sm); background: transparent;
+  color: var(--n-ink-2); font: 500 0.82rem/1 var(--n-font); cursor: pointer; white-space: nowrap;
+}
+.n-seg > button[aria-pressed="true"], .n-seg > button[aria-selected="true"] {
+  background: linear-gradient(180deg, rgb(var(--n-light) / 0.16), rgb(var(--n-light) / 0.06));
+  color: var(--n-ink);
+  box-shadow: inset 0 1px 0 rgb(var(--n-light) / 0.2), 0 2px 8px -4px rgb(var(--n-shade) / 0.6);
+}
+.n-row {
+  display: flex; align-items: center; gap: 0.85rem; min-block-size: 3.25rem; padding: 0.6rem 0.75rem;
+  border-radius: var(--n-r-sm); color: var(--n-ink); text-decoration: none;
+}
+a.n-row:hover, button.n-row:hover { background: var(--n-hover); color: var(--n-ink); }
+button.n-row { inline-size: 100%; border: 0; background: transparent; font: inherit; text-align: start; cursor: pointer; }
+.n-row-main { display: grid; gap: 0.15rem; min-inline-size: 0; flex: 1; }
+.n-row-main strong { font-weight: 500; font-size: 0.9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.n-row-main small { color: var(--n-ink-2); font-size: 0.78rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.n-row-end { display: flex; align-items: center; gap: 0.5rem; color: var(--n-ink-2); font-size: 0.78rem; flex: none; }
+.n-list { margin: 0; padding: 0; list-style: none; }
+.n-list > li + li { border-block-start: 1px solid var(--n-line); }
+.n-icon-badge {
+  display: inline-grid; place-items: center; inline-size: 2.1rem; block-size: 2.1rem; flex: none;
+  border-radius: var(--n-r-xs); background: rgb(var(--n-light) / 0.07); border: 1px solid var(--n-line); color: var(--n-ink);
+}
+.n-icon-badge svg { fill: currentColor; }
+.n-tabs { display: flex; gap: 0.25rem; overflow-x: auto; scrollbar-width: none; border-block-end: 1px solid var(--n-line); }
+.n-tabs::-webkit-scrollbar { display: none; }
+.n-tabs > button {
+  position: relative; display: inline-flex; align-items: center; gap: 0.45rem; min-block-size: 2.75rem; padding: 0 0.9rem;
+  border: 0; background: transparent; color: var(--n-ink-2); font: 500 0.88rem/1 var(--n-font); white-space: nowrap; cursor: pointer;
+}
+.n-tabs > button:hover { color: var(--n-ink); }
+.n-tabs > button[aria-selected="true"] { color: var(--n-ink); }
+.n-tabs > button[aria-selected="true"]::after {
+  content: ""; position: absolute; inset-inline: 0.6rem; inset-block-end: -1px; block-size: 2px; border-radius: 2px; background: var(--n-accent);
+}
+.n-tabs .n-count { min-inline-size: 1.25rem; padding: 0 0.35rem; border-radius: 999px; background: var(--n-hover); color: var(--n-ink-2); font-size: 0.7rem; line-height: 1.25rem; text-align: center; }
+.n-progress { block-size: 4px; border-radius: 4px; background: var(--n-line-2); overflow: hidden; }
+.n-progress > span { display: block; block-size: 100%; border-radius: 4px; background: linear-gradient(90deg, color-mix(in srgb, var(--n-accent) 55%, #fff 10%), var(--n-accent)); }
+.n-empty-line { color: var(--n-ink-2); font-size: 0.88rem; padding: 0.5rem 0.75rem; }
+.n-sheet-backdrop { position: fixed; inset: 0; z-index: 8500; background: rgb(var(--n-shade) / 0.45); -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px); }
+.n-sheet {
+  position: fixed; inset-inline: 0; inset-block-end: 0; z-index: 8600; max-block-size: 86dvh; overflow-y: auto; overscroll-behavior: contain;
+  padding: 0.6rem 1rem calc(1.25rem + env(safe-area-inset-bottom));
+  border-radius: var(--n-r-xl) var(--n-r-xl) 0 0; border: 1px solid var(--m-panel-border); border-block-end: 0;
+  background: color-mix(in srgb, var(--n-base) 94%, transparent);
+  box-shadow: 0 -30px 60px -30px rgb(var(--n-shade) / 0.8);
+  animation: n-sheet-in 260ms var(--n-ease);
+}
+.n-sheet-grip { display: block; inline-size: 2.5rem; block-size: 4px; margin: 0 auto 0.75rem; border-radius: 4px; background: var(--n-line-2); }
+@keyframes n-sheet-in { from { transform: translateY(24px); opacity: 0; } }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  .n-panel, .nova-card, .n-rail, .cds--modal-container { -webkit-backdrop-filter: none; backdrop-filter: none; background: var(--n-base); }
+}
+@supports not (background: color-mix(in srgb, red, blue)) {
+  .n-panel, .nova-card, .n-tile, .nova-stat, .n-rail { background: var(--cds-layer-01); }
+  body { background: var(--cds-background); }
+}
+/* Phones: no backdrop blur on scrolling content (cost); the ambient light behind panels is smooth anyway. */
+@media (max-width: 671px) {
+  .n-panel, .nova-card { -webkit-backdrop-filter: none; backdrop-filter: none; }
+}
