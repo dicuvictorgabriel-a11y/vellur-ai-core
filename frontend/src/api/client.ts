@@ -26,6 +26,9 @@ import type {
   RoutingState,
   Status,
   Timeline,
+  TicketDetail,
+  TicketList,
+  BillingOverview,
 } from "./types";
 
 export const API_BASE = (import.meta.env.VITE_API_BASE as string | undefined) || "/autopilot/api/";
@@ -155,6 +158,18 @@ export const api = {
       body: JSON.stringify({ id: checkpointId }),
     }),
   release: () => request<ReleaseState>("release"),
+
+  tickets: () => request<TicketList>("tickets"),
+  ticket: (id: number) => request<TicketDetail>(`tickets/${id}`),
+  createTicket: (body: Json) => request<TicketDetail>("tickets", { method: "POST", body: JSON.stringify(body) }),
+  updateTicket: (id: number, body: Json) => request<TicketDetail>(`tickets/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+  reviseTicket: (id: number, body: { text: string; attachments?: string[]; model?: string; override_budget?: boolean; question?: boolean }) =>
+    request<TicketDetail>(`tickets/${id}/revise`, { method: "POST", body: JSON.stringify(body) }),
+  ticketAction: (id: number, action: "accept" | "close" | "reopen" | "cancel" | "retry", text = "") =>
+    request<TicketDetail>(`tickets/${id}/${action}`, { method: "POST", body: JSON.stringify({ text }) }),
+  commentTicket: (id: number, text: string) =>
+    request<TicketDetail>(`tickets/${id}/comments`, { method: "POST", body: JSON.stringify({ text }) }),
+  billing: (refresh = false) => request<BillingOverview>(`billing${refresh ? "?refresh=true" : ""}`),
 
   projects: () => request<Projects>("projects"),
   knowledge: (project: string, query = "") =>

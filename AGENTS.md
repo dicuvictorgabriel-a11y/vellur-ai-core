@@ -170,3 +170,13 @@ what works and what is broken, and the acceptance checklist. Precision Studio wa
   (memory only). Attention model: `attention.ts` (+ setting `ui_attention_ack`).
 - Agent task page = unified workspace (tabs Overview/Activity/Changes/Preview/Delivery). Keep `data-testid="agent-feed"`,
   `#task-prompt`, `#task-repo`, `#task-follow`, `#nova-chat-input`, `.nova-conv`, `.nova-message.is-*` (tests use them).
+
+## Reformation programme (2026-11-30, docs/NOVA-REFORMATION.md — read it first)
+
+- Tickets (`app/tickets.py`, `/autopilot/api/tickets`) are the unit of work; agent tasks are executions linked through
+  `ticket_runs`. Move ticket status only through `Tickets._move` (validated transitions + history); never write
+  `tickets.status` directly. Revisions continue the same session via `AgentManager.message` when possible.
+- UI: Service Desk `#/desk` (list, `desk/new`, `desk/<id>` workspace) in `views/ServiceDeskView.tsx`, reusing the
+  execution components exported from `views/AgentView.tsx` (`useTaskData`, `Overview`, `ActivityFeed`, …).
+- Wallet & Usage `#/wallet` (`app/billing.py`, OpenRouter official endpoints only, never purchases).
+- Navigation groups: Workspace / Creative / Management; old routes are aliases (see `ALIASES` in `AppShell.tsx`).

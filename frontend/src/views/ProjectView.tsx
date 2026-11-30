@@ -37,8 +37,8 @@ export function ProjectView({ route }: { route: Route }) {
         actions={
           selectedRepo ? (
             <>
-              <Button kind="primary" renderIcon={Bot} onClick={() => { setHandoff("task", { text: "", repo: selectedRepo, source: `the project ${selectedRepo}` }); navigate("agent/new"); }}>
-                New task in this project
+              <Button kind="primary" renderIcon={Bot} onClick={() => { setHandoff("task", { text: "", repo: selectedRepo, source: `the project ${selectedRepo}` }); navigate("desk/new"); }}>
+                New request in this project
               </Button>
               <Button kind="secondary" renderIcon={Chat} onClick={() => navigate("chat/new")}>
                 Discuss an idea

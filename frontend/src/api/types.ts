@@ -473,3 +473,93 @@ export interface Checkpoint {
   created?: number;
   [key: string]: unknown;
 }
+
+export interface TicketExecution {
+  id: number;
+  state?: string;
+  outcome?: string | null;
+  files_changed?: number;
+  pr_url?: string;
+  error?: string | null;
+  runs?: number;
+  model?: string;
+  started?: number;
+  ended?: number;
+}
+
+export interface Ticket {
+  id: number;
+  number: string;
+  title: string;
+  description: string;
+  type: string;
+  type_label: string;
+  profile: string;
+  profile_label: string;
+  project: string;
+  repo: string;
+  base: string;
+  model: string;
+  priority: string;
+  acceptance: string;
+  budget_usd: number;
+  budget_left_usd: number | null;
+  status: string;
+  revision: number;
+  resolution: string;
+  legacy: number;
+  created: number;
+  updated: number;
+  resolved_at?: number | null;
+  closed_at?: number | null;
+  cost_usd: number;
+  executions: number;
+  task_id: number | null;
+  execution: TicketExecution | null;
+  owner_action: string;
+  warning?: string;
+}
+
+export interface TicketEvent {
+  id: number;
+  ts: number;
+  kind: string;
+  actor: string;
+  data: Record<string, unknown>;
+}
+
+export interface TicketDetail extends Ticket {
+  runs: Array<{ task_id: number; revision: number; mode: string; created: number; state?: string; outcome?: string; cost_usd: number; model?: string }>;
+  events: TicketEvent[];
+  allowed: string[];
+}
+
+export interface TicketList {
+  tickets: Ticket[];
+  types: Record<string, string>;
+  profiles: Record<string, { label: string; model: string }>;
+  type_profile: Record<string, string>;
+  statuses: string[];
+}
+
+export interface ProviderBilling {
+  name: string;
+  display: string;
+  enabled: boolean;
+  key_set: boolean;
+  plan: string;
+  billing_url: string;
+  supports_balance: boolean;
+  balance?: { total_credits: number | null; total_usage: number | null; available: number | null } | null;
+  key?: { label?: string; limit?: number | null; usage?: number | null; limit_remaining?: number | null; is_free_tier?: boolean; usage_daily?: number | null; usage_weekly?: number | null; usage_monthly?: number | null } | null;
+  errors?: string[];
+  low?: boolean;
+  note?: string;
+  checked_at?: number;
+}
+
+export interface BillingOverview {
+  providers: ProviderBilling[];
+  low_credit_usd: number;
+  topup: string;
+}

@@ -79,6 +79,8 @@ def build_admin(ctrl: Controller, gateway_transport: httpx.AsyncBaseTransport | 
     from .router import Router
     from .selfdev import register as register_selfdev
     from .studio3d import register as register_studio3d
+    from .tickets import register as register_tickets
+    from .billing import register as register_billing
     from .workspace import register as register_workspace
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     env = ctrl.env
@@ -372,6 +374,8 @@ def build_admin(ctrl: Controller, gateway_transport: httpx.AsyncBaseTransport | 
     register_attachments(app, ctrl, agent.attachments, admin, admin_write)
     register_images(app, ctrl, router, image_service, admin, admin_write)
     register_workspace(app, ctrl, router, agent, admin, admin_write)
+    app.state.tickets = register_tickets(app, agent, admin, admin_write)
+    register_billing(app, router, admin)
     register_mission(app, ctrl, router, agent, admin, admin_write, router.efficiency)
     register_music(app, ctrl, admin, admin_write)
     register_studio3d(app, ctrl, router, agent, admin, admin_write)
