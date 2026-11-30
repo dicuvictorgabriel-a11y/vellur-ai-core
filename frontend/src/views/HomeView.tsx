@@ -1,7 +1,6 @@
 import { useMemo, useState } from "react";
 import {
   ArrowRight,
-  Bot,
   Chat,
   ChevronDown,
   Close,
@@ -11,14 +10,16 @@ import {
   Activity as ActivityIcon,
   Send,
   Dashboard,
+  Task,
 } from "@carbon/icons-react";
 import { api } from "../api/client";
 import type { Status } from "../api/types";
-import { classifyTasks, formatAcked, parseAcked, taskTitle, type AttentionItem } from "../attention";
+import { classifyTickets, formatAcked, parseAcked, type TicketAttention } from "../attention";
 import { Pearl, greeting, useIdentity } from "../components/Pearl";
 import { Loading } from "../components/Ui";
 import { setHandoff } from "../handoff";
 import { useAsync } from "../hooks";
+import { STATUS_LABEL } from "./ServiceDeskView";
 import { RUNNING_STATES, useLive } from "../live";
 import { navigate } from "../router";
 import { duration, money, percent, timeAgo } from "../utils";
@@ -34,7 +35,8 @@ export function HomeView() {
 
   const acked = ackOverride ?? parseAcked(live.status?.settings?.ui_attention_ack);
   const tasks = live.agent?.tasks ?? [];
-  const items = useMemo(() => classifyTasks(tasks, acked), [tasks, acked]);
+  const tickets = live.tickets?.tickets ?? [];
+  const items = useMemo(() => classifyTickets(tickets, acked), [tickets, acked]);
   const s = live.status;
 
   const acknowledge = (id: number) => {
@@ -56,12 +58,12 @@ export function HomeView() {
 
       <div className="mc-grid">
         <section className="mc-kpis" aria-label="System at a glance">
-          {s ? <Kpis status={s} tasks={tasks.length} running={tasks.filter((t) => RUNNING_STATES.has(String(t.state))).length} /> : null}
+          {s ? <Kpis status={s} tasks={tickets.filter((t) => !["closed", "cancelled", "resolved"].includes(t.status)).length} running={tasks.filter((t) => RUNNING_STATES.has(String(t.state))).length} /> : null}
         </section>
 
         <Composer seed={identity.seed} available={Boolean(live.agent?.available)} why={String(live.agent?.why || "")} />
 
-        <Attention items={items} loading={live.loading && !live.agent} onAck={acknowledge} />
+        <Attention items={items} loading={live.loading && !live.tickets} onAck={acknowledge} />
 
         <section className="n-panel mc-panel mc-continue" aria-label="Continue">
           <div className="nova-sectiontitle"><h2>Continue</h2><span><a href="#/chat">All conversations</a></span></div>
@@ -75,20 +77,20 @@ export function HomeView() {
                 </a>
               </li>
             ))}
-            {[...tasks]
+            {[...tickets]
               .sort((a, b) => Number(b.updated || 0) - Number(a.updated || 0))
-              .slice(0, 2)
+              .slice(0, 3)
               .map((t) => (
                 <li key={`t${t.id}`}>
-                  <a className="n-row" href={`#/agent/${t.id}`}>
-                    <span className="n-icon-badge"><Bot size={16} /></span>
-                    <span className="n-row-main"><strong>{taskTitle(t)}</strong><small>Agent task · {t.state} · {timeAgo(t.updated)}</small></span>
+                  <a className="n-row" href={`#/desk/${t.id}`}>
+                    <span className="n-icon-badge"><Task size={16} /></span>
+                    <span className="n-row-main"><strong>{t.title}</strong><small>{t.number} · {STATUS_LABEL[t.status] || t.status} · {timeAgo(t.updated)}</small></span>
                     <ArrowRight size={16} className="mc-go" />
                   </a>
                 </li>
               ))}
           </ul>
-          {!conversations.loading && !(conversations.data?.conversations ?? []).length && !tasks.length ? (
+          {!conversations.loading && !(conversations.data?.conversations ?? []).length && !tickets.length ? (
             <p className="n-empty-line">Nothing to continue yet. Start a conversation or give the agent a task.</p>
           ) : null}
           {(projects.data?.projects ?? []).length ? (
@@ -147,16 +149,16 @@ function Kpis({ status: s, tasks, running }: { status: Status; tasks: number; ru
           {session ? `${duration(s.idle_shutdown_in_s)} to idle stop` : s.provider.display}
         </span>
       </a>
-      <a className="n-tile mc-kpi" href="#/costs">
+      <a className="n-tile mc-kpi" href="#/wallet">
         <span className="mc-kpi-head"><Money size={16} />Month spend</span>
         <strong className="mc-kpi-value n-num">{money(s.budget.total_usd)}</strong>
         <span className="n-progress" aria-label={`${percent(pct)} of the monthly budget`}><span style={{ width: `${pct}%` }} /></span>
         <span className="mc-kpi-sub">{percent(pct)} of {money(s.budget.budget_usd, 0)}</span>
       </a>
-      <a className="n-tile mc-kpi" href="#/agent">
-        <span className="mc-kpi-head"><Bot size={16} />Agent tasks</span>
+      <a className="n-tile mc-kpi" href="#/desk">
+        <span className="mc-kpi-head"><Task size={16} />Open requests</span>
         <strong className="mc-kpi-value n-num">{tasks}</strong>
-        <span className="mc-kpi-sub">{running ? `${running} running now` : "None running"}</span>
+        <span className="mc-kpi-sub">{running ? `${running} agent${running === 1 ? "" : "s"} working now` : "No agent working"}</span>
       </a>
     </>
   );
@@ -167,7 +169,7 @@ function Composer({ seed, available, why }: { seed: number; available: boolean; 
   const go = (target: "chat" | "task") => {
     const value = text.trim();
     if (value) setHandoff(target, { text: value, source: "Mission Control" });
-    navigate(target === "chat" ? "chat/new" : "agent/new");
+    navigate(target === "chat" ? "chat/new" : "desk/new");
   };
   return (
     <section className="n-panel mc-composer" aria-label="Ask NOVA or delegate a task">
@@ -192,7 +194,7 @@ function Composer({ seed, available, why }: { seed: number; available: boolean; 
         />
         <div className="mc-input-actions">
           <button type="button" className="n-btn is-sm" onClick={() => go("task")}>
-            <Bot size={16} /> Delegate to agent
+            <Task size={16} /> New request
           </button>
           <button type="button" className="n-btn is-sm is-primary" onClick={() => go("chat")} aria-label="Ask in chat">
             <Send size={16} /> Ask
@@ -203,7 +205,7 @@ function Composer({ seed, available, why }: { seed: number; available: boolean; 
   );
 }
 
-function Attention({ items, loading, onAck }: { items: AttentionItem[]; loading: boolean; onAck: (id: number) => void }) {
+function Attention({ items, loading, onAck }: { items: TicketAttention[]; loading: boolean; onAck: (id: number) => void }) {
   const [open, setOpen] = useState<number | null>(null);
   const [showHistory, setShowHistory] = useState(false);
   const now = items.filter((i) => i.group !== "history");
@@ -229,7 +231,7 @@ function Attention({ items, loading, onAck }: { items: AttentionItem[]; loading:
       ) : null}
       <ul className="n-list mc-attn-list">
         {now.slice(0, 5).map((item) => (
-          <AttentionRow key={item.task.id} item={item} open={open === item.task.id} onToggle={() => setOpen(open === item.task.id ? null : item.task.id)} onAck={onAck} />
+          <AttentionRow key={item.ticket.id} item={item} open={open === item.ticket.id} onToggle={() => setOpen(open === item.ticket.id ? null : item.ticket.id)} onAck={onAck} />
         ))}
       </ul>
       {history.length ? (
@@ -241,7 +243,7 @@ function Attention({ items, loading, onAck }: { items: AttentionItem[]; loading:
           {showHistory ? (
             <ul className="n-list mc-attn-list is-history">
               {history.slice(0, 12).map((item) => (
-                <AttentionRow key={item.task.id} item={item} open={open === item.task.id} onToggle={() => setOpen(open === item.task.id ? null : item.task.id)} />
+                <AttentionRow key={item.ticket.id} item={item} open={open === item.ticket.id} onToggle={() => setOpen(open === item.ticket.id ? null : item.ticket.id)} />
               ))}
             </ul>
           ) : null}
@@ -251,17 +253,17 @@ function Attention({ items, loading, onAck }: { items: AttentionItem[]; loading:
   );
 }
 
-function AttentionRow({ item, open, onToggle, onAck }: { item: AttentionItem; open: boolean; onToggle: () => void; onAck?: (id: number) => void }) {
-  const t = item.task;
+function AttentionRow({ item, open, onToggle, onAck }: { item: TicketAttention; open: boolean; onToggle: () => void; onAck?: (id: number) => void }) {
+  const t = item.ticket;
   return (
     <li className={`mc-attn is-${item.tone}`}>
       <div className="mc-attn-line">
-        <a className="n-row" href={`#/agent/${t.id}`}>
+        <a className="n-row" href={`#/desk/${t.id}`}>
           <span className={`n-dot is-${item.tone}${item.group === "active" ? " is-live" : ""}`} />
           <span className="n-row-main">
-            <strong>{taskTitle(t)}</strong>
+            <strong>{t.title}</strong>
             <small>
-              <b>{item.label}</b> · {item.summary} · {timeAgo(t.updated)}
+              <b>{item.label}</b> · {t.number} · {item.summary} · {timeAgo(t.updated)}
             </small>
           </span>
         </a>
@@ -271,7 +273,7 @@ function AttentionRow({ item, open, onToggle, onAck }: { item: AttentionItem; op
           </button>
         ) : null}
         {onAck && item.group !== "active" ? (
-          <button type="button" className="n-btn is-ghost is-icon is-sm" onClick={() => onAck(t.id)} aria-label={`Dismiss ${taskTitle(t)}`} title="Dismiss (stays in history)">
+          <button type="button" className="n-btn is-ghost is-icon is-sm" onClick={() => onAck(t.id)} aria-label={`Dismiss ${t.title}`} title="Dismiss (stays in history)">
             <Close size={16} />
           </button>
         ) : null}

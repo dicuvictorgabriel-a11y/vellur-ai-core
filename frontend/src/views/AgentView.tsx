@@ -37,7 +37,18 @@ interface PendingAttachment extends AttachmentInfo {
   localName?: string;
 }
 
-const MODEL_ROLES = [
+const REQUEST_TYPES: Array<[string, string]> = [
+  ["development", "Development"],
+  ["bug", "Bug fix"],
+  ["feature", "Feature"],
+  ["design", "UI / UX"],
+  ["research", "Research"],
+  ["3d", "3D"],
+  ["creative", "Creative"],
+  ["infrastructure", "Infrastructure"],
+];
+
+export const MODEL_ROLES = [
   { id: "vellur-coder", name: "Coder", short: "Best for agent tasks", description: "Writes, edits and tests code. Start here." },
   { id: "vellur-max", name: "Max", short: "Strongest reasoning", description: "For unusually hard tasks." },
   { id: "vellur-chat", name: "Chat", short: "Cheapest", description: "Light questions and tiny edits." },
@@ -46,13 +57,13 @@ const MODEL_ROLES = [
 const FAILED = new Set(["failed", "timeout", "over_budget"]);
 
 export function AgentView({ route }: { route: Route }) {
-  if (route.param === "new") return <NewTask />;
+  if (route.param === "new") return <NewRequest />;
   if (route.param) return <TaskWorkspace id={Number(route.param)} />;
   return <TaskList />;
 }
 
 /* ── Shared bits ─────────────────────────────────────────────────────────────────────────── */
-function stateTone(state?: string, outcome?: string | null): "ok" | "warn" | "bad" | "accent" | "" {
+export function stateTone(state?: string, outcome?: string | null): "ok" | "warn" | "bad" | "accent" | "" {
   const s = String(state || "");
   if (RUNNING.has(s)) return "ok";
   if (FAILED.has(s)) return "bad";
@@ -61,7 +72,7 @@ function stateTone(state?: string, outcome?: string | null): "ok" | "warn" | "ba
   return "accent";
 }
 
-function StatePill({ task }: { task: AgentTask }) {
+export function StatePill({ task }: { task: AgentTask }) {
   const s = String(task.state || "unknown");
   const running = RUNNING.has(s);
   const label = running ? "Running" : FAILED.has(s) ? "Failed" : s === "cancelled" ? "Stopped" : s === "done" ? "Finished" : s;
@@ -73,7 +84,7 @@ function StatePill({ task }: { task: AgentTask }) {
   );
 }
 
-function useAttachments() {
+export function useAttachments() {
   const [items, setItems] = useState<PendingAttachment[]>([]);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState("");
@@ -202,7 +213,8 @@ interface RepoChoice {
   detail?: string;
 }
 
-function NewTask() {
+/** New Request: the one entry point for delegating work. Creates a Service Desk ticket and starts its first execution. */
+export function NewRequest() {
   const live = useLive();
   const projects = useAsync(() => api.projects(), []);
   const repos = useAsync(() => api.repos(), []);
@@ -216,6 +228,12 @@ function NewTask() {
   const [branches, setBranches] = useState<AgentBranches | null>(null);
   const [branchLoading, setBranchLoading] = useState(false);
   const [model, setModel] = useState("vellur-coder");
+  const [modelTouched, setModelTouched] = useState(false);
+  const [rtype, setRtype] = useState("development");
+  const [title, setTitle] = useState("");
+  const [acceptance, setAcceptance] = useState("");
+  const [priority, setPriority] = useState("normal");
+  const [budget, setBudget] = useState("");
   const [visual, setVisual] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -279,17 +297,23 @@ function NewTask() {
     setBusy(true);
     setError("");
     try {
-      const task = await api.createTask({
-        prompt: prompt.trim(),
-        model,
+      const ticket = await api.createTicket({
+        description: prompt.trim(),
+        title: title.trim(),
+        type: rtype,
+        model: modelTouched ? model : "",
         repo: repo.trim(),
+        project: repo.trim(),
         base: base.trim(),
-        visual_inspection: visual || undefined,
+        priority,
+        acceptance: acceptance.trim(),
+        budget_usd: Number(budget) || 0,
+        visual_inspection: visual,
         attachments: att.items.map((x) => x.id),
       });
       att.setItems([]);
       live.refresh();
-      navigate(`agent/${task.id}`);
+      navigate(`desk/${ticket.id}`);
     } catch (reason) {
       setError(errorMessage(reason));
     } finally {
@@ -303,9 +327,9 @@ function NewTask() {
     <form className="nova-view ag-new" onSubmit={create}>
       <header className="ag-head">
         <div>
-          <button type="button" className="ag-back" onClick={() => navigate("agent")}><ArrowLeft size={16} /> Agent</button>
-          <h1 className="n-title">New task</h1>
-          <p className="n-sub">Describe the outcome you want. NOVA picks sensible defaults for the rest.</p>
+          <button type="button" className="ag-back" onClick={() => navigate("desk")}><ArrowLeft size={16} /> Service Desk</button>
+          <h1 className="n-title">New request</h1>
+          <p className="n-sub">Describe the outcome you want. NOVA chooses the agent and sensible defaults; you review the result.</p>
         </div>
       </header>
       {handoff?.source ? <p className="ag-hint"><Checkmark size={16} /> Brought over from {handoff.source}. Review it before starting.</p> : null}
@@ -315,7 +339,15 @@ function NewTask() {
       ) : null}
       <div className="ag-new-grid">
         <section className="n-panel ag-new-main">
-          <label className="ag-label" htmlFor="task-prompt">What should NOVA do?</label>
+          <div className="ag-types" role="radiogroup" aria-label="Request type">
+            {REQUEST_TYPES.map(([id, label]) => (
+              <button key={id} type="button" role="radio" aria-checked={rtype === id} className={`n-chip ag-type${rtype === id ? " is-on" : ""}`}
+                onClick={() => { setRtype(id); if (!modelTouched) setModel(id === "research" ? "vellur-max" : "vellur-coder"); }}>
+                {label}
+              </button>
+            ))}
+          </div>
+          <label className="ag-label" htmlFor="task-prompt">What would you like NOVA to do?</label>
           <textarea
             id="task-prompt"
             className="ag-prompt"
@@ -370,7 +402,7 @@ function NewTask() {
               const st = roleStatus(role.id);
               return (
                 <label key={role.id} className={`ag-role n-control${model === role.id ? " is-on" : ""}`}>
-                  <input type="radio" name="task-model" value={role.id} checked={model === role.id} onChange={() => setModel(role.id)} />
+                  <input type="radio" name="task-model" value={role.id} checked={model === role.id} onChange={() => { setModel(role.id); setModelTouched(true); }} />
                   <span className="ag-role-main">
                     <strong>{role.name}{role.id === "vellur-coder" ? <em>recommended</em> : null}</strong>
                     <small>{role.description}</small>
@@ -386,6 +418,15 @@ function NewTask() {
           </button>
           {showAdvanced ? (
             <div className="ag-field">
+              <TextInput id="req-title" labelText="Title (optional)" placeholder="Taken from the first line when empty" value={title} onChange={(e) => setTitle(e.target.value)} />
+              <div className="ag-adv-row">
+                <Select id="req-priority" labelText="Priority" value={priority} onChange={(e) => setPriority(e.target.value)}>
+                  {["low", "normal", "high", "urgent"].map((p) => <SelectItem key={p} value={p} text={p} />)}
+                </Select>
+                <TextInput id="req-budget" labelText="Budget (USD, optional)" placeholder="no limit" inputMode="decimal" value={budget} onChange={(e) => setBudget(e.target.value)} />
+              </div>
+              <label className="ag-label" htmlFor="req-acceptance">Acceptance criteria (optional)</label>
+              <textarea id="req-acceptance" className="n-field ag-accept" rows={3} placeholder="How will you judge the result? e.g. works on iPhone, tests pass, Lighthouse ≥ 90" value={acceptance} onChange={(e) => setAcceptance(e.target.value)} />
               <Select
                 id="task-base"
                 labelText="Base branch"
@@ -418,7 +459,7 @@ function NewTask() {
           ) : null}
 
           <button type="submit" className="n-btn is-primary ag-start" disabled={busy || !prompt.trim()}>
-            <Play size={16} /> {busy ? "Starting…" : "Start task"}
+            <Play size={16} /> {busy ? "Submitting…" : "Submit request"}
           </button>
           <p className="ag-small">{repo ? <>Works on <b>{repo}</b>{base ? ` · ${base}` : ""}.</> : "Empty workspace: the result cannot become a pull request."}</p>
         </aside>
@@ -428,39 +469,31 @@ function NewTask() {
 }
 
 /* ── Unified task workspace ──────────────────────────────────────────────────────────────── */
-type Tab = "overview" | "activity" | "changes" | "preview" | "delivery";
+export type Tab = "overview" | "activity" | "changes" | "preview" | "delivery";
 
-function TaskWorkspace({ id }: { id: number }) {
-  const live = useLive();
-  const task = useAsync(() => api.task(id), [id]);
-  const delivery = useAsync(() => api.delivery(id), [id]);
-  const cps = useAsync(() => api.checkpoints(id), [id]);
+/** Everything one execution needs on screen: record, delivery, checkpoints, live events, report and screenshots. */
+export function useTaskData(id: number | null) {
+  const tid = id ?? 0;
+  const task = useAsync(() => (tid ? api.task(tid) : Promise.resolve(null as unknown as AgentTask)), [tid]);
+  const delivery = useAsync(() => (tid ? api.delivery(tid) : Promise.resolve(null as unknown as import("../api/types").Delivery)), [tid]);
+  const cps = useAsync(() => (tid ? api.checkpoints(tid) : Promise.resolve({ checkpoints: [] })), [tid]);
   const [events, setEvents] = useState<AgentEvent[]>([]);
   const [eventError, setEventError] = useState("");
-  const [tab, setTab] = useState<Tab | null>(null);
-  const [zoom, setZoom] = useState<{ url: string; caption: string } | null>(null);
   const cursorRef = useRef(0);
   useEffect(() => {
     cursorRef.current = 0;
     setEvents([]);
-    setTab(null);
-  }, [id]);
-  const state = String(task.data?.state || "");
-  const running = RUNNING.has(state);
-  const activeTab: Tab = tab ?? (running ? "activity" : "overview");
-  // Pick the opening tab once per task; later state changes never move the owner to another tab.
-  useEffect(() => {
-    if (tab === null && task.data) setTab(RUNNING.has(String(task.data.state)) ? "activity" : "overview");
-  }, [tab, task.data]);
+  }, [tid]);
 
   // Live events: only new ones are fetched and appended; the poll stops when the run ends.
   useEffect(() => {
+    if (!tid) return;
     let active = true;
     let timer: number | undefined;
     const pull = async () => {
       const cursor = cursorRef.current;
       try {
-        const result = await api.taskEvents(id, cursor);
+        const result = await api.taskEvents(tid, cursor);
         if (!active) return;
         if (result.events.length) {
           setEvents((current) => {
@@ -482,7 +515,7 @@ function TaskWorkspace({ id }: { id: number }) {
       if (timer) window.clearTimeout(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, task.data?.state]);
+  }, [tid, task.data?.state]);
 
   const report = useMemo<AgentReport | null>(() => {
     const explicit = task.data?.report;
@@ -498,15 +531,34 @@ function TaskWorkspace({ id }: { id: number }) {
         .map((e) => String((e.data as Record<string, unknown>).name)),
     [events],
   );
+  const shotSrc = (name: string) => `/autopilot/api/agent/tasks/${tid}/shots/${encodeURIComponent(name)}`;
+  const reloadAll = () => {
+    task.reload();
+    delivery.reload();
+    cps.reload();
+  };
+  return { task, delivery, cps, events, eventError, report, shots, shotSrc, reloadAll };
+}
+
+function TaskWorkspace({ id }: { id: number }) {
+  const live = useLive();
+  const { task, delivery, cps, events, eventError, report, shots, shotSrc, reloadAll } = useTaskData(id);
+  const [tab, setTab] = useState<Tab | null>(null);
+  const [zoom, setZoom] = useState<{ url: string; caption: string } | null>(null);
+  useEffect(() => setTab(null), [id]);
+  const state = String(task.data?.state || "");
+  const running = RUNNING.has(state);
+  const activeTab: Tab = tab ?? (running ? "activity" : "overview");
+  // Pick the opening tab once per task; later state changes never move the owner to another tab.
+  useEffect(() => {
+    if (tab === null && task.data) setTab(RUNNING.has(String(task.data.state)) ? "activity" : "overview");
+  }, [tab, task.data]);
 
   if (task.loading && !task.data) return <Loading label="Loading task" />;
   if (task.error) return <LoadError message={task.error} onRetry={task.reload} />;
   const t = task.data!;
-  const shotSrc = (name: string) => `/autopilot/api/agent/tasks/${id}/shots/${encodeURIComponent(name)}`;
   const refresh = () => {
-    task.reload();
-    delivery.reload();
-    cps.reload();
+    reloadAll();
     live.refresh();
   };
   const files = report?.files ?? [];
@@ -580,7 +632,7 @@ function TaskWorkspace({ id }: { id: number }) {
 }
 
 /** Process state first, then what is confirmed about the delivery. Unconfirmed stages are shown as unknown. */
-function Lifecycle({ task, stages }: { task: AgentTask; stages?: Array<{ key: string; label: string; status: string }> }) {
+export function Lifecycle({ task, stages }: { task: AgentTask; stages?: Array<{ key: string; label: string; status: string }> }) {
   const s = String(task.state || "");
   const run = RUNNING.has(s) ? "current" : FAILED.has(s) ? "failed" : s === "cancelled" ? "skipped" : "done";
   const steps: Array<{ key: string; label: string; status: string }> = [
@@ -607,7 +659,7 @@ function Lifecycle({ task, stages }: { task: AgentTask; stages?: Array<{ key: st
   );
 }
 
-function Overview({
+export function Overview({
   task,
   report,
   events,
@@ -615,7 +667,9 @@ function Overview({
   shotSrc,
   onZoom,
   onTab,
+  showPrompt: showPromptCard = true,
 }: {
+  showPrompt?: boolean;
   task: AgentTask;
   report: AgentReport | null;
   events: AgentEvent[];
@@ -690,7 +744,7 @@ function Overview({
         </section>
       ) : null}
 
-      <section className="n-panel ws-card">
+      {showPromptCard ? <section className="n-panel ws-card">
         <div className="nova-sectiontitle">
           <h2>Instructions</h2>
           {String(task.prompt || "").length >= 360 ? (
@@ -698,7 +752,7 @@ function Overview({
           ) : null}
         </div>
         <p className={`ws-prompt${showPrompt ? "" : " is-clamped"}`}>{task.prompt}</p>
-      </section>
+      </section> : null}
 
       {latest.length ? (
         <section className="n-panel ws-card">
@@ -722,7 +776,7 @@ function eventSummary(e: AgentEvent): string {
   return String(e.kind || "event");
 }
 
-function ActivityFeed({ events, running }: { events: AgentEvent[]; running: boolean }) {
+export function ActivityFeed({ events, running }: { events: AgentEvent[]; running: boolean }) {
   const feedRef = useRef<HTMLOListElement>(null);
   const [following, setFollowing] = useState(true);
   const [details, setDetails] = useState(true);
@@ -778,7 +832,7 @@ function EventRow({ event }: { event: AgentEvent }) {
   );
 }
 
-function Changes({ id, files }: { id: number; files: Array<{ path: string; status: string; added: number; removed: number }> }) {
+export function Changes({ id, files }: { id: number; files: Array<{ path: string; status: string; added: number; removed: number }> }) {
   const [diff, setDiff] = useState<{ stat?: string; diff?: string } | null>(null);
   const [error, setError] = useState("");
   useEffect(() => {
@@ -848,7 +902,7 @@ function DiffBlock({ text }: { text: string }) {
   );
 }
 
-function PreviewPane({ id, shots, shotSrc, onZoom }: { id: number; shots: string[]; shotSrc: (n: string) => string; onZoom: (z: { url: string; caption: string }) => void }) {
+export function PreviewPane({ id, shots, shotSrc, onZoom }: { id: number; shots: string[]; shotSrc: (n: string) => string; onZoom: (z: { url: string; caption: string }) => void }) {
   const [preview, setPreview] = useState<PreviewInfo | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -918,7 +972,7 @@ function PreviewPane({ id, shots, shotSrc, onZoom }: { id: number; shots: string
   );
 }
 
-function DeliveryPane({
+export function DeliveryPane({
   task,
   delivery,
   onChanged,
@@ -974,7 +1028,7 @@ function DeliveryPane({
   );
 }
 
-function Inspector({ task, running, onChanged }: { task: AgentTask; running: boolean; onChanged: () => void }) {
+export function Inspector({ task, running, onChanged }: { task: AgentTask; running: boolean; onChanged: () => void }) {
   const [stopping, setStopping] = useState(false);
   const stop = async () => {
     if (stopping || !window.confirm("Stop this agent task?")) return;
@@ -1018,7 +1072,7 @@ function Inspector({ task, running, onChanged }: { task: AgentTask; running: boo
   );
 }
 
-function FollowUp({ task, running, onSent }: { task: AgentTask; running: boolean; onSent: () => void }) {
+export function FollowUp({ task, running, onSent }: { task: AgentTask; running: boolean; onSent: () => void }) {
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");

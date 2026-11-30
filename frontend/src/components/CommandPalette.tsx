@@ -34,23 +34,25 @@ export function CommandPalette({ open, onClose, nav }: { open: boolean; onClose:
     window.setTimeout(() => input.current?.focus(), 0);
     let alive = true;
     // Recent tasks and projects are fetched only when the palette opens (no background polling).
-    void Promise.allSettled([api.agent(), api.projects()]).then(([agent, projects]) => {
+    void Promise.allSettled([api.tickets(), api.projects(), api.conversations()]).then(([tickets, projects, convs]) => {
       if (!alive) return;
       const out: Command[] = [];
-      if (agent.status === "fulfilled") {
-        [...(agent.value.tasks ?? [])]
-          .sort((a, b) => Number(b.updated ?? 0) - Number(a.updated ?? 0))
-          .slice(0, 8)
-          .forEach((t) =>
-            out.push({
-              id: `task-${t.id}`,
-              label: t.prompt || `Task ${t.id}`,
-              hint: `${t.state || "task"} · ${t.repo || "no repository"}`,
-              group: "Recent agent tasks",
-              icon: <Bot />,
-              run: () => navigate(`agent/${t.id}`),
-            }),
-          );
+      if (tickets.status === "fulfilled") {
+        (tickets.value.tickets ?? []).slice(0, 10).forEach((t) =>
+          out.push({
+            id: `ticket-${t.id}`,
+            label: t.title,
+            hint: `${t.number} · ${t.status.replace(/_/g, " ")}`,
+            group: "Requests",
+            icon: <Bot />,
+            run: () => navigate(`desk/${t.id}`),
+          }),
+        );
+      }
+      if (convs.status === "fulfilled") {
+        (convs.value.conversations ?? []).slice(0, 6).forEach((c) =>
+          out.push({ id: `conv-${c.id}`, label: c.title || `Conversation ${c.id}`, hint: "Conversation", group: "Conversations", icon: <Chat />, run: () => navigate(`chat/${c.id}`) }),
+        );
       }
       if (projects.status === "fulfilled") {
         (projects.value.projects ?? []).slice(0, 8).forEach((p) =>
@@ -75,7 +77,7 @@ export function CommandPalette({ open, onClose, nav }: { open: boolean; onClose:
   const commands = useMemo<Command[]>(() => {
     const base: Command[] = [
       { id: "new-chat", label: "New conversation", hint: "Chat", group: "Start", icon: <Chat />, run: () => navigate("chat") },
-      { id: "new-task", label: "Give the agent a task", hint: "Agent", group: "Start", icon: <Add />, run: () => navigate("agent/new") },
+      { id: "new-task", label: "New request", hint: "Service Desk", group: "Start", icon: <Add />, run: () => navigate("desk/new") },
       ...nav.map((item) => ({
         id: `nav-${item.id}`,
         label: item.label,

@@ -1,5 +1,4 @@
 import {
-  Activity,
   Add,
   Book,
   Bot,
@@ -13,14 +12,13 @@ import {
   Logout,
   Meter,
   ModelAlt,
-  Money,
   Music,
   OverflowMenuHorizontal,
-  Roadmap,
+  Task,
+  Wallet,
   Search,
   SettingsAdjust,
   Tools,
-  Version,
 } from "@carbon/icons-react";
 import { useEffect, useId, useState, type ReactElement, type ReactNode } from "react";
 import { AccountDialog } from "./AccountDialog";
@@ -35,36 +33,38 @@ interface NavItem {
   id: string;
   label: string;
   icon: ReactElement;
-  group: "Workspace" | "Create" | "System";
+  group: "Workspace" | "Creative" | "Management";
 }
 
-// Grouped by intent, not by implementation. Everything here also appears in the command palette.
+// Grouped by intent. Executions, previews, releases and activity live inside requests and Infrastructure;
+// their old routes still work. Everything here also appears in the command palette and the phone "More" sheet.
 const NAV: NavItem[] = [
-  { id: "home", label: "Mission Control", icon: <Dashboard />, group: "Workspace" },
-  { id: "chat", label: "Chat", icon: <Chat />, group: "Workspace" },
-  { id: "agent", label: "Agent", icon: <Bot />, group: "Workspace" },
+  { id: "home", label: "Home", icon: <Dashboard />, group: "Workspace" },
+  { id: "desk", label: "Service Desk", icon: <Task />, group: "Workspace" },
+  { id: "chat", label: "Conversations", icon: <Chat />, group: "Workspace" },
   { id: "project", label: "Projects", icon: <Folder />, group: "Workspace" },
-  { id: "library", label: "Library", icon: <Book />, group: "Workspace" },
-  { id: "music", label: "Music", icon: <Music />, group: "Create" },
-  { id: "studio", label: "3D Studio", icon: <Cube />, group: "Create" },
-  { id: "tools", label: "Tools", icon: <Tools />, group: "Create" },
-  { id: "models", label: "Models", icon: <ModelAlt />, group: "System" },
-  { id: "costs", label: "Costs", icon: <Money />, group: "System" },
-  { id: "gpu", label: "GPU", icon: <Meter />, group: "System" },
-  { id: "activity", label: "Activity", icon: <Activity />, group: "System" },
-  { id: "release", label: "Release", icon: <Version />, group: "System" },
-  { id: "mission", label: "Objectives", icon: <Roadmap />, group: "System" },
-  { id: "settings", label: "Settings", icon: <SettingsAdjust />, group: "System" },
+  { id: "studio", label: "3D Studio", icon: <Cube />, group: "Creative" },
+  { id: "music", label: "Music Studio", icon: <Music />, group: "Creative" },
+  { id: "library", label: "Library", icon: <Book />, group: "Creative" },
+  { id: "tools", label: "Tools", icon: <Tools />, group: "Creative" },
+  { id: "wallet", label: "Wallet & Usage", icon: <Wallet />, group: "Management" },
+  { id: "models", label: "AI Models", icon: <ModelAlt />, group: "Management" },
+  { id: "infra", label: "Infrastructure", icon: <Meter />, group: "Management" },
+  { id: "settings", label: "Settings", icon: <SettingsAdjust />, group: "Management" },
 ];
-const EXTRA: NavItem[] = [{ id: "themes", label: "Theme Studio", icon: <ColorPalette />, group: "System" }];
+const EXTRA: NavItem[] = [
+  { id: "themes", label: "Theme Studio", icon: <ColorPalette />, group: "Management" },
+  { id: "agent", label: "Executions", icon: <Bot />, group: "Management" },
+];
 const ALL = [...NAV, ...EXTRA];
+const ALIASES: Record<string, string> = { costs: "wallet", gpu: "infra", release: "infra", activity: "infra", mission: "infra" };
 
 export function navItems() {
   return ALL;
 }
 
 export function routeLabel(name: string): string {
-  return ALL.find((item) => item.id === name)?.label ?? "Mission Control";
+  return ALL.find((item) => item.id === (ALIASES[name] || name))?.label ?? "Home";
 }
 
 function readRailCookie(): boolean {
@@ -131,7 +131,8 @@ export function AppShell({ route, children }: { route: Route; children: ReactNod
   const s = live.status;
   const systemTone = !s ? "" : s.phase === "offline" ? "is-bad" : s.live_mode ? "is-ok" : "is-accent";
   const systemText = !s ? "Connecting…" : s.live_mode ? "Live actions on" : "Dry run active";
-  const current = route.name === "agent" || route.name === "chat" || route.name === "project" ? route.name : route.name;
+  const current = ALIASES[route.name] || route.name;
+  const needsMe = (live.tickets?.tickets ?? []).filter((t) => t.status === "ready_for_review" || t.status === "waiting_input").length;
 
   const navLink = (item: NavItem) => (
     <a
@@ -143,9 +144,9 @@ export function AppShell({ route, children }: { route: Route; children: ReactNod
     >
       <span className="n-nav-icon">{item.icon}</span>
       <span className="n-nav-label">{item.label}</span>
-      {item.id === "agent" && running ? (
-        <span className="n-nav-badge" aria-label={`${running} running`}>
-          {running}
+      {item.id === "desk" && (needsMe || running) ? (
+        <span className="n-nav-badge" aria-label={needsMe ? `${needsMe} need you` : `${running} running`}>
+          {needsMe || running}
         </span>
       ) : null}
     </a>
@@ -162,7 +163,7 @@ export function AppShell({ route, children }: { route: Route; children: ReactNod
           <span className="n-brand-word">NOVA</span>
         </a>
         <nav className="n-nav">
-          {(["Workspace", "Create", "System"] as const).map((group) => (
+          {(["Workspace", "Creative", "Management"] as const).map((group) => (
             <div key={group} className="n-nav-group">
               <span className="n-nav-group-label">{group}</span>
               {NAV.filter((item) => item.group === group).map(navLink)}
@@ -228,9 +229,9 @@ export function AppShell({ route, children }: { route: Route; children: ReactNod
         <button type="button" className="n-tabbar-new" onClick={() => setSheet("new")} aria-label="Start something new">
           <Add size={24} />
         </button>
-        <a href="#/agent" className={current === "agent" ? "is-active" : undefined} aria-current={current === "agent" ? "page" : undefined}>
-          <Bot size={20} />
-          <span>Agent{running ? ` · ${running}` : ""}</span>
+        <a href="#/desk" className={current === "desk" ? "is-active" : undefined} aria-current={current === "desk" ? "page" : undefined}>
+          <Task size={20} />
+          <span>Requests{needsMe ? ` · ${needsMe}` : ""}</span>
         </a>
         <button type="button" onClick={() => setSheet("more")} aria-label="Everything in NOVA" aria-expanded={sheet === "more"}>
           <OverflowMenuHorizontal size={20} />
@@ -249,9 +250,9 @@ export function AppShell({ route, children }: { route: Route; children: ReactNod
                   <span className="n-icon-badge"><Chat size={18} /></span>
                   <span className="n-row-main"><strong>New conversation</strong><small>Think, ask, explore an idea</small></span>
                 </button>
-                <button type="button" className="n-row" onClick={() => navigate("agent/new")}>
-                  <span className="n-icon-badge"><Bot size={18} /></span>
-                  <span className="n-row-main"><strong>Give the agent a task</strong><small>It works in an isolated copy of the repository</small></span>
+                <button type="button" className="n-row" onClick={() => navigate("desk/new")}>
+                  <span className="n-icon-badge"><Task size={18} /></span>
+                  <span className="n-row-main"><strong>New request</strong><small>Delegate work; you review the result</small></span>
                 </button>
                 <button type="button" className="n-row" onClick={() => { setSheet(""); setPaletteOpen(true); }}>
                   <span className="n-icon-badge"><Search size={18} /></span>
@@ -265,7 +266,7 @@ export function AppShell({ route, children }: { route: Route; children: ReactNod
                   <span>Search projects, tasks, screens…</span>
                 </button>
                 <div className="n-hub">
-                  {ALL.filter((i) => !["home", "chat", "agent"].includes(i.id)).map((item) => (
+                  {ALL.filter((i) => !["home", "chat", "desk"].includes(i.id)).map((item) => (
                     <a key={item.id} href={`#/${item.id}`} className={`n-hub-item${current === item.id ? " is-active" : ""}`}>
                       <span className="n-icon-badge">{item.icon}</span>
                       <span>{item.label}</span>

@@ -168,7 +168,7 @@ test("agent task creation streams runner events to completion", async ({ page })
   // The demo simulation runs in an empty workspace (the default is now the most recent repository).
   await page.locator("#task-repo").fill("Empty");
   await page.getByRole("option", { name: /Empty workspace/ }).click();
-  await page.getByRole("button", { name: "Start task" }).click();
+  await page.getByRole("button", { name: "Submit request" }).click();
   await expect(page.getByRole("heading", { level: 1 })).toContainText(prompt);
   await expect(page.getByText(/Demo simulation finished/)).toBeVisible({ timeout: 20000 });
 });

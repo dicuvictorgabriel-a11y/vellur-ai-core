@@ -67,7 +67,7 @@ export function FixedCostsEditor({
   );
 }
 
-export function CostsView() {
+export function CostsView({ embedded = false }: { embedded?: boolean } = {}) {
   const costs = useAsync(() => api.costs(), []);
 
   if (costs.loading && !costs.data) return <Loading label="Reading the cost ledger" />;
@@ -81,12 +81,16 @@ export function CostsView() {
 
   return (
     <div className="nova-view">
-      <PageHeader
-        kicker={`NOVA · Costs · ${data.month}`}
-        title="Money and budgets"
-        description="Confirmed means the provider reported it. Estimates are arithmetic, never presented as charges."
-        actions={<Button kind="tertiary" renderIcon={Renew} onClick={costs.reload}>Refresh</Button>}
-      />
+      {embedded ? (
+        <SectionTitle hint={<Button kind="ghost" size="sm" renderIcon={Renew} onClick={costs.reload}>Refresh</Button>}>{`Budget and ledger · ${data.month}`}</SectionTitle>
+      ) : (
+        <PageHeader
+          kicker={`NOVA · Costs · ${data.month}`}
+          title="Money and budgets"
+          description="Confirmed means the provider reported it. Estimates are arithmetic, never presented as charges."
+          actions={<Button kind="tertiary" renderIcon={Renew} onClick={costs.reload}>Refresh</Button>}
+        />
+      )}
       <section className="nova-stat-grid">
         <Stat label="In budget" value={money(budget.total_usd)} detail={`${percent(budget.percent)} of ${money(budget.budget_usd, 0)}`} tone={budget.percent > 85 ? "bad" : "accent"} />
         <Stat label="Confirmed" value={money(budget.confirmed_usd)} detail="provider-reported" tone="ok" />

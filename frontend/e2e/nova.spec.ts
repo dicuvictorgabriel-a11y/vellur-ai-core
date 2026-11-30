@@ -22,7 +22,7 @@ test("home loads live controller data", async ({ page }) => {
 
 test("main views load without API errors", async ({ page }) => {
   const errors = collectErrors(page);
-  const routes = ["chat", "agent", "models", "costs", "activity", "gpu", "library", "music", "tools", "mission", "themes", "release", "settings"];
+  const routes = ["desk", "desk/new", "chat", "agent", "models", "wallet", "costs", "infra", "activity", "gpu", "library", "music", "tools", "mission", "themes", "release", "settings"];
   for (const route of routes) {
     await page.goto(`/#/${route}`);
     await expect(page.getByRole("heading", { level: 1 })).toBeVisible();

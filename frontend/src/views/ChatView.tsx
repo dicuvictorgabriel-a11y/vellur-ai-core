@@ -271,7 +271,7 @@ export function ChatView({ route }: { route: Route }) {
           <div className="ch-welcome">
             {identity.seed ? <Pearl seed={identity.seed} className="ch-welcome-orb" /> : null}
             <h2>What are we working on?</h2>
-            <p>Think an idea through here. When it is ready, turn the conversation into an agent task in one step.</p>
+            <p>Think an idea through here. When it is ready, turn the conversation into a request in one step.</p>
             <button type="button" className="n-btn is-primary" onClick={() => void createConversation()}><Add size={16} /> New conversation</button>
           </div>
         ) : detailLoading && !detail ? (
@@ -313,7 +313,7 @@ export function ChatView({ route }: { route: Route }) {
                 <small>{detail.messages.length} messages</small>
               </div>
               <button type="button" className="n-btn is-sm ch-totask" onClick={() => setTaskOpen(true)} disabled={!detail.messages.length}>
-                <Bot size={16} /> <span>Make it a task</span>
+                <Bot size={16} /> <span>Create request</span>
               </button>
             </header>
 
@@ -479,17 +479,17 @@ function ToTaskDialog({ title, messages, onClose }: { title: string; messages: C
       .join("\n\n");
     const text = context ? `${goal.trim()}\n\n---\nContext from the conversation “${title}”:\n\n${context}`.slice(0, 18000) : goal.trim();
     setHandoff("task", { text, source: `the conversation “${title}”` });
-    navigate("agent/new");
+    navigate("desk/new");
   };
   return (
     <>
       <div className="n-sheet-backdrop" onClick={onClose} />
-      <div className="ch-dialog n-panel" role="dialog" aria-modal="true" aria-label="Make it a task">
+      <div className="ch-dialog n-panel" role="dialog" aria-modal="true" aria-label="Create request from conversation">
         <div className="ch-dialog-head">
-          <strong>Make it a task</strong>
+          <strong>Create request from conversation</strong>
           <button type="button" className="n-btn is-ghost is-icon is-sm" onClick={onClose} aria-label="Close"><Close size={16} /></button>
         </div>
-        <label className="ag-label" htmlFor="to-task-goal">What should the agent do?</label>
+        <label className="ag-label" htmlFor="to-task-goal">What should NOVA do?</label>
         <textarea id="to-task-goal" className="n-field ch-dialog-goal" rows={4} value={goal} onChange={(e) => setGoal(e.target.value)} />
         <span className="ag-label">Context to include ({picked.size} of {usable.length} messages)</span>
         <ul className="ch-dialog-list">
@@ -505,7 +505,7 @@ function ToTaskDialog({ title, messages, onClose }: { title: string; messages: C
         </ul>
         <div className="ch-dialog-foot">
           <button type="button" className="n-btn is-ghost" onClick={onClose}>Cancel</button>
-          <button type="button" className="n-btn is-primary" disabled={!goal.trim()} onClick={build}><Bot size={16} /> Continue to task</button>
+          <button type="button" className="n-btn is-primary" disabled={!goal.trim()} onClick={build}><Bot size={16} /> Continue to request</button>
         </div>
       </div>
     </>

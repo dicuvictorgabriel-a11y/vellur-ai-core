@@ -38,23 +38,23 @@ test.describe("NOVA Experience 3.0", () => {
     await expect(dialog).toHaveCount(0);
   });
 
-  test("Mission Control composer hands text to a new agent task", async ({ page }) => {
+  test("Mission Control composer hands text to a new request", async ({ page }) => {
     await page.goto("/#/home");
     await page.getByRole("textbox", { name: "Ask anything or describe a task" }).fill("Add a dark mode toggle");
-    await page.getByRole("button", { name: "Delegate to agent" }).click();
-    await expect(page).toHaveURL(/#\/agent\/new$/);
+    await page.locator(".mc-composer").getByRole("button", { name: "New request" }).click();
+    await expect(page).toHaveURL(/#\/desk\/new$/);
     await expect(page.locator("#task-prompt")).toHaveValue("Add a dark mode toggle");
     await expect(page.getByText(/Brought over from Mission Control/)).toBeVisible();
   });
 
-  test("a conversation becomes an agent task with chosen context", async ({ page }) => {
+  test("a conversation becomes a request with chosen context", async ({ page }) => {
     await page.goto("/#/chat");
     await page.locator(".nova-conv").first().click();
-    await page.getByRole("button", { name: /Make it a task/ }).click();
-    const dialog = page.getByRole("dialog", { name: "Make it a task" });
+    await page.getByRole("button", { name: /Create request/ }).click();
+    const dialog = page.getByRole("dialog", { name: "Create request from conversation" });
     await dialog.locator("#to-task-goal").fill("Build what we discussed");
-    await dialog.getByRole("button", { name: /Continue to task/ }).click();
-    await expect(page).toHaveURL(/#\/agent\/new$/);
+    await dialog.getByRole("button", { name: /Continue to request/ }).click();
+    await expect(page).toHaveURL(/#\/desk\/new$/);
     await expect(page.locator("#task-prompt")).toHaveValue(/^Build what we discussed[\s\S]*Context from the conversation/);
   });
 
@@ -66,7 +66,7 @@ test.describe("NOVA Experience 3.0", () => {
       await expect(page.getByRole("tab", { name: new RegExp(`^${name}`) })).toHaveAttribute("aria-selected", "true");
     }
     await page.setViewportSize({ width: 390, height: 844 });
-    for (const route of ["home", "agent/1", "chat", "themes", "agent/new"]) {
+    for (const route of ["home", "agent/1", "chat", "themes", "desk", "desk/new", "desk/1", "wallet", "infra"]) {
       await page.goto(`/#/${route}`);
       await page.waitForTimeout(400);
       expect(await page.evaluate(() => document.documentElement.scrollWidth), route).toBeLessThanOrEqual(390);
@@ -78,11 +78,11 @@ test.describe("NOVA Experience 3.0", () => {
     await page.goto("/#/home");
     const bar = page.getByRole("navigation", { name: "Main" });
     await expect(bar).toBeVisible();
-    await bar.getByRole("link", { name: /Agent/ }).click();
-    await expect(page).toHaveURL(/#\/agent$/);
+    await bar.getByRole("link", { name: /Requests/ }).click();
+    await expect(page).toHaveURL(/#\/desk$/);
     await bar.getByRole("button", { name: "Start something new" }).click();
-    await page.getByRole("dialog", { name: "Start something new" }).getByRole("button", { name: /Give the agent a task/ }).click();
-    await expect(page).toHaveURL(/#\/agent\/new$/);
+    await page.getByRole("dialog", { name: "Start something new" }).getByRole("button", { name: /New request/ }).click();
+    await expect(page).toHaveURL(/#\/desk\/new$/);
     await bar.getByRole("button", { name: "Everything in NOVA" }).click();
     await page.getByRole("dialog", { name: "Everything in NOVA" }).getByRole("button", { name: "Search and commands" }).click();
     await expect(page.getByRole("dialog", { name: "Command palette" })).toBeVisible();

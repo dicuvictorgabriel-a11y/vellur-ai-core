@@ -83,3 +83,34 @@ export function parseAcked(raw: unknown): Set<number> {
 export function formatAcked(ids: Set<number>): string {
   return [...ids].sort((a, b) => b - a).slice(0, 300).join(",");
 }
+
+/** The same attention model over Service Desk requests (what Home shows). */
+export interface TicketAttention {
+  ticket: import("./api/types").Ticket;
+  group: AttentionGroup;
+  label: string;
+  summary: string;
+  raw: string;
+  tone: "ok" | "warn" | "bad" | "accent";
+}
+
+export function classifyTickets(tickets: import("./api/types").Ticket[], acked: Set<number>, now = Date.now() / 1000): TicketAttention[] {
+  const out: TicketAttention[] = [];
+  for (const t of tickets) {
+    const age = now - Number(t.updated || t.created || 0);
+    const raw = String(t.execution?.error || "");
+    if (["queued", "in_progress", "revision_requested"].includes(t.status)) {
+      out.push({ ticket: t, group: "active", label: "In progress", summary: t.revision > 1 ? `Revision ${t.revision}` : "NOVA is working on it", raw, tone: "ok" });
+    } else if (t.status === "ready_for_review") {
+      const files = Number(t.execution?.files_changed || 0);
+      out.push({ ticket: t, group: acked.has(t.id) ? "history" : "review", label: "Ready for review",
+        summary: files ? `${files} changed file${files === 1 ? "" : "s"}` : "Result ready", raw, tone: "warn" });
+    } else if (t.status === "waiting_input") {
+      const recent = age < RECENT_S && !acked.has(t.id);
+      const summary = t.execution && FAILED.has(String(t.execution.state)) ? humanError(t.execution as unknown as AgentTask) : "Waiting for your instructions";
+      out.push({ ticket: t, group: recent ? "failure" : "history", label: "Needs input", summary, raw, tone: "bad" });
+    }
+  }
+  const order: AttentionGroup[] = ["active", "review", "failure", "history"];
+  return out.sort((a, b) => order.indexOf(a.group) - order.indexOf(b.group) || Number(b.ticket.updated || 0) - Number(a.ticket.updated || 0));
+}
