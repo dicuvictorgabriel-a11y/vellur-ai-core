@@ -7,6 +7,9 @@ export default defineConfig({
   testDir: "./e2e",
   timeout: 60_000,
   fullyParallel: false,
+  // One worker: several specs start agent runs and the controller allows one running task at a time, so parallel
+  // files would race for it (a request that loses the race waits for the owner instead of running).
+  workers: 1,
   reporter: "list",
   use: {
     baseURL: process.env.NOVA_URL || "http://127.0.0.1:5173",

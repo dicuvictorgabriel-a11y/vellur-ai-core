@@ -99,11 +99,173 @@ def safe_extract(data, dest):
                         os.symlink(m.linkname, target)
 
 
-def opencode_config(meta):
+# ── Agent tools: MCP servers that OpenCode starts for one session, only when the task asks for them ──────────────
+# A general registry: each tool declares how to start it, what it needs and which of its tools are never offered.
+# Tools run inside this container (no Docker socket, no production credentials, cap_drop ALL, memory limit) and die
+# with the OpenCode process group when the run ends, is cancelled or hits its time limit.
+REA_BIN = os.environ.get("NOVA_REA_BIN", "rea")
+REA_WRAPPER = os.environ.get("NOVA_REA_WRAPPER", "nova-rea-mcp")
+# REA tool families (REA_MCP_TOOL_FAMILIES). Static = reads artifacts, never runs the target.
+REA_STATIC_FAMILIES = "electron,application,artifact,session"
+REA_WEB_FAMILIES = "browser"
+# Tools inside the static families that launch, attach to or drive programs or machines: never offered statically.
+REA_DYNAMIC_TOOLS = ("capture_electron_scenario", "list_electron_targets", "inspect_electron_page",
+                     "reconcile_javascript_runtime", "start_build_computer", "act_on_build_computer",
+                     "close_build_computer", "start_build_capture", "stop_build_capture", "mark_build_checkpoint",
+                     "record_build_consent", "export_build_environment", "check_build_task", "measure_build_task",
+                     "capture_process_scenario")
+# Tools that attach to browsers or sessions the owner already has open: never offered (no access to personal sessions).
+REA_NEVER = ("list_browser_targets", "observe_web_session", "list_javascript_runtime_targets",
+             "observe_javascript_runtime")
+# Only these tools are offered to the model (every advertised tool costs tokens on EVERY model request: REA's full
+# static scope would add ~150 KB of tool descriptions per request). The rest of REA's catalog is denied in OpenCode.
+REA_STATIC_ALLOW = (
+    "analyze_javascript_application", "trace_application_feature", "trace_javascript_semantics",
+    "trace_web_module_imports", "trace_web_source_location", "recover_javascript_sources", "inspect_analysis_view",
+    "compare_application_versions", "compare_javascript_export_shapes", "compare_source_to_bundle",
+    "inspect_api_contract", "evaluate_reconstruction_coverage", "build_reconstruction_obligation_ledger",
+    "guided_workflows", "search_guidance", "read_guidance_section", "open_binary", "close_binary", "inspect_artifact",
+    "extract_artifact", "audit_release_exposure", "inspect_electron_fuses", "inspect_wasm_artifact",
+    "export_evidence_bundle", "get_evidence_bundle", "list_unknowns", "record_unknown", "update_unknown",
+    "compare_artifacts", "binary_session", "reset_investigation")
+REA_WEB_ALLOW = ("analyze_web_bundle", "capture_browser_scenario", "capture_web_screenshot", "inspect_web_page",
+                 "inspect_web_network_capture", "export_web_scripts", "compare_web_captures")
+_tool_cache = {"rea_version": None, "doctor": None, "rea_catalog": None}
+TOOLS_STATE = os.path.join(WORK, ".tools-state.json")
+
+
+def find_browser():
+    base = os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "/opt/pw-browsers")
+    import glob
+    hits = sorted(glob.glob(os.path.join(base, "chromium_headless_shell-*", "chrome-*", "chrome-headless-shell"))
+                  + glob.glob(os.path.join(base, "chromium_headless_shell-*", "chrome-linux", "headless_shell")))
+    return hits[-1] if hits else ""
+
+
+def rea_version():
+    if _tool_cache["rea_version"] is None:
+        exe = shutil.which(REA_BIN)
+        version = ""
+        if exe:
+            with contextlib.suppress(Exception):
+                version = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=60).stdout.strip()[:40]
+        _tool_cache["rea_version"] = version
+    return _tool_cache["rea_version"]
+
+
+def rea_catalog_names():
+    """Tool names from the installed REA package's own catalog (dist/mcp-catalog.json)."""
+    if _tool_cache["rea_catalog"] is None:
+        names = []
+        exe = shutil.which(REA_BIN)
+        if exe:
+            root = os.path.dirname(os.path.dirname(os.path.realpath(exe)))
+            with contextlib.suppress(Exception):
+                with open(os.path.join(root, "dist", "mcp-catalog.json")) as f:
+                    names = [str(t.get("name")) for t in json.load(f).get("tools", []) if t.get("name")]
+        _tool_cache["rea_catalog"] = names
+    return _tool_cache["rea_catalog"]
+
+
+def rea_allowed(web=False):
+    return set(REA_STATIC_ALLOW + (REA_WEB_ALLOW if web else ()))
+
+
+def tool_catalog():
+    """What the image really provides. A capability is 'available' only when its program is present."""
+    rea = bool(shutil.which(REA_BIN)) and bool(shutil.which(REA_WRAPPER))
+    browser = find_browser()
+    doctor = _tool_cache["doctor"]
+    if doctor is None and os.path.exists(TOOLS_STATE):
+        with contextlib.suppress(Exception):
+            doctor = _tool_cache["doctor"] = json.load(open(TOOLS_STATE)).get("rea_doctor")
+
+    def cap(cid, label, ok, missing="", dynamic=False):
+        return {"id": cid, "label": label, "status": "available" if ok else "unavailable",
+                "missing": "" if ok else missing, "dynamic": dynamic}
+
+    caps = [
+        cap("javascript", "JavaScript, Electron (ASAR) and compiled web bundles — static", rea, "REA is not installed"),
+        cap("artifacts", "Archives and packages (ZIP, npm, wheels, VSIX, OCI layouts) — static", rea, "REA is not installed"),
+        cap("web", "Authorized web pages in an isolated browser — runs the page", rea and bool(browser),
+            "REA is not installed" if not rea else "no browser in this agent image", dynamic=True),
+        cap("native", "Native binaries (ELF/PE/Mach-O decompilation)",
+            bool(shutil.which("analyzeHeadless") or shutil.which("ghidraRun")),
+            "Ghidra, IDA, Hopper or Kuna — not installed (optional)"),
+        cap("android", "Android APK code", bool(shutil.which("jadx") and shutil.which("java")),
+            "JADX and Java — not installed (optional)"),
+    ]
+    return [{"id": "rea", "name": "REA — Reverse Engineer Anything", "installed": rea, "version": rea_version() if rea else "",
+             "transport": "stdio MCP, started per agent session", "capabilities": caps, "doctor": doctor,
+             "static_families": REA_STATIC_FAMILIES, "never_offered": sorted(REA_DYNAMIC_TOOLS + REA_NEVER),
+             "offered_static": sorted(rea_allowed(False) & set(rea_catalog_names() or rea_allowed(False))),
+             "offered_web_extra": sorted(set(REA_WEB_ALLOW) & set(rea_catalog_names() or REA_WEB_ALLOW)),
+             "catalog_size": len(rea_catalog_names()),
+             "resources": "shares the agent container limits (memory, CPU); Node heap 1 GB; CPU time and file size "
+                          "capped per run; one agent task at a time"}]
+
+
+def rea_doctor():
+    """`rea mcp doctor`: starts the MCP server with NOVA's static scope and checks the tool listing."""
+    exe = shutil.which(REA_BIN)
+    if not exe:
+        return {"healthy": False, "error": "REA is not installed", "checked_at": time.time()}
+    env = {k: os.environ[k] for k in PASS_ENV if k in os.environ}
+    env.update({"HOME": os.path.join(WORK, ".rea-doctor"), "REA_MCP_TOOL_FAMILIES": REA_STATIC_FAMILIES, "REA_LOG_LEVEL": "warn"})
+    os.makedirs(env["HOME"], exist_ok=True)
+    try:
+        r = subprocess.run([exe, "mcp", "doctor", "--json"], capture_output=True, text=True, timeout=150, env=env,
+                           cwd=env["HOME"], stdin=subprocess.DEVNULL)
+        data = json.loads(r.stdout or "{}")
+        out = {"healthy": bool(data.get("healthy")), "version": (data.get("server") or {}).get("version", ""),
+               "tools": ((data.get("inventory") or {}).get("tools") or {}).get("observed"),
+               "checks": [{"name": c.get("name"), "ok": c.get("ok")} for c in data.get("checks") or []][:12]}
+    except subprocess.TimeoutExpired:
+        out = {"healthy": False, "error": "timed out after 150 s"}
+    except (ValueError, OSError) as e:
+        out = {"healthy": False, "error": f"{type(e).__name__}: {str(e)[:200]}"}
+    out["checked_at"] = time.time()
+    _tool_cache["doctor"] = out
+    with contextlib.suppress(OSError):
+        with open(TOOLS_STATE, "w") as f:
+            json.dump({"rea_doctor": out}, f)
+    return out
+
+
+def mcp_config(meta, t=None):
+    """OpenCode `mcp` and `tools` sections for the tools this task asked for (nothing for ordinary tasks)."""
+    servers, deny = {}, {}
+    wanted = [x for x in (meta.get("tools") or []) if isinstance(x, str)]
+    if "rea" in wanted and shutil.which(REA_BIN) and shutil.which(REA_WRAPPER):
+        opts = (meta.get("tool_options") or {}).get("rea") or {}
+        web = bool(opts.get("web")) and bool(find_browser())
+        state = os.path.join(t["dir"], "rea") if t else os.path.join(WORK, ".rea-session")
+        # OpenCode does not pass its own environment to MCP servers: everything REA needs is explicit here.
+        env = {"REA_MCP_TOOL_FAMILIES": REA_STATIC_FAMILIES + ("," + REA_WEB_FAMILIES if web else ""),
+               "REA_LOG_LEVEL": "warn", "NOVA_REA_STATE": state,
+               # compact tool output schemas: 75 tools would otherwise add a lot of tokens to every model request
+               "REA_MCP_OUTPUT_SCHEMA_PROFILE": "compact", "NOVA_REA_BIN": shutil.which(REA_BIN),
+               "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+               "NODE_OPTIONS": os.environ.get("NODE_OPTIONS", "--max-old-space-size=1024"),
+               "NOVA_REA_CPU_SECONDS": str(int(60 * float(meta.get("max_minutes", 30)) + 120))}
+        if web:
+            env.update({"REA_BROWSER_EXECUTABLE": find_browser(), "REA_BROWSER_NO_SANDBOX": "1"})
+        servers["rea"] = {"type": "local", "command": [shutil.which(REA_WRAPPER)], "enabled": True, "environment": env}
+        allowed = rea_allowed(web)
+        catalog = rea_catalog_names()
+        for name in (catalog or []):
+            if name not in allowed:
+                deny[f"rea_{name}"] = False
+        for name in REA_DYNAMIC_TOOLS + REA_NEVER:          # also when the catalog could not be read
+            deny[f"rea_{name}"] = False
+    return servers, deny
+
+
+def opencode_config(meta, t=None):
     model = {"tool_call": True, "limit": {"context": 131072, "output": 16384}}
     if meta.get("vision"):      # the owner said this model accepts images: the agent can open its screenshots
         model.update({"attachment": True, "modalities": {"input": ["text", "image"], "output": ["text"]}})
-    return {
+    cfg = {
         "$schema": "https://opencode.ai/config.json",
         "provider": {"vellur": {"npm": "@ai-sdk/openai-compatible", "name": "VELLUR AI Core",
                                 "options": {"baseURL": meta["proxy_url"], "apiKey": meta["proxy_token"]},
@@ -112,6 +274,12 @@ def opencode_config(meta):
         "permission": {"edit": "allow", "bash": "allow", "webfetch": "allow"},
         "autoupdate": False, "share": "disabled",
     }
+    servers, deny = mcp_config(meta, t)
+    if servers:
+        cfg["mcp"] = servers
+    if deny:
+        cfg["tools"] = deny
+    return cfg
 
 
 BASE = "vellur-base"      # tag: the state the workspace started from (or was last published as); changes are measured against it
@@ -220,7 +388,7 @@ def pump(t, stream, path):
 # Dependency, cache and tool folders never belong to a task's result. Kept in .git/info/exclude and re-applied before
 # every run, so workspaces created before a new entry was added get it too (2026-11-17: a visual-inspection run
 # installed tooling into the repository and the result failed with "too many changed files (2101)").
-EXCLUDES = ("__pycache__/", "*.pyc", "node_modules/", ".pytest_cache/", ".mypy_cache/", ".ruff_cache/", ".venv/", "venv/",
+EXCLUDES = (".nova/", "__pycache__/", "*.pyc", "node_modules/", ".pytest_cache/", ".mypy_cache/", ".ruff_cache/", ".venv/", "venv/",
             ".venv-*/", "env/", ".tox/", ".nox/", ".next/", ".nuxt/", ".turbo/", ".parcel-cache/", ".svelte-kit/", ".cache/",
             ".npm/", ".pnpm-store/", ".yarn/cache/", "bower_components/", "ms-playwright/", ".playwright/",
             "playwright-report/", "test-results/", "coverage/", ".coverage", "htmlcov/", ".gradle/", "target/debug/",
@@ -258,7 +426,7 @@ def run_task(tid):
         ensure_excludes(repo)
         cfg = os.path.join(home, "opencode.json")
         with open(cfg, "w") as f:
-            json.dump(opencode_config(t["meta"]), f)
+            json.dump(opencode_config(t["meta"], t), f)
         shots = os.path.join(d, "shots")
         os.makedirs(shots, exist_ok=True)
         env = {k: os.environ[k] for k in PASS_ENV if k in os.environ}
@@ -1026,6 +1194,116 @@ def cleanup():
         tasks.pop(tid, None)
 
 
+
+# ── Evidence: what an analysis produced, read from the workspace (never published: `.nova/` is git-excluded) ─────
+EVIDENCE_KINDS = ("observed", "recovered", "inferred", "assumption", "decision")
+MAX_EVIDENCE_JSON = 1_000_000
+MAX_EVIDENCE_DOC = 200_000
+SECRET_RE = re.compile(r"(sk-or-v1-[A-Za-z0-9]{16,}|sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}"
+                       r"|AKIA[0-9A-Z]{16}|(?i:bearer)\s+[A-Za-z0-9._~+/-]{20,}=*|-----BEGIN [A-Z ]*PRIVATE KEY-----"
+                       r"|(?i:(?:api[_-]?key|secret|password|token)[\"']?\s*[:=]\s*[\"'][^\"'\s]{12,}[\"']))")
+
+
+def redact(text):
+    return SECRET_RE.sub("[redacted]", text)
+
+
+def _s(v, n):
+    return redact(str(v if v is not None else ""))[:n]
+
+
+def validate_evidence(data):
+    """Normalise an evidence.json written by the agent. Unknown kinds are kept but flagged; nothing is invented."""
+    problems = []
+    if not isinstance(data, dict):
+        return None, ["evidence.json must be an object"]
+    findings = []
+    for i, f in enumerate((data.get("findings") or [])[:200]):
+        if not isinstance(f, dict):
+            problems.append(f"finding {i + 1} is not an object")
+            continue
+        kind = str(f.get("kind") or "").lower()
+        if kind not in EVIDENCE_KINDS:
+            problems.append(f"finding {i + 1}: kind '{kind or '—'}' is not one of {', '.join(EVIDENCE_KINDS)}")
+            kind = "assumption"
+        refs = []
+        for r in (f.get("evidence") or [])[:20]:
+            if isinstance(r, dict):
+                refs.append({"tool": _s(r.get("tool"), 80), "ref": _s(r.get("ref"), 400), "excerpt": _s(r.get("excerpt"), 1200)})
+            elif isinstance(r, str):
+                refs.append({"tool": "", "ref": _s(r, 400), "excerpt": ""})
+        if kind in ("observed", "recovered") and not refs:
+            problems.append(f"finding {i + 1} is {kind} but cites no evidence")
+        findings.append({"id": _s(f.get("id") or f"F{i + 1}", 20), "kind": kind, "title": _s(f.get("title"), 200),
+                         "detail": _s(f.get("detail"), 4000), "evidence": refs})
+    target = data.get("target") if isinstance(data.get("target"), dict) else {}
+    lists = {k: [_s(x, 1000) for x in (data.get(k) or [])[:50] if isinstance(x, (str, int, float))]
+             for k in ("limitations", "recommendations", "unknowns")}
+    tests = [{"command": _s(x.get("command"), 300), "status": _s(x.get("status"), 40)}
+             for x in (data.get("tests") or [])[:50] if isinstance(x, dict)]
+    return {"question": _s(data.get("question"), 1000), "summary": _s(data.get("summary"), 4000),
+            "target": {"kind": _s(target.get("kind"), 60), "ref": _s(target.get("ref"), 400)},
+            "findings": findings, "tests": tests, **lists}, problems
+
+
+def rea_calls(t, limit=200):
+    """REA tool invocations recorded by OpenCode for this task (actual MCP calls, not claims)."""
+    out = []
+    path = os.path.join(t["dir"], "events.jsonl")
+    if not os.path.exists(path):
+        return out
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            part = ev.get("part") or {}
+            tool = str(part.get("tool") or "")
+            if ev.get("type") != "tool_use" or not tool.startswith("rea_"):
+                continue
+            state = part.get("state") or {}
+            timing = state.get("time") or {}
+            out.append({"run": ev.get("run"), "tool": tool[4:], "status": state.get("status", ""),
+                        "input": _s(json.dumps(state.get("input") or {}, ensure_ascii=False), 600),
+                        "output_chars": len(str(state.get("output") or "")),
+                        "error": _s(state.get("error"), 400),
+                        "ms": (timing.get("end", 0) - timing.get("start", 0)) if timing.get("end") else None})
+            if len(out) >= limit:
+                break
+    return out
+
+
+def read_evidence(t):
+    repo = os.path.realpath(os.path.join(t["dir"], "repo"))
+    root = os.path.join(repo, ".nova", "evidence")
+    out = {"evidence": None, "problems": [], "documents": [], "files": [], "calls": rea_calls(t)}
+    real = os.path.realpath(root)
+    if not os.path.isdir(real) or not real.startswith(repo + os.sep):
+        return out
+    for name in sorted(os.listdir(real))[:50]:
+        p = os.path.join(real, name)
+        if os.path.islink(p) or not os.path.isfile(p):
+            continue
+        size = os.path.getsize(p)
+        out["files"].append({"name": name, "size": size})
+        if name == "evidence.json":
+            if size > MAX_EVIDENCE_JSON:
+                out["problems"].append("evidence.json is larger than 1 MB and was not read")
+                continue
+            try:
+                with open(p, encoding="utf-8", errors="replace") as f:
+                    data = json.load(f)
+            except ValueError as e:
+                out["problems"].append(f"evidence.json is not valid JSON: {str(e)[:120]}")
+                continue
+            out["evidence"], problems = validate_evidence(data)
+            out["problems"] += problems
+        elif name.lower().endswith(".md") and size <= MAX_EVIDENCE_DOC:
+            with open(p, encoding="utf-8", errors="replace") as f:
+                out["documents"].append({"name": name, "text": redact(f.read())})
+    return out
+
 class H(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -1074,6 +1352,12 @@ class H(BaseHTTPRequestHandler):
             return self.send(404, {"error": plan["why"]})
         if parts == ["healthz"]:
             return self.send(200, {"ok": True, "busy": any(t["state"] in ("created", "running") for t in tasks.values())})
+        if parts == ["tools"] and method == "GET":
+            return self.send(200, {"tools": tool_catalog()})
+        if parts == ["tools", "rea", "doctor"] and method == "POST":
+            if any(x["state"] in ("created", "running") for x in tasks.values()):
+                return self.send(409, {"error": "an agent task is running; check again when it ends"})
+            return self.send(200, rea_doctor())
         if not parts or parts[0] != "tasks":
             return self.send(404, {"error": "not found"})
         if method == "POST" and len(parts) == 1:
@@ -1137,7 +1421,8 @@ class H(BaseHTTPRequestHandler):
                     return self.send(409, {"error": "busy"})
                 if not t.get("session"):
                     return self.send(410, {"error": "this task has no agent session to continue"})
-                t["meta"].update({k: body[k] for k in ("prompt", "proxy_token", "proxy_url", "model", "max_minutes", "vision") if k in body})
+                t["meta"].update({k: body[k] for k in ("prompt", "proxy_token", "proxy_url", "model", "max_minutes", "vision",
+                                                       "tools", "tool_options") if k in body})
                 t["meta"]["auto_screenshots"] = body.get("auto_screenshots") is True
                 t.update(state="running", started=time.time(), ended=None, exit=None, error="", cancel=False,
                          run=int(t.get("run") or 1) + 1)
@@ -1210,6 +1495,8 @@ class H(BaseHTTPRequestHandler):
             t["changed"] = 0
             save_state(t)
             return self.send(200, {"ok": True})
+        if method == "GET" and action == "evidence":
+            return self.send(200, read_evidence(t))
         if method == "GET" and action == "summary":
             return self.send(200, {"files": file_summary(repo)})
         if method == "POST" and action == "cancel":

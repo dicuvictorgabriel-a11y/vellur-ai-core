@@ -29,6 +29,7 @@ then `AGENTS.md`. Keep it short and factual; update it in the same commit as the
 | Chat | operational | "Create request from conversation" |
 | Projects | operational | "New request in this project" |
 | Wallet & Usage | **new** | OpenRouter balance only where the key allows; other providers: own usage records |
+| REA application analysis | **new (2026-12-03)** | `docs/REA.md`: App analysis requests, Evidence tab, Tools → Agent tools; MCP path verified with real processes and a scripted model, not with a real LLM or on the server |
 | AI Models / routing | operational | unchanged screen, new styling |
 | Infrastructure (GPU, versions, activity, objectives) | operational | grouped under `#/infra`; old routes alias |
 | 3D Studio | **unreliable / basic** | iframe of the older studio; see backlog |
@@ -67,6 +68,7 @@ current licence and release before adding any dependency.
 | Plane / Zammad / FreeScout (AGPL-3.0) | **reference only** | ticket lifecycle/UX patterns; AGPL + heavy stacks (Postgres/Redis/Elasticsearch) unsuitable to embed |
 | LiteLLM (MIT, enterprise dir separate) | **keep as gateway**; no second router | NOVA's router owns policy/budget; LiteLLM stays the OpenAI-compatible edge |
 | Langfuse (MIT core) | **deferred** | needs Postgres + ClickHouse; NOVA's usage table already attributes cost per execution/ticket |
+| REA / `rea-agents` (MIT) | **adopted, optional** | pinned 6.9.0 in the agent image, local stdio MCP per analysis task, static families by default (docs/REA.md) |
 | Playwright / Playwright MCP (Apache-2.0) | **keep / extend** | already in the agent image and e2e; MCP is the path for agent browser control (backlog) |
 | noVNC (MPL-2.0) / Guacamole (Apache-2.0) | **deferred, on-demand only** | only for Blender GUI sessions; never for web previews |
 | Coder (AGPL) / DevPod (MPL-2.0) | **not adopted** | enterprise-scale; NOVA needs per-ticket workspaces, which the runner already provides |

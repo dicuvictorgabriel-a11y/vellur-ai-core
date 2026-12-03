@@ -102,6 +102,8 @@ DEFAULT_SETTINGS: dict = {
     "memory": "",                    # project notes added as a system message to dashboard chats and agent tasks
     "agent_max_minutes": 30,
     "agent_max_usd": 2.0,
+    "agent_tools_rea": True,         # REA application analysis may be offered to agents (only for requests that ask for it)
+    "agent_tools_rea_web": False,    # REA may run authorized web pages in an isolated browser (dynamic analysis)
     "agent_vision": False,           # the model behind the agent accepts images: it may open screenshots to inspect them
     "agent_visual_inspection": False,
     "agent_auto_screenshots": False,

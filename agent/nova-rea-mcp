@@ -1,0 +1,17 @@
+#!/bin/sh
+# Start REA's MCP server (stdio) for ONE OpenCode session in the NOVA agent container.
+# - runs from a per-task state directory, never from inside the analysed project (REA's own guidance)
+# - OS limits on top of REA's internal ones: CPU seconds, largest file it may write, open files, nice level
+# - inherits the container's isolation: no Docker socket, no production credentials, cap_drop ALL, memory limit
+# - stops with the OpenCode process group when the run ends, is cancelled or reaches its time limit
+set -eu
+state="${NOVA_REA_STATE:-${HOME:-/tmp}/.rea-session}"
+mkdir -p "$state"
+chmod 700 "$state"
+cd "$state"
+export HOME="$state"
+exec 2>>"$state/rea-stderr.log"                                  # diagnostics stay with the task, never on stdout
+ulimit -t "${NOVA_REA_CPU_SECONDS:-1920}" 2>/dev/null || true   # CPU seconds for REA and its workers
+ulimit -f 2097152 2>/dev/null || true                            # largest file it may write: 1 GiB (512-byte blocks)
+ulimit -n 2048 2>/dev/null || true
+exec nice -n 10 "${NOVA_REA_BIN:-rea}" mcp

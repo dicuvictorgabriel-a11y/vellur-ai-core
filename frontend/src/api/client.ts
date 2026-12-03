@@ -29,6 +29,8 @@ import type {
   TicketDetail,
   TicketList,
   BillingOverview,
+  AgentToolsState,
+  TaskEvidence,
 } from "./types";
 
 export const API_BASE = (import.meta.env.VITE_API_BASE as string | undefined) || "/autopilot/api/";
@@ -169,6 +171,9 @@ export const api = {
     request<TicketDetail>(`tickets/${id}/${action}`, { method: "POST", body: JSON.stringify({ text }) }),
   commentTicket: (id: number, text: string) =>
     request<TicketDetail>(`tickets/${id}/comments`, { method: "POST", body: JSON.stringify({ text }) }),
+  agentTools: () => request<AgentToolsState>("agent/tools"),
+  toolDoctor: (tool: string) => request<Json>(`agent/tools/${tool}/doctor`, { method: "POST", body: "{}" }),
+  taskEvidence: (id: number) => request<TaskEvidence>(`agent/tasks/${id}/evidence`),
   billing: (refresh = false) => request<BillingOverview>(`billing${refresh ? "?refresh=true" : ""}`),
 
   projects: () => request<Projects>("projects"),

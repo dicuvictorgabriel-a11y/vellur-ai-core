@@ -180,3 +180,16 @@ what works and what is broken, and the acceptance checklist. Precision Studio wa
   execution components exported from `views/AgentView.tsx` (`useTaskData`, `Overview`, `ActivityFeed`, …).
 - Wallet & Usage `#/wallet` (`app/billing.py`, OpenRouter official endpoints only, never purchases).
 - Navigation groups: Workspace / Creative / Management; old routes are aliases (see `ALIASES` in `AppShell.tsx`).
+
+## REA application analysis (2026-12-03, docs/REA.md — read it first)
+
+- REA (`rea-agents` 6.9.0, MIT) is installed only in the agent image and runs as a **local stdio MCP server per task**
+  (`agent/nova-rea-mcp`), registered in the task's `opencode.json` only when the task meta has `tools: ["rea"]`.
+  Never add an HTTP endpoint for it, never install it on the VPS host, never run install scripts (`--ignore-scripts`).
+- Offered tools = static allowlist ∩ REA's installed catalog (`REA_STATIC_ALLOW`); dynamic/process/build tools are
+  denied (`REA_DYNAMIC_TOOLS`, `REA_NEVER`). Web analysis needs setting `agent_tools_rea_web` + the per-request checkbox.
+- Analysis requests (ticket type `analysis`) need a target and the owner's authorization; the controller refuses
+  otherwise. Evidence goes to `.nova/evidence/` (never published) and is shown in the Evidence tab; observed/recovered
+  findings must cite REA output. Implementations must be original.
+- Proof of the MCP path: `python3 dev/rea_e2e.py` (real runner + OpenCode + REA, scripted model). Tests:
+  `autopilot/tests/test_rea.py`, `frontend/e2e/rea.spec.ts`.
