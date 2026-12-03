@@ -16,6 +16,20 @@ test("tools page shows REA status, capabilities and switches", async ({ page }) 
   await expect(card.getByRole("checkbox", { name: /isolated browser/ })).not.toBeChecked();
 });
 
+test("tools page shows the browser NOVA verifies with, its check and the gate settings", async ({ page }) => {
+  await page.goto("/#/tools");
+  const card = page.getByTestId("tool-browser");
+  await expect(card).toBeVisible();
+  await expect(card).toContainText("playwright-cli");
+  await expect(card).toContainText("axe-core");
+  await expect(card.getByRole("checkbox", { name: /Verify every result/ })).toBeChecked();
+  await expect(card.getByRole("combobox", { name: "Automatic corrections" })).toHaveValue("2");
+  await card.getByRole("button", { name: /Run browser check/ }).click();
+  // The preview simulates the runner: its check honestly reports that no browser was started.
+  await expect(card).toContainText("Check failed", { timeout: 10_000 });
+  await expect(card).toContainText("preview simulation");
+});
+
 test("ordinary requests do not show analysis fields or an evidence tab", async ({ page }) => {
   await page.goto("/#/desk/new");
   await expect(page.locator("#req-analysis-target")).toHaveCount(0);

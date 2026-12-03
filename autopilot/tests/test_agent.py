@@ -105,6 +105,14 @@ class FakeRunner:
                                   headers={"content-type": "text/html; charset=utf-8"})
         elif p.endswith("/rebaseline"):
             self.rebaselined = True
+        elif p.endswith("/verify"):
+            spec = json.loads(req.content)
+            self.verify_specs = getattr(self, "verify_specs", []) + [spec]
+            facts = self.verify_facts(spec) if callable(getattr(self, "verify_facts", None)) else {}
+            return httpx.Response(200, json={"run": self.run, "fingerprints": {}, "reused": [], "changed": ["app.py"],
+                                             "cites": [{"id": c["id"], "path": c["path"], "quote": c["quote"],
+                                                        "exists": True, "found": True} for c in spec.get("cites", [])],
+                                             "todos": {"recorded": False, "open": []}, **facts})
         elif p.endswith("/summary"):
             return httpx.Response(200, json={"files": [{"path": "app.py", "status": "M", "added": 2, "removed": 1},
                                                        {"path": "old.txt", "status": "D", "added": 0, "removed": 3}]})
@@ -206,8 +214,10 @@ class FakeGitHub:
 
 @pytest.fixture
 def agents(rig):
-    def build(**kw):
+    def build(quality=False, **kw):
         ctrl = rig(agent_runner_url="http://agent:7070", agent_runner_secret="r" * 32, **kw)
+        # These tests predate NOVA's quality gate (tests/test_quality.py covers it): they judge the agent's report alone.
+        ctrl.settings.update({"agent_quality_gate": bool(quality)})
         router = Router(ctrl, transport=httpx.MockTransport(lambda r: httpx.Response(500)))
         runner, gh = FakeRunner(), FakeGitHub()
         mgr = AgentManager(ctrl, router, runner_transport=httpx.MockTransport(runner.handler),

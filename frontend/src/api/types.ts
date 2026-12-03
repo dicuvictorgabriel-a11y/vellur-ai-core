@@ -271,7 +271,26 @@ export interface AgentTask {
   finished?: number;
   cost_usd?: number;
   report?: AgentReport | null;
+  quality?: TaskQuality | Record<string, never>;
   [key: string]: unknown;
+}
+
+/** NOVA's own verification of a delivery (app/quality.py), separate from the agent's claim and the owner's acceptance. */
+export interface TaskQuality {
+  enabled: boolean;
+  delivery: "verified" | "unverified" | "failed" | "pending" | string;
+  run?: number | null;
+  checked_at?: number | null;
+  criteria: Array<{ id: string; text: string; level: string; source: string; status: string; why: string }>;
+  checks: Array<{ id: string; label: string; status: string; detail: string; mandatory: boolean }>;
+  blockers: string[];
+  attempts: number;
+  limit: number;
+  history: Array<{ run: number; delivery: string; failed: string[]; attempt: number; at: number }>;
+  budget_usd: number;
+  cost_usd: number;
+  seconds?: number | null;
+  shots?: string[];
 }
 
 export interface AgentReport {
@@ -512,7 +531,11 @@ export interface AgentToolInfo {
   version: string;
   transport?: string;
   capabilities: ToolCapability[];
-  doctor?: { healthy: boolean; version?: string; tools?: number; error?: string; checked_at?: number; checks?: Array<{ name: string; ok: boolean }> } | null;
+  doctor?: {
+    healthy: boolean; version?: string; tools?: number; error?: string; checked_at?: number; checks?: Array<{ name: string; ok: boolean }>;
+    webgl2?: { supported: boolean; version?: string; renderer?: string } | null; rendered?: boolean; screenshots?: string[];
+    clicked?: number; playwright_cli?: string; axe?: boolean;
+  } | null;
   offered_static?: string[];
   offered_web_extra?: string[];
   never_offered?: string[];
@@ -520,7 +543,7 @@ export interface AgentToolInfo {
   catalog_size?: number;
 }
 export interface AgentToolsState {
-  settings: { agent_tools_rea: boolean; agent_tools_rea_web: boolean };
+  settings: { agent_tools_rea: boolean; agent_tools_rea_web: boolean; agent_quality_gate?: boolean; agent_quality_corrections?: number };
   tools: AgentToolInfo[];
   error: string;
   runner?: "ok" | "outdated" | "unreachable" | "error";

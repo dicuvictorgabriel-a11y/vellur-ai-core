@@ -256,13 +256,20 @@ async def test_tools_status_and_doctor_endpoints(agents):
             return httpx.Response(200, json={"tools": [{"id": "rea", "installed": True, "version": "6.9.0", "capabilities": []}]})
         if req.url.path == "/tools/rea/doctor":
             return httpx.Response(200, json={"healthy": True, "tools": 90, "checked_at": 1})
+        if req.url.path == "/tools/browser/doctor":
+            return httpx.Response(200, json={"healthy": True, "rendered": True, "checked_at": 1})
         return real(req)
 
     mgr.runner._transport.handler = handler
     j = (await admin.get("/autopilot/api/agent/tools", headers=ADMIN)).json()
-    assert j["tools"][0]["version"] == "6.9.0" and j["settings"] == {"agent_tools_rea": True, "agent_tools_rea_web": False}
+    assert j["tools"][0]["version"] == "6.9.0"
+    assert {k: j["settings"][k] for k in ("agent_tools_rea", "agent_tools_rea_web")} == {"agent_tools_rea": True, "agent_tools_rea_web": False}
+    assert "agent_quality_gate" in j["settings"] and j["settings"]["agent_quality_corrections"] == 2
     j = (await admin.post("/autopilot/api/agent/tools/rea/doctor", headers=WRITE)).json()
     assert j["healthy"] is True
+    # The browser NOVA verifies pages with has its own check (Settings → Agent tools).
+    j = (await admin.post("/autopilot/api/agent/tools/browser/doctor", headers=WRITE)).json()
+    assert j["healthy"] is True and j["rendered"] is True
     assert (await admin.post("/autopilot/api/agent/tools/nmap/doctor", headers=WRITE)).status_code == 404
 
 

@@ -7,7 +7,8 @@ import { LoadError, Loading, PageHeader } from "../components/Ui";
 import { useAsync } from "../hooks";
 import { dateTime, errorMessage } from "../utils";
 
-/** Agent tools: optional capabilities the coding agent can be given (today: REA application analysis). */
+/** Agent tools: optional capabilities the coding agent can be given (REA application analysis) and the browser NOVA
+ *  uses to verify delivered work before a request can count as done. */
 export function ToolsView() {
   return (
     <div className="nova-view">
@@ -111,8 +112,82 @@ function AgentTools() {
       {tools.loading && !d ? <Loading label="Checking agent tools" /> : null}
       {tools.error ? <LoadError message={tools.error} onRetry={tools.reload} /> : null}
       {d && d.error ? <ToolCard tool={REA_PLACEHOLDER} state={d} onChanged={tools.reload} problem={d.error} /> : null}
-      {d && !d.error ? d.tools.map((tool) => <ToolCard key={tool.id} tool={tool} state={d} onChanged={tools.reload} />) : null}
+      {d && !d.error ? d.tools.map((tool) => tool.id === "browser"
+        ? <BrowserCard key={tool.id} tool={tool} state={d} onChanged={tools.reload} />
+        : <ToolCard key={tool.id} tool={tool} state={d} onChanged={tools.reload} />) : null}
       {d && !d.error && !d.tools.length ? <p className="n-empty-line">The agent runner reports no optional tools.</p> : null}
     </div>
+  );
+}
+
+/* ── Browser verification (quality gate) ─────────────────────────────────────────────────── */
+function BrowserCard({ tool, state, onChanged }: { tool: AgentToolInfo; state: AgentToolsState; onChanged: () => void }) {
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  const doctor = tool.doctor;
+  const gate = state.settings.agent_quality_gate ?? true;
+  const corrections = state.settings.agent_quality_corrections ?? 2;
+  const run = async (name: string, fn: () => Promise<unknown>) => {
+    if (busy) return;
+    setBusy(name);
+    setError("");
+    try {
+      await fn();
+      onChanged();
+    } catch (reason) {
+      setError(errorMessage(reason));
+    } finally {
+      setBusy("");
+    }
+  };
+  const status = !tool.installed ? ["bad", "No browser"] : doctor && !doctor.healthy ? ["warn", "Check failed"] : doctor?.healthy ? ["ok", "Ready"] : ["warn", "Installed · not checked"];
+  return (
+    <section className="nova-card tl-tool" data-testid="tool-browser">
+      <div className="tl-head">
+        <div>
+          <h3>{tool.name}</h3>
+          <p className="tl-sub">
+            {tool.installed ? `Chromium ${doctor?.version || tool.version || ""}` : "Not in this agent image"} · {tool.transport || "headless, inside the agent container"}
+          </p>
+        </div>
+        <span className="n-chip"><span className={`n-dot is-${status[0]}`} />{status[1]}</span>
+      </div>
+      {!tool.installed ? (
+        <InlineNotification kind="warning" lowContrast title="Pages cannot be verified" subtitle="Without a browser, requests that need a page, a 3D view or a mobile layout end as unverified, never as done." hideCloseButton />
+      ) : null}
+      {error ? <InlineNotification kind="error" lowContrast title="Action failed" subtitle={error} hideCloseButton /> : null}
+      <ul className="tl-caps" aria-label="Capabilities">
+        {tool.capabilities.map((c) => (
+          <li key={c.id}>
+            <span className={`n-dot is-${c.status === "available" ? "ok" : "muted"}`} />
+            <span className="tl-cap-main"><b>{c.label}</b>{c.missing ? <small>{c.missing}</small> : null}</span>
+          </li>
+        ))}
+      </ul>
+      <dl className="ws-facts tl-facts">
+        <div><dt>Browser check</dt><dd>{doctor ? `${doctor.healthy ? "healthy" : "failed"}${doctor.error ? ` · ${doctor.error}` : ""}` : "never run"}</dd></div>
+        <div><dt>WebGL2</dt><dd>{doctor?.webgl2 ? (doctor.webgl2.supported ? `yes${doctor.webgl2.renderer ? ` · ${doctor.webgl2.renderer}` : ""}` : "not supported") : "—"}</dd></div>
+        <div><dt>Test page drawn</dt><dd>{doctor ? (doctor.rendered ? `yes · ${doctor.screenshots?.length ?? 0} screenshots (desktop + phone)` : "no") : "—"}</dd></div>
+        <div><dt>Last check</dt><dd>{doctor?.checked_at ? dateTime(doctor.checked_at) : "—"}</dd></div>
+      </dl>
+      <div className="tl-switches">
+        <label className="ag-check">
+          <input type="checkbox" checked={gate} disabled={!!busy} onChange={(e) => void run("gate", () => api.updateSettings({ agent_quality_gate: e.target.checked }))} />
+          <span>Verify every result before it can count as done (recommended)</span>
+        </label>
+        <label className="ag-check">
+          <span>Automatic corrections when verification fails</span>
+          <select value={corrections} disabled={!!busy || !gate} aria-label="Automatic corrections"
+                  onChange={(e) => void run("corr", () => api.updateSettings({ agent_quality_corrections: Number(e.target.value) }))}>
+            {[0, 1, 2, 3].map((n) => <option key={n} value={n}>{n === 0 ? "none" : `up to ${n}`}</option>)}
+          </select>
+        </label>
+      </div>
+      <div className="nova-row">
+        <button type="button" className="n-btn is-sm" disabled={!!busy || !tool.installed} onClick={() => void run("doctor", () => api.toolDoctor(tool.id))}>
+          <Renew size={14} /> {busy === "doctor" ? "Checking… (up to 2 min)" : "Run browser check"}
+        </button>
+      </div>
+    </section>
   );
 }

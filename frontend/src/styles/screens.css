@@ -739,3 +739,13 @@
 .st-admin-main { display: grid; gap: 0.15rem; min-inline-size: 0; }
 .st-admin-main strong { font-weight: 500; font-size: 0.92rem; }
 .st-admin-main small { color: var(--n-ink-2); font-size: 0.8rem; line-height: 1.35; }
+
+/* NOVA verification card (task overview) */
+.ws-verify .ws-tests li { align-items: flex-start; flex-wrap: wrap; }
+.ws-verify .ws-tests li > span:nth-child(2) { flex: 1 1 14rem; min-inline-size: 0; }
+.ws-verify .ws-test-st { white-space: normal; flex: 1 1 16rem; overflow-wrap: anywhere; }
+.ws-verify .n-dot { margin-block-start: 0.35rem; }
+.ws-verify-note { margin: 0 0 0.5rem; color: var(--n-ink-2); font-size: 0.82rem; }
+.ws-verify.is-bad { border-inline-start: 3px solid var(--cds-support-error, currentColor); }
+.ws-verify.is-ok { border-inline-start: 3px solid var(--cds-support-success, currentColor); }
+.ws-verify.is-warn { border-inline-start: 3px solid var(--cds-support-warning, currentColor); }

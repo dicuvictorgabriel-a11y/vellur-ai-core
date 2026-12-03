@@ -1,0 +1,330 @@
+"""NOVA quality gate: a checklist from the request, trusted verification facts, a judged delivery state.
+
+Design (docs/QUALITY.md):
+- The checklist is extracted deterministically from the request NOVA already has (description, acceptance criteria,
+  expected output, revision feedback). No extra model call.
+- The facts come from the runner (`POST /tasks/{id}/verify`), i.e. NOVA's own code run after the agent's process
+  ended: changed files, syntax checks, the project's declared tests, a real browser on the preview (WebGL2, blank
+  canvases, page errors, mobile overflow, buttons, axe-core), the agent's recorded todo list and the files it cited.
+- `judge` turns the facts into a delivery state. The agent's report can only *point* at evidence (citations); a claim
+  without evidence, or contradicted by a failed check, never becomes "verified".
+"""
+from __future__ import annotations
+
+import re
+from typing import Optional
+
+MAX_CRITERIA = 25
+WEB_FILE = re.compile(r"\.(html?|m?js|cjs|tsx?|jsx|css|scss|vue|svelte|glsl|vert|frag|wgsl)$", re.I)
+NEEDS = {
+    "browser": re.compile(r"\b(browser|web ?page|website|web ?app|site|ui|interface|render(s|ed|ing)?|visual|webgl2?|canvas|"
+                          r"three\.js|screen|layout|responsive|mobile|css|html|button|click|animation|game|dashboard|"
+                          r"preview|screenshot|pagin[aă]|interfa[tț][aă])(s|es)?\b", re.I),
+    "webgl": re.compile(r"\b(webgl2?|three\.js|shaders?|glsl|canvas(es)?|3d render(ing)?)\b", re.I),
+    "responsive": re.compile(r"\b(responsive|mobile|phone|tablet|viewport|telefon)\b", re.I),
+    "interaction": re.compile(r"\b(buttons?|click(s|ing)?|toggles?|switch(es)? (modes?|between)|interactive|forms?|butoane|buton)\b", re.I),
+}
+OPTIONAL = re.compile(r"\b(optional(ly)?|nice[- ]to[- ]have|if possible|bonus|op[tț]ional)\b", re.I)
+CONDITIONAL = re.compile(r"^\s*(if|when|only if|unless|dac[aă]|c[aâ]nd)\b", re.I)
+BULLET = re.compile(r"^\s*(?:[-*•]|\d+[.)]|\[[ xX]?\])\s+(.+)$")
+SECTION = re.compile(r"^\s*(?:#{1,4}\s*)?(acceptance criteria[^\n]*|expected output|requirements?|must|deliverables?|"
+                     r"criterii de acceptare|cerin[tț]e)\s*:?\s*(.*)$", re.I)
+ACCEPT_LINE = re.compile(r"^\s*[-*]?\s*\**(C\d{1,3}|R\d{1,3})\**\s*[:—–-]+\s*\**(done|not done|n/?a|partial|skipped|"
+                         r"blocked|f[aă]cut|nef[aă]cut)\**\s*(?:[:—–-]+\s*(.*))?$", re.I)
+CITE = re.compile(r"`([^`\s]+\.[A-Za-z0-9]{1,8})`(?:\s*(?:[:(—–-]|symbol|contains)?\s*`([^`]{2,200})`)?"
+                  r"|(?<![\w/.-])((?:[\w.-]+/)*[\w.-]+\.[A-Za-z][A-Za-z0-9]{0,7})(?:\s*\(\s*`?([^`)]{2,200})`?\s*\))?")
+
+
+def _clean(text: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"[*_`#>]+", "", text or "")).strip()
+
+
+def _criterion(cid: str, text: str, source: str) -> dict:
+    text = _clean(text)[:300]
+    level = "optional" if OPTIONAL.search(text) else "conditional" if CONDITIONAL.search(text) else "mandatory"
+    needs = [k for k, rx in NEEDS.items() if rx.search(text)]
+    return {"id": cid, "text": text, "level": level, "source": source, "needs": needs}
+
+
+def _sections(prompt: str) -> dict:
+    """Split NOVA's request prompt (tickets.Tickets._prompt) into its parts; plain task prompts are all 'request'."""
+    out = {"request": [], "acceptance": [], "expected": []}
+    cur, gap = "request", False
+    for line in (prompt or "").splitlines():
+        if not line.strip():
+            gap = True
+            continue
+        if gap and cur != "request" and not BULLET.match(line):
+            cur = "request"                     # a section ends at a blank line followed by ordinary text
+        gap = False
+        m = SECTION.match(line)
+        if m:
+            head = m.group(1).lower()
+            cur = "expected" if head.startswith("expected") else "acceptance"
+            if m.group(2).strip():
+                out[cur].append(m.group(2).strip())
+            continue
+        if re.match(r"^\s*Request NOVA-\d+ · ", line):           # NOVA's own profile brief, not a requirement
+            cur = "request"
+            continue
+        out[cur].append(line)
+    return out
+
+
+def build_checklist(prompt: str) -> dict:
+    """{criteria: [...], needs: {...}} from the request. Mandatory unless the text says optional or conditional."""
+    parts = _sections(prompt)
+    criteria: list[dict] = []
+
+    def add(text: str, source: str) -> None:
+        if len(criteria) < MAX_CRITERIA and len(_clean(text)) >= 4:
+            criteria.append(_criterion(f"C{len(criteria) + 1}", text, source))
+
+    for source in ("acceptance", "expected"):
+        lines = [x for x in parts[source] if x.strip()]
+        bullets = [BULLET.match(x).group(1) for x in lines if BULLET.match(x)]
+        if bullets:
+            for b in bullets:
+                add(b, source)
+        elif lines:
+            add(" ".join(lines), source)
+    req = parts["request"]
+    bullets = [BULLET.match(x).group(1) for x in req if BULLET.match(x)]
+    musts = [x for x in req if not BULLET.match(x) and re.search(r"\b(must|mandatory|required|obligatoriu|trebuie)\b", x, re.I)]
+    for b in bullets + musts:
+        add(b, "request")
+    if not criteria:
+        add(" ".join(x.strip() for x in req if x.strip())[:300] or "The request as described", "request")
+    whole = prompt or ""
+    needs = {k: bool(rx.search(whole)) for k, rx in NEEDS.items()}
+    return {"criteria": criteria, "needs": needs}
+
+
+def add_criterion(checklist: dict, text: str, source: str = "revision") -> dict:
+    crit = checklist.setdefault("criteria", [])
+    n = 1 + sum(1 for c in crit if c["id"].startswith("R"))
+    if len(crit) < MAX_CRITERIA + 10 and len(_clean(text)) >= 4:
+        c = _criterion(f"R{n}", text, source)
+        c["level"] = "mandatory"            # what the owner asked for in a revision is never optional
+        crit.append(c)
+        for k in c["needs"]:
+            checklist.setdefault("needs", {})[k] = True
+    return checklist
+
+
+def prompt_section(checklist: dict) -> str:
+    """What the agent is told (compact: measured in docs/QUALITY.md)."""
+    rows = "\n".join(f"- {c['id']} ({c['level']}): {c['text']}" for c in checklist.get("criteria", []))
+    browser = checklist.get("needs", {}).get("browser")
+    return ("\n\n## Acceptance checklist (NOVA verifies it after your run)\n" + rows +
+            "\nNOVA then checks the result itself: syntax, the project's own tests"
+            + (", the page in a real headless browser (rendering, WebGL canvas, errors, mobile width, buttons)" if browser else "")
+            + " and the files you cite. A claim without evidence, or contradicted by a check, is not accepted."
+            + (" Check the page yourself first with the `playwright-cli` skill on $VELLUR_PREVIEW_URL." if browser else "")
+            + "\nAdd this section to your final report, one line per criterion, citing a file and a short exact quote "
+              "from it:\n## Acceptance\n- C1: done — `path/to/file.js` `exact text in that file`\n"
+              "- C2: not done — reason\n(use `n/a — reason` only for a conditional criterion that does not apply)")
+
+
+def parse_acceptance(text: str) -> dict:
+    """{criterion id: {status, cites: [{path, quote}], note}} from the agent's ## Acceptance section."""
+    out: dict = {}
+    for line in (text or "").splitlines():
+        m = ACCEPT_LINE.match(line)
+        if not m:
+            continue
+        cid, word, rest = m.group(1).upper(), m.group(2).lower(), (m.group(3) or "")
+        status = ("done" if word in ("done", "făcut", "facut") else "n/a" if word.replace("/", "") == "na"
+                  else "not done")
+        cites = []
+        for cm in CITE.finditer(rest):
+            path, quote = (cm.group(1), cm.group(2)) if cm.group(1) else (cm.group(3), cm.group(4))
+            if path and not path.startswith(("http:", "https:")) and "/" not in path[:1]:
+                cites.append({"path": path.strip(), "quote": (quote or "").strip()})
+        out[cid] = {"status": status, "cites": cites[:6], "note": _clean(rest)[:300]}
+    return out
+
+
+def verify_spec(checklist: dict, claims: dict, tools: bool, previous: Optional[dict] = None) -> dict:
+    cites = [{"id": cid, **c} for cid, cl in claims.items() for c in cl["cites"]]
+    needs = checklist.get("needs", {})
+    return {"browser": bool(needs.get("browser")), "responsive": True, "tests": True, "syntax": True, "tools": tools,
+            "cites": cites[:120], "previous": previous or {}}
+
+
+def _check(cid: str, label: str, status: str, detail: str = "", mandatory: bool = True) -> dict:
+    return {"id": cid, "label": label, "status": status, "detail": detail[:600], "mandatory": mandatory}
+
+
+def judge(checklist: dict, claims: dict, facts: dict, claim: str, tools: bool = False) -> dict:
+    """Delivery verdict from trusted facts. statuses: passed | failed | missing | unavailable | skipped | warning."""
+    checks: list[dict] = []
+    needs = checklist.get("needs", {})
+    changed = facts.get("changed") or []
+    web_changed = any(WEB_FILE.search(p) for p in changed)
+
+    todos = facts.get("todos") or {}
+    if todos.get("recorded"):
+        open_items = todos.get("open") or []
+        checks.append(_check("todos", "Agent's own todo list", "failed" if open_items else "passed",
+                             ("still open: " + "; ".join(x["content"] for x in open_items[:6])) if open_items
+                             else f"{todos.get('total', 0)} items, all completed"))
+
+    syn = facts.get("syntax")
+    if syn and syn.get("results"):
+        bad = [r for r in syn["results"] if r.get("exit") != 0]
+        checks.append(_check("syntax", "Syntax of changed files", "failed" if bad else "passed",
+                             "; ".join(f"{r['command']}: {r['output'][-200:]}" for r in bad[:3]) if bad
+                             else f"{len(syn['results'])} check(s) passed"))
+
+    tests = facts.get("tests")
+    if tests is not None:
+        if tests.get("reused"):
+            checks.append(_check("tests", "Project tests (run by NOVA)", "passed", "unchanged since they passed"))
+        elif tests.get("ran"):
+            ok = tests.get("exit") == 0
+            checks.append(_check("tests", "Project tests (run by NOVA)", "passed" if ok else "failed",
+                                 f"{tests.get('command')} → exit {tests.get('exit')}" + ("" if ok else f": {tests.get('output', '')[-400:]}")))
+        else:
+            checks.append(_check("tests", "Project tests (run by NOVA)", "skipped", tests.get("reason", ""), mandatory=False))
+
+    browser_needed = bool(needs.get("browser")) or web_changed
+    br = facts.get("browser")
+    if browser_needed:
+        if br is None and "browser" in (facts.get("reused") or []):
+            checks.append(_check("browser", "Page in a real browser", "passed", "web files unchanged since it passed"))
+        elif br is None:
+            checks.append(_check("browser", "Page in a real browser", "missing", "the browser check was not run"))
+        elif not br.get("ran", br.get("ok")):
+            status = "unavailable" if br.get("unavailable") else "missing"
+            checks.append(_check("browser", "Page in a real browser", status, br.get("reason", "")))
+        else:
+            vps = br.get("viewports") or []
+            errors = [f"{v['name']}: {e}" for v in vps for e in (v.get("page_errors") or [])]
+            failed_req = [f"{v['name']}: {e}" for v in vps for e in (v.get("failed_requests") or [])]
+            load = [f"{v['name']}: {v['load_error']}" for v in vps if v.get("load_error")]
+            blank = [v["name"] for v in vps if v.get("blank")]
+            problems = load + errors[:5] + failed_req[:5] + [f"{n}: the page is blank" for n in blank]
+            checks.append(_check("browser", "Page in a real browser", "failed" if problems else "passed",
+                                 "; ".join(problems) if problems else
+                                 f"loaded and rendered in {', '.join(v['name'] for v in vps)} ({br.get('version') or (br.get('browser') or {}).get('version', '')})"))
+            console = [e for v in vps for e in (v.get("console_errors") or [])]
+            if console:
+                checks.append(_check("console", "Browser console", "warning", "; ".join(console[:4]), mandatory=False))
+            shots = [v["screenshot"] for v in vps if v.get("screenshot")]
+            checks.append(_check("screenshots", "Screenshots taken by NOVA", "passed" if shots else "missing",
+                                 ", ".join(shots) if shots else "no screenshot could be taken"))
+            if needs.get("webgl"):
+                gl2 = (br.get("webgl2") or {}).get("supported")
+                ctxs = {c.get("type") for v in vps for c in (v.get("contexts") or []) if c.get("ok")}
+                canv = [c for v in vps for c in (v.get("canvases") or [])]
+                if not gl2:
+                    checks.append(_check("webgl", "WebGL rendering", "unavailable", "the browser has no WebGL2"))
+                elif not ({"webgl2", "webgl", "experimental-webgl"} & ctxs):
+                    checks.append(_check("webgl", "WebGL rendering", "failed", "the page never created a WebGL context"))
+                elif not canv or not all(c.get("rendered") for c in canv if c.get("area")):
+                    checks.append(_check("webgl", "WebGL rendering", "failed",
+                                         "a canvas stayed empty (no visible pixels) in: " +
+                                         ", ".join(v["name"] for v in vps if any(not c.get("rendered") for c in v.get("canvases") or []))))
+                else:
+                    checks.append(_check("webgl", "WebGL rendering", "passed",
+                                         f"{'/'.join(sorted(ctxs))} context, {len(canv)} canvas capture(s) with visible pixels"))
+            mob = next((v for v in vps if v["name"] == "mobile"), None)
+            if mob is not None:
+                checks.append(_check("responsive", "Phone width (390 px)", "failed" if mob.get("overflow_x") else "passed",
+                                     "the page scrolls sideways on a phone" if mob.get("overflow_x") else "no horizontal overflow",
+                                     mandatory=bool(needs.get("responsive"))))
+            inter = (vps[0].get("interactions") if vps else None) or {}
+            if inter.get("clicked"):
+                bad = inter.get("errors") or []
+                checks.append(_check("interaction", "Buttons clicked by NOVA", "failed" if bad else "passed",
+                                     ("errors after clicking: " + "; ".join(bad[:3])) if bad else f"{inter['clicked']} button(s), no errors",
+                                     mandatory=bool(bad) or bool(needs.get("interaction"))))
+            elif needs.get("interaction"):
+                checks.append(_check("interaction", "Buttons clicked by NOVA", "warning", "no clickable button was found",
+                                     mandatory=False))
+            axe = (vps[0].get("axe") if vps else None) or []
+            serious = [a for a in axe if a.get("impact") in ("serious", "critical")]
+            if axe or (vps and "axe" in vps[0]):
+                checks.append(_check("accessibility", "Accessibility (axe-core)", "warning" if serious else "passed",
+                                     "; ".join(f"{a['id']} ({a['nodes']})" for a in serious[:5]) if serious else "no serious issues",
+                                     mandatory=False))
+
+    if tools:
+        tf = facts.get("tools") or {}
+        checks.append(_check("tools", "REA was really called", "passed" if tf.get("rea_completed") else "failed",
+                             f"{tf.get('rea_completed', 0)} completed REA call(s) recorded by OpenCode"))
+        checks.append(_check("evidence", "Evidence file (.nova/evidence)", "passed" if tf.get("evidence") else "failed",
+                             "; ".join(tf.get("evidence_problems") or []) or ("valid" if tf.get("evidence") else "missing or invalid")))
+
+    # Criteria: each mandatory one needs a "done" claim whose citations NOVA found, and linked checks that passed.
+    by_cite: dict = {}
+    for c in facts.get("cites") or []:
+        by_cite.setdefault(c.get("id"), []).append(c)
+    status_of = {c["id"]: c["status"] for c in checks}
+    criteria = []
+    for cr in checklist.get("criteria", []):
+        cl = claims.get(cr["id"])
+        linked = [k for k in ("browser", "webgl", "responsive", "interaction") if k in cr["needs"] and k in status_of]
+        linked_bad = [k for k in linked if status_of[k] in ("failed", "missing", "unavailable")]
+        cites = by_cite.get(cr["id"], [])
+        good = [c for c in cites if c.get("exists") and c.get("found") is not False]
+        if cl is None:
+            st, why = "missing", "not reported in the ## Acceptance section"
+        elif cl["status"] == "n/a":
+            st, why = ("passed", cl["note"] or "does not apply") if cr["level"] == "conditional" else ("failed", "marked n/a but it is " + cr["level"])
+        elif cl["status"] != "done":
+            st, why = "failed", cl["note"] or "reported as not done"
+        elif linked_bad:
+            st, why = "failed", "claimed done, but NOVA's check failed: " + ", ".join(linked_bad)
+        elif not cites:
+            st, why = "missing", "claimed done without citing a file"
+        elif not good:
+            st, why = "missing", "cited evidence not found: " + "; ".join(
+                f"{c['path']}" + (f" does not contain “{c['quote']}”" if c.get("exists") else " does not exist") for c in cites[:3])
+        else:
+            st = "verified" if linked else "evidenced"
+            why = ("checked by NOVA (" + ", ".join(linked) + ") and cited: " if linked else "cited: ") + ", ".join(
+                c["path"] for c in good[:3])
+        criteria.append({**cr, "status": st, "why": why[:400]})
+
+    mand_checks = [c for c in checks if c["mandatory"]]
+    failed = [c for c in mand_checks if c["status"] in ("failed", "missing")]
+    unavailable = [c for c in mand_checks if c["status"] == "unavailable"]
+    crit_bad = [c for c in criteria if c["level"] == "mandatory" and c["status"] in ("failed", "missing")]
+    if failed or crit_bad:
+        delivery = "failed"
+    elif unavailable:
+        delivery = "unverified"
+    else:
+        delivery = "verified"
+    blockers = [f"{c['label']}: {c['detail']}" for c in unavailable]
+    correctable = delivery == "failed" and claim in ("COMPLETE", "")
+    return {"delivery": delivery, "checks": checks, "criteria": criteria, "blockers": blockers,
+            "failed": [c["id"] for c in failed] + [c["id"] for c in crit_bad], "correctable": correctable,
+            "browser_needed": browser_needed}
+
+
+def summary(verdict: dict) -> str:
+    bad_checks = [c for c in verdict["checks"] if c["mandatory"] and c["status"] in ("failed", "missing", "unavailable")]
+    bad_crit = [c for c in verdict["criteria"] if c["level"] == "mandatory" and c["status"] in ("failed", "missing")]
+    parts = [f"{c['label']}: {c['status']}" for c in bad_checks[:4]] + [f"{c['id']} {c['status']}" for c in bad_crit[:6]]
+    return "; ".join(parts)
+
+
+def correction_prompt(verdict: dict, attempt: int, limit: int, shots: list[str], vision: bool) -> str:
+    """Specific feedback for one bounded correction in the same session and workspace."""
+    lines = [f"NOVA verified your result and it is not accepted yet (automatic correction {attempt} of {limit}). Keep "
+             "everything that works, do not repeat research, fix only these problems, then re-check them yourself:"]
+    for c in verdict["checks"]:
+        if c["mandatory"] and c["status"] in ("failed", "missing"):
+            lines.append(f"- {c['label']} — {c['status']}: {c['detail']}")
+    for c in verdict["criteria"]:
+        if c["level"] == "mandatory" and c["status"] in ("failed", "missing"):
+            lines.append(f"- {c['id']} ({c['text'][:160]}) — {c['status']}: {c['why']}")
+    if shots:
+        lines.append("Screenshots NOVA took of the page: " + ", ".join(f".nova/verify/{s}" for s in shots[:4]) +
+                     (" — open them with the read tool to see what is rendered." if vision else "."))
+    lines.append("Use the `playwright-cli` skill to check the page on $VELLUR_PREVIEW_URL before you report. End with "
+                 "the report, the ## Acceptance section (with exact citations) and the STATUS line.")
+    return "\n".join(lines)

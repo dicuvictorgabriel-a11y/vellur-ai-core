@@ -22,7 +22,7 @@ import {
   Warning,
 } from "@carbon/icons-react";
 import { api, uploadAttachment } from "../api/client";
-import type { AgentBranches, AgentEvent, AgentReport, AgentTask, AgentToolsState, Attachment as AttachmentInfo, PreviewInfo } from "../api/types";
+import type { AgentBranches, AgentEvent, AgentReport, AgentTask, AgentToolsState, Attachment as AttachmentInfo, PreviewInfo, TaskQuality } from "../api/types";
 import { humanError, taskTitle } from "../attention";
 import { EvidencePane } from "../components/Evidence";
 import { Lightbox } from "../components/Lightbox";
@@ -809,6 +809,10 @@ export function Overview({
         </div>
       </section>
 
+      {task.quality && "delivery" in task.quality ? (
+        <Verification q={task.quality as TaskQuality} running={RUNNING.has(s)} shotSrc={shotSrc} onZoom={onZoom} />
+      ) : null}
+
       {tests.length ? (
         <section className="n-panel ws-card">
           <div className="nova-sectiontitle"><h2>Checks</h2><span>{passed} passed{failed ? ` · ${failed} failed` : ""}</span></div>
@@ -871,6 +875,79 @@ function eventSummary(e: AgentEvent): string {
   if (text) return text.length > 140 ? `${text.slice(0, 138)}…` : text;
   if (d.tool) return `Used ${String(d.tool)}`;
   return String(e.kind || "event");
+}
+
+const Q_TONE: Record<string, string> = { passed: "ok", verified: "ok", evidenced: "ok", failed: "bad", missing: "bad", unavailable: "warn", unverified: "warn", warning: "warn", skipped: "muted", pending: "muted" };
+const Q_DELIVERY: Record<string, string> = {
+  verified: "Verified by NOVA",
+  failed: "Verification failed",
+  unverified: "Not verified",
+  pending: "Not verified yet",
+};
+
+/** Compact verification summary. The agent's claim (Result card) and the owner's acceptance (the request) stay separate. */
+export function Verification({ q, running, shotSrc, onZoom }: { q: TaskQuality; running: boolean; shotSrc: (n: string) => string; onZoom: (z: { url: string; caption: string }) => void }) {
+  const failed = q.checks.filter((c) => ["failed", "missing"].includes(c.status));
+  const passed = q.checks.filter((c) => c.status === "passed").length;
+  const met = q.criteria.filter((c) => ["verified", "evidenced"].includes(c.status)).length;
+  const delivery = running ? "pending" : q.delivery;
+  const tone = Q_TONE[delivery] || "muted";
+  const money = (n: number) => `$${n.toFixed(2)}`;
+  return (
+    <section className={`n-panel ws-card ws-verify is-${tone}`} data-testid="task-verification">
+      <div className="nova-sectiontitle">
+        <h2>Verification</h2>
+        <span className="n-chip"><span className={`n-dot is-${tone}`} />{running ? "Running…" : Q_DELIVERY[delivery] || delivery}</span>
+      </div>
+      <p className="ws-verify-note">
+        {q.enabled
+          ? "NOVA checks the result itself (tests, a real browser, screenshots) before it can count as done. Accepting it stays your decision."
+          : "Verification is turned off (Settings → Agent tools)."}
+      </p>
+      <p className="ws-verify-note">
+        {q.run ? `Run ${q.run} · ` : ""}{q.seconds ? `${Math.round(q.seconds)} s · ` : ""}automatic corrections {q.attempts}/{q.limit} · cost {money(q.cost_usd)}{q.budget_usd ? ` of ${money(q.budget_usd)}` : ""}
+      </p>
+      {q.blockers.length ? (
+        <div className="ws-notdone"><Warning size={16} /><div><b>Blocked</b><p>{q.blockers.join("; ")}</p></div></div>
+      ) : null}
+      {q.checks.length ? (
+        <ul className="ws-tests" aria-label="Checks run by NOVA">
+          {q.checks.map((c) => (
+            <li key={c.id}>
+              <span className={`n-dot is-${Q_TONE[c.status] || "muted"}`} />
+              <span>{c.label}</span>
+              <span className="ws-test-st">{c.status}{c.detail ? ` · ${c.detail}` : ""}</span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      <details className="ws-details" open={failed.length > 0 || q.criteria.some((c) => ["missing", "failed"].includes(c.status))}>
+        <summary>Acceptance criteria · {met}/{q.criteria.length} met{passed ? ` · ${passed} checks passed` : ""}</summary>
+        <ul className="ws-tests">
+          {q.criteria.map((c) => (
+            <li key={c.id}>
+              <span className={`n-dot is-${Q_TONE[c.status] || "muted"}`} />
+              <span><b>{c.id}</b> {c.text}{c.level !== "mandatory" ? ` (${c.level})` : ""}</span>
+              <span className="ws-test-st">{c.status}{c.why ? ` · ${c.why}` : ""}</span>
+            </li>
+          ))}
+        </ul>
+      </details>
+      {q.shots?.length ? (
+        <div className="ws-shots is-strip">
+          {q.shots.map((name) => (
+            <button key={name} type="button" className="ws-shot" onClick={() => onZoom({ url: shotSrc(name), caption: `NOVA verification: ${name}` })}>
+              <img src={shotSrc(name)} alt={`NOVA verification screenshot: ${name}`} loading="lazy" />
+              <span>{name}</span>
+            </button>
+          ))}
+        </div>
+      ) : null}
+      {q.history.length > 1 ? (
+        <p className="ws-verify-note">History: {q.history.map((h) => `run ${h.run} ${h.delivery}`).join(" → ")}</p>
+      ) : null}
+    </section>
+  );
 }
 
 export function ActivityFeed({ events, running }: { events: AgentEvent[]; running: boolean }) {

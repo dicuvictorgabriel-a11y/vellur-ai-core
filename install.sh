@@ -128,7 +128,7 @@ cp -r "$SRC/autopilot/app/static/." "$DEST/autopilot/app/static/"   # includes s
 chmod -R u=rwX,go=rX "$DEST/autopilot/app"
 install -d -m 755 "$DEST/agent"
 install -m 644 "$SRC/agent/Dockerfile" "$SRC/agent/runner.py" "$DEST/agent/"
-install -m 755 "$SRC/agent/vellur-screenshot" "$SRC/agent/vellur-image" "$SRC/agent/nova-rea-mcp" "$DEST/agent/"
+install -m 755 "$SRC/agent/vellur-screenshot" "$SRC/agent/vellur-image" "$SRC/agent/nova-rea-mcp" "$SRC/agent/nova-browser-check" "$DEST/agent/"
 install -m 644 "$SRC/litellm/models.gpu.yaml" "$DEST/litellm/"
 ln -sf "$DEST/bin/vac" /usr/local/bin/vac
 ok "Installed; command: sudo vac"

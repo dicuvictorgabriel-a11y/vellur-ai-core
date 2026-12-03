@@ -1,0 +1,177 @@
+#!/usr/bin/env node
+// nova-browser-check — NOVA's own browser verification of a task preview (trusted code run by the runner, never by the
+// agent). Uses Playwright (the same playwright-core that @playwright/cli brings) and axe-core, both pinned in
+// agent/Dockerfile. Prints one JSON object on stdout.
+//
+// usage: nova-browser-check '<json>'   with {"url", "outdir", "prefix", "exe", "webgl": bool, "interact": bool,
+//                                           "axe": "/path/axe.min.js" | "", "viewports": [{"name","width","height"}]}
+//
+// What it measures, per viewport: page load, uncaught page errors, console errors, failed same-origin requests,
+// horizontal overflow, a screenshot, whether the screenshot (and every <canvas>) is visibly non-blank, which canvas
+// contexts the page created (webgl2/webgl/2d) and, on the first viewport, a click on up to five buttons and axe-core.
+// An HTTP 200 proves nothing here: the page has to render pixels.
+'use strict';
+const fs = require('fs');
+const path = require('path');
+
+function load() {
+  try { return require('playwright-core'); } catch (e) { return require('playwright'); }
+}
+
+const GL_HOOK = `(() => {
+  const seen = (window.__novaContexts = []);
+  const orig = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = function (type, ...rest) {
+    const ctx = orig.call(this, type, ...rest);
+    try { seen.push({ type: String(type), ok: !!ctx }); } catch (e) {}
+    return ctx;
+  };
+})();`;
+
+// Decode a PNG inside a blank page (no extra npm dependency) and measure how much visual information it holds.
+async function pixelStats(page, png, rects) {
+  return page.evaluate(async ({ b64, rects }) => {
+    const img = new Image();
+    img.src = 'data:image/png;base64,' + b64;
+    await img.decode();
+    const c = document.createElement('canvas');
+    c.width = img.naturalWidth; c.height = img.naturalHeight;
+    const g = c.getContext('2d', { willReadFrequently: true });
+    g.drawImage(img, 0, 0);
+    const measure = (x, y, w, h) => {
+      x = Math.max(0, Math.floor(x)); y = Math.max(0, Math.floor(y));
+      w = Math.min(c.width - x, Math.floor(w)); h = Math.min(c.height - y, Math.floor(h));
+      if (w < 2 || h < 2) return { colors: 0, std: 0, area: 0 };
+      const d = g.getImageData(x, y, w, h).data;
+      const step = Math.max(1, Math.floor(Math.sqrt((w * h) / 4096)));
+      const colors = new Set();
+      let n = 0, sum = 0, sq = 0;
+      for (let yy = 0; yy < h; yy += step) for (let xx = 0; xx < w; xx += step) {
+        const i = (yy * w + xx) * 4;
+        const r = d[i], gg = d[i + 1], b = d[i + 2];
+        colors.add((r >> 3) << 10 | (gg >> 3) << 5 | (b >> 3));
+        const l = 0.2126 * r + 0.7152 * gg + 0.0722 * b;
+        n++; sum += l; sq += l * l;
+      }
+      const mean = sum / n;
+      return { colors: colors.size, std: Math.round(Math.sqrt(Math.max(0, sq / n - mean * mean)) * 10) / 10, area: w * h };
+    };
+    return { page: measure(0, 0, c.width, c.height), rects: rects.map((r) => measure(r.x, r.y, r.width, r.height)) };
+  }, { b64: png.toString('base64'), rects });
+}
+
+const visible = (s) => s.area > 0 && (s.colors >= 4 || s.std >= 3);
+
+async function checkViewport(browser, opts, vp, first) {
+  const out = { name: vp.name, width: vp.width, height: vp.height, page_errors: [], console_errors: [],
+                failed_requests: [], contexts: [], canvases: [] };
+  const ctx = await browser.newContext({ viewport: { width: vp.width, height: vp.height },
+                                         deviceScaleFactor: 1, hasTouch: !!vp.mobile });
+  await ctx.addInitScript(GL_HOOK);
+  const page = await ctx.newPage();
+  const origin = new URL(opts.url).origin;
+  page.on('pageerror', (e) => out.page_errors.length < 20 && out.page_errors.push(String(e && e.message || e).slice(0, 300)));
+  page.on('console', (m) => {
+    if (m.type() === 'error' && out.console_errors.length < 20) out.console_errors.push(m.text().slice(0, 300));
+  });
+  page.on('requestfailed', (r) => {
+    if (r.url().startsWith(origin) && out.failed_requests.length < 20) out.failed_requests.push(`${r.url().slice(origin.length)} (${(r.failure() || {}).errorText || 'failed'})`);
+  });
+  page.on('response', (r) => {
+    const u = r.url();
+    if (u.startsWith(origin) && r.status() >= 400 && !/\/favicon\.ico$/.test(u) && out.failed_requests.length < 20) out.failed_requests.push(`${u.slice(origin.length)} (HTTP ${r.status()})`);
+  });
+  try {
+    const resp = await page.goto(opts.url, { waitUntil: 'load', timeout: 30000 });
+    out.status = resp ? resp.status() : 0;
+  } catch (e) {
+    out.load_error = String(e.message || e).split('\n')[0].slice(0, 300);
+  }
+  await page.waitForTimeout(opts.wait_ms || 2500);
+  out.title = (await page.title().catch(() => '')).slice(0, 200);
+  out.contexts = await page.evaluate(() => window.__novaContexts || []).catch(() => []);
+  out.overflow_x = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1).catch(() => false);
+  const rects = await page.$$eval('canvas', (cs) => cs.map((c) => { const r = c.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height }; })).catch(() => []);
+  const file = path.join(opts.outdir, `${opts.prefix}-${vp.name}.png`);
+  const png = await page.screenshot({ path: file }).catch(() => null);
+  if (png) {
+    out.screenshot = path.basename(file);
+    // Canvases are measured on a second capture where everything except <canvas> is hidden, so text or a HUD drawn
+    // over an empty canvas cannot make it look rendered.
+    let canvasPng = null;
+    if (rects.length) {
+      const style = await page.addStyleTag({ content: 'body *{visibility:hidden !important} canvas{visibility:visible !important}' }).catch(() => null);
+      canvasPng = await page.screenshot().catch(() => null);
+      if (style) await style.evaluate((n) => n.remove()).catch(() => {});
+    }
+    const probe = await ctx.newPage();
+    const stats = await pixelStats(probe, png, []).catch(() => null);
+    const cstats = canvasPng ? await pixelStats(probe, canvasPng, rects.slice(0, 8)).catch(() => null) : null;
+    await probe.close();
+    if (stats) {
+      out.pixels = stats.page;
+      out.blank = !(stats.page.colors >= 3 || stats.page.std >= 2);
+    }
+    if (cstats) {
+      out.canvases = rects.slice(0, 8).map((r, i) => ({ width: Math.round(r.width), height: Math.round(r.height),
+                                                        ...cstats.rects[i], rendered: visible(cstats.rects[i]) }));
+    }
+  }
+  if (first && opts.interact) {
+    out.interactions = { clicked: 0, errors: [] };
+    const before = out.page_errors.length;
+    const buttons = await page.$$('button:visible, [role=button]:visible, input[type=button]:visible');
+    for (const b of buttons.slice(0, 5)) {
+      try {
+        if (await b.isDisabled()) continue;
+        await b.click({ timeout: 2000, noWaitAfter: true });
+        out.interactions.clicked++;
+        await page.waitForTimeout(300);
+        if (page.url().split('#')[0] !== opts.url.split('#')[0]) await page.goto(opts.url, { waitUntil: 'load', timeout: 15000 });
+      } catch (e) { /* a covered or detached button is not a page failure */ }
+    }
+    out.interactions.errors = out.page_errors.slice(before);
+  }
+  if (first && opts.axe && fs.existsSync(opts.axe)) {
+    try {
+      await page.addScriptTag({ path: opts.axe });
+      const res = await page.evaluate(async () => {
+        const r = await window.axe.run(document, { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa'] }, resultTypes: ['violations'] });
+        return r.violations.map((v) => ({ id: v.id, impact: v.impact, nodes: v.nodes.length, help: v.help }));
+      });
+      out.axe = res.slice(0, 15);
+    } catch (e) {
+      out.axe_error = String(e.message || e).slice(0, 200);
+    }
+  }
+  await ctx.close();
+  return out;
+}
+
+(async () => {
+  const opts = JSON.parse(process.argv[2] || '{}');
+  const result = { ok: false, viewports: [] };
+  let browser;
+  try {
+    const pw = load();
+    browser = await pw.chromium.launch({ executablePath: opts.exe || undefined, headless: true,
+                                         args: ['--no-sandbox', '--disable-dev-shm-usage', '--hide-scrollbars', '--enable-unsafe-swiftshader'] });
+    result.browser = { version: browser.version(), exe: opts.exe || '' };
+    const probe = await browser.newPage();
+    result.webgl2 = await probe.evaluate(() => {
+      const g = document.createElement('canvas').getContext('webgl2');
+      if (!g) return { supported: false };
+      const ext = g.getExtension('WEBGL_debug_renderer_info');
+      return { supported: true, version: g.getParameter(g.VERSION), renderer: ext ? g.getParameter(ext.UNMASKED_RENDERER_WEBGL) : '' };
+    });
+    await probe.close();
+    const vps = opts.viewports && opts.viewports.length ? opts.viewports : [{ name: 'desktop', width: 1280, height: 800 }];
+    for (let i = 0; i < vps.length; i++) result.viewports.push(await checkViewport(browser, opts, vps[i], i === 0));
+    result.ok = true;
+  } catch (e) {
+    result.error = String(e && e.message || e).split('\n')[0].slice(0, 500);
+  } finally {
+    if (browser) await browser.close().catch(() => {});
+  }
+  process.stdout.write(JSON.stringify(result));
+})();

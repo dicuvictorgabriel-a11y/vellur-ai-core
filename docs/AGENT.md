@@ -42,6 +42,12 @@ reply is at the output limit (16 384 tokens), it was cut off. The raw log is und
   partially/incomplete → PARTIAL, failed → BLOCKED, and the Romanian words) count, because a request that defines its
   own report format makes the agent use the owner's words (seen 2026-12-03: "STATUS: success" was judged `unverified`
   with the wrong reason "no final report").
+- **NOVA verifies before "completed"** (docs/QUALITY.md): after a run that ended normally, the runner's own checks
+  (syntax, project tests, headless Chromium on the preview: WebGL2, blank canvases, phone width, buttons, axe-core;
+  cited files; the agent's todo list) are judged by `app/quality.py`. A COMPLETE claim with a failed verification
+  becomes `needs_attention`; with a check that could not run (no browser) it becomes `unverified`. A failed
+  verification is corrected automatically in the same session, at most `agent_quality_corrections` times (default 2),
+  within the request and monthly budgets.
 - **Cut-off replies** are continued automatically up to 2 times ("continue in smaller steps").
 - **Live progress**: `GET /autopilot/api/agent/tasks/{id}/stream` (server-sent events; reconnects resume from
   `Last-Event-ID`); the page reconnects when a phone brings the tab back. History comes from the server, so a refresh

@@ -63,6 +63,7 @@ class RunnerProcess:
 
 def controller(rig, port, db_path):
     ctrl = rig(agent_runner_url=f"http://127.0.0.1:{port}", agent_runner_secret=SECRET, db_path=db_path)
+    ctrl.settings.update({"agent_quality_gate": False})     # recovery only; the gate is covered by test_quality.py
     router = Router(ctrl, transport=httpx.MockTransport(lambda r: httpx.Response(500)))
     mgr = AgentManager(ctrl, router, runner_transport=httpx.AsyncHTTPTransport(), poll_seconds=0.1)
     return ctrl, router, mgr

@@ -63,7 +63,9 @@ test("analysis request: authorization, target, evidence tab", async ({ page }) =
   await expect(page.locator(".tk-eyebrow")).toContainText("Application analysis");
   await page.getByRole("tab", { name: "Overview" }).click();
   await expect(page.getByText("Analysis target")).toBeVisible();
-  await expect(page.getByText("A report, then an original editor.")).toBeVisible();
+  await expect(page.getByText("A report, then an original editor.", { exact: true })).toBeVisible();
+  // The expected output is also an acceptance criterion NOVA verifies (docs/QUALITY.md).
+  await expect(page.getByTestId("task-verification")).toContainText("A report, then an original editor.");
   await page.getByRole("tab", { name: "Evidence" }).click();
   const pane = page.getByTestId("evidence-pane");
   await expect(pane).toBeVisible();
