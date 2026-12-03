@@ -74,8 +74,6 @@ def build_admin(ctrl: Controller, gateway_transport: httpx.AsyncBaseTransport | 
     from .attachments import register as register_attachments
     from .efficiency import register as register_efficiency
     from .images import ImageService, register as register_images
-    from .mission import register as register_mission
-    from .music import register as register_music
     from .router import Router
     from .selfdev import register as register_selfdev
     from .studio3d import register as register_studio3d
@@ -376,8 +374,6 @@ def build_admin(ctrl: Controller, gateway_transport: httpx.AsyncBaseTransport | 
     register_workspace(app, ctrl, router, agent, admin, admin_write)
     app.state.tickets = register_tickets(app, agent, admin, admin_write)
     register_billing(app, router, admin)
-    register_mission(app, ctrl, router, agent, admin, admin_write, router.efficiency)
-    register_music(app, ctrl, admin, admin_write)
     register_studio3d(app, ctrl, router, agent, admin, admin_write)
     app.state.selfdev = register_selfdev(app, ctrl, admin, admin_write)
     register_efficiency(app, ctrl, admin, admin_write)

@@ -266,6 +266,26 @@ async def test_tools_status_and_doctor_endpoints(agents):
     assert (await admin.post("/autopilot/api/agent/tools/nmap/doctor", headers=WRITE)).status_code == 404
 
 
+async def test_outdated_agent_workspace_is_explained_not_called_an_expired_task(agents):
+    """Owner report 2026-12-03: after an update whose agent image was not rebuilt, Tools said 'the workspace of this
+    task no longer exists'. A runner without /tools must be reported as an outdated agent, with the fix."""
+    ctrl, router, mgr, runner, gh, admin = agents()
+    real = runner.handler
+
+    def handler(req):
+        import httpx
+        if req.url.path.startswith("/tools"):
+            return httpx.Response(404, json={"error": "not found"})
+        return real(req)
+
+    mgr.runner._transport.handler = handler
+    j = (await admin.get("/autopilot/api/agent/tools", headers=ADMIN)).json()
+    assert j["runner"] == "outdated" and "older version" in j["error"] and "sudo vac agent enable" in j["error"]
+    assert "no longer exists" not in j["error"] and j["settings"]["agent_tools_rea"] is True
+    r = await admin.post("/autopilot/api/agent/tools/rea/doctor", headers=WRITE)
+    assert r.status_code == 409 and r.json()["error"] == "runner_outdated"
+
+
 async def test_analysis_request_ticket_carries_tools(agents):
     ctrl, router, mgr, runner, gh, admin = agents()
     r = await admin.post("/autopilot/api/tickets", headers=WRITE, json={

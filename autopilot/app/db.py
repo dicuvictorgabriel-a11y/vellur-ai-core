@@ -93,63 +93,8 @@ CREATE TABLE IF NOT EXISTS knowledge (
   paths TEXT DEFAULT '', created REAL NOT NULL, updated REAL NOT NULL, version INTEGER DEFAULT 1, locked INTEGER DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS knowledge_project ON knowledge(project);
-CREATE TABLE IF NOT EXISTS mission_objectives (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  title TEXT NOT NULL,
-  detail TEXT NOT NULL DEFAULT '',
-  state TEXT NOT NULL DEFAULT 'active',           -- active | parked
-  cost_estimate_usd REAL,
-  created REAL NOT NULL,
-  updated REAL NOT NULL
-);
-CREATE TABLE IF NOT EXISTS mission_items (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  objective_id INTEGER,
-  title TEXT NOT NULL,
-  detail TEXT NOT NULL DEFAULT '',
-  state TEXT NOT NULL DEFAULT 'backlog',          -- idea | backlog | ready | running | review | verified | parked
-  plan TEXT NOT NULL DEFAULT '',
-  blocked_reason TEXT NOT NULL DEFAULT '',
-  repo TEXT NOT NULL DEFAULT '',
-  base TEXT NOT NULL DEFAULT '',
-  cost_estimate_usd REAL,
-  depends_on INTEGER,
-  agent_task_id INTEGER,
-  position REAL NOT NULL DEFAULT 1000,
-  created REAL NOT NULL,
-  updated REAL NOT NULL
-);
-CREATE INDEX IF NOT EXISTS mission_items_obj ON mission_items(objective_id, position);
-CREATE TABLE IF NOT EXISTS music_releases (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  title TEXT NOT NULL,
-  artist TEXT NOT NULL DEFAULT '',
-  status TEXT NOT NULL DEFAULT 'planned',          -- planned | released
-  target_date TEXT NOT NULL DEFAULT '',            -- optional, artist-entered (YYYY-MM-DD or free text)
-  released_at TEXT NOT NULL DEFAULT '',
-  notes TEXT NOT NULL DEFAULT '',
-  cover_image_id TEXT NOT NULL DEFAULT '',         -- optional link to a real uploaded/generated image
-  created REAL NOT NULL,
-  updated REAL NOT NULL
-);
-CREATE TABLE IF NOT EXISTS music_tracks (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  release_id INTEGER NOT NULL,
-  title TEXT NOT NULL,
-  duration TEXT NOT NULL DEFAULT '',               -- free text, artist-entered
-  notes TEXT NOT NULL DEFAULT '',
-  position INTEGER NOT NULL DEFAULT 0,
-  created REAL NOT NULL
-);
-CREATE INDEX IF NOT EXISTS music_tracks_rel ON music_tracks(release_id, position);
-CREATE TABLE IF NOT EXISTS music_profile (
-  id INTEGER PRIMARY KEY CHECK (id = 1),
-  artist_name TEXT NOT NULL DEFAULT '',
-  genre TEXT NOT NULL DEFAULT '',
-  bio TEXT NOT NULL DEFAULT '',
-  links TEXT NOT NULL DEFAULT '',
-  updated REAL NOT NULL
-);
+-- mission_* and music_* tables of the removed Mission Control and Music Studio (2026-12-03) are no longer created,
+-- existing ones are left untouched on disk (no destructive migration).
 CREATE TABLE IF NOT EXISTS studio_scenes (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   title TEXT NOT NULL,

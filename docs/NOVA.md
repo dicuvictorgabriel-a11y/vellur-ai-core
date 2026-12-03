@@ -121,6 +121,8 @@ Retrieval check: `GET /autopilot/api/knowledge?q=landing` in the preview returns
 
 ## Mission Control (2026-11-16): un obiectiv activ, lucrări, runde reale de agent
 
+> Eliminat pe 2026-12-03 la cererea proprietarului (interfață și backend). Secțiunea rămâne doar ca istoric.
+
 - `app/mission.py` + tabelele `mission_objectives` / `mission_items` (SQLite): proprietarul are **un singur
   obiectiv activ** (celelalte stau parcate; reactivatea e explicită). Lucrările parcurg stările
   `idea → backlog → ready → running → review → verified` (sau `parked`); doar `ready` e eligibilă pentru execuție

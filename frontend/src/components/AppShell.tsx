@@ -1,19 +1,14 @@
 import {
   Add,
   Book,
-  Bot,
   Chat,
   ChevronLeft,
   ChevronRight,
   ColorPalette,
   Cube,
-  Dashboard,
-  Folder,
   Logout,
   Meter,
   ModelAlt,
-  Music,
-  OverflowMenuHorizontal,
   Task,
   Wallet,
   Search,
@@ -33,38 +28,40 @@ interface NavItem {
   id: string;
   label: string;
   icon: ReactElement;
-  group: "Workspace" | "Creative" | "Management";
+  hint?: string;
 }
 
-// Grouped by intent. Executions, previews, releases and activity live inside requests and Infrastructure;
-// their old routes still work. Everything here also appears in the command palette and the phone "More" sheet.
+// NOVA's three working areas (owner decision 2026-12-03). Everything else is administration, reached from Settings
+// (and the command palette). Old routes of removed screens are aliases.
 const NAV: NavItem[] = [
-  { id: "home", label: "Home", icon: <Dashboard />, group: "Workspace" },
-  { id: "desk", label: "Service Desk", icon: <Task />, group: "Workspace" },
-  { id: "chat", label: "Conversations", icon: <Chat />, group: "Workspace" },
-  { id: "project", label: "Projects", icon: <Folder />, group: "Workspace" },
-  { id: "studio", label: "3D Studio", icon: <Cube />, group: "Creative" },
-  { id: "music", label: "Music Studio", icon: <Music />, group: "Creative" },
-  { id: "library", label: "Library", icon: <Book />, group: "Creative" },
-  { id: "tools", label: "Tools", icon: <Tools />, group: "Creative" },
-  { id: "wallet", label: "Wallet & Usage", icon: <Wallet />, group: "Management" },
-  { id: "models", label: "AI Models", icon: <ModelAlt />, group: "Management" },
-  { id: "infra", label: "Infrastructure", icon: <Meter />, group: "Management" },
-  { id: "settings", label: "Settings", icon: <SettingsAdjust />, group: "Management" },
+  { id: "desk", label: "Service Desk", icon: <Task /> },
+  { id: "chat", label: "Chat", icon: <Chat /> },
+  { id: "studio", label: "3D Studio", icon: <Cube /> },
 ];
-const EXTRA: NavItem[] = [
-  { id: "themes", label: "Theme Studio", icon: <ColorPalette />, group: "Management" },
-  { id: "agent", label: "Executions", icon: <Bot />, group: "Management" },
+export const ADMIN: NavItem[] = [
+  { id: "settings", label: "Settings", icon: <SettingsAdjust />, hint: "Budgets, GPU policy and the GitHub token" },
+  { id: "models", label: "AI Models", icon: <ModelAlt />, hint: "Providers and which model each role uses" },
+  { id: "wallet", label: "Wallet & Usage", icon: <Wallet />, hint: "Spend, budget and provider balance" },
+  { id: "infra", label: "System & versions", icon: <Meter />, hint: "Install updates, GPU and controller, activity log" },
+  { id: "tools", label: "Agent tools", icon: <Tools />, hint: "REA application analysis" },
+  { id: "library", label: "Agent memory", icon: <Book />, hint: "What the agent remembers about your projects" },
+  { id: "themes", label: "Theme Studio", icon: <ColorPalette />, hint: "Colours and materials" },
 ];
-const ALL = [...NAV, ...EXTRA];
-const ALIASES: Record<string, string> = { costs: "wallet", gpu: "infra", release: "infra", activity: "infra", mission: "infra" };
+const ALL = [...NAV, ...ADMIN];
+const ADMIN_IDS = new Set(ADMIN.map((item) => item.id));
+// Removed screens (Home, Projects, Music, Mission Control, the executions list) land on the Service Desk.
+export const ALIASES: Record<string, string> = {
+  home: "desk", project: "desk", music: "desk", mission: "desk", costs: "wallet", gpu: "infra", release: "infra",
+  activity: "infra",
+};
 
 export function navItems() {
   return ALL;
 }
 
 export function routeLabel(name: string): string {
-  return ALL.find((item) => item.id === (ALIASES[name] || name))?.label ?? "Home";
+  if (name === "agent") return "Service Desk";
+  return ALL.find((item) => item.id === (ALIASES[name] || name))?.label ?? "Service Desk";
 }
 
 function readRailCookie(): boolean {
@@ -99,7 +96,7 @@ export function AppShell({ route, children }: { route: Route; children: ReactNod
   const [acctOpen, setAcctOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(readRailCookie);
-  const [sheet, setSheet] = useState<"" | "new" | "more">("");
+  const [sheet, setSheet] = useState<"" | "new">("");
 
   const savedMaterial = live.status?.settings?.ui_material;
   useEffect(() => {
@@ -131,7 +128,8 @@ export function AppShell({ route, children }: { route: Route; children: ReactNod
   const s = live.status;
   const systemTone = !s ? "" : s.phase === "offline" ? "is-bad" : s.live_mode ? "is-ok" : "is-accent";
   const systemText = !s ? "Connecting…" : s.live_mode ? "Live actions on" : "Dry run active";
-  const current = ALIASES[route.name] || route.name;
+  const current = route.name === "agent" || !route.name ? "desk" : ALIASES[route.name] || route.name;
+  const inAdmin = ADMIN_IDS.has(current);
   const needsMe = (live.tickets?.tickets ?? []).filter((t) => t.status === "ready_for_review" || t.status === "waiting_input").length;
 
   const navLink = (item: NavItem) => (
@@ -158,21 +156,24 @@ export function AppShell({ route, children }: { route: Route; children: ReactNod
         Skip to content
       </a>
       <aside className="n-rail n-shell-rail" aria-label="NOVA navigation">
-        <a className="n-brand" href="#/home" aria-label="NOVA home">
+        <a className="n-brand" href="#/desk" aria-label="NOVA Service Desk">
           <BrandMark />
           <span className="n-brand-word">NOVA</span>
         </a>
         <nav className="n-nav">
-          {(["Workspace", "Creative", "Management"] as const).map((group) => (
-            <div key={group} className="n-nav-group">
-              <span className="n-nav-group-label">{group}</span>
-              {NAV.filter((item) => item.group === group).map(navLink)}
-            </div>
-          ))}
+          <div className="n-nav-group">{NAV.map(navLink)}</div>
         </nav>
         <div className="n-rail-foot">
-          {navLink(EXTRA[0])}
-          <a href="#/gpu" className="n-system" title={systemText}>
+          <a
+            href="#/settings"
+            className={`n-nav-item${inAdmin ? " is-active" : ""}`}
+            aria-current={inAdmin ? "page" : undefined}
+            title={collapsed ? "Settings" : undefined}
+          >
+            <span className="n-nav-icon"><SettingsAdjust /></span>
+            <span className="n-nav-label">Settings</span>
+          </a>
+          <a href="#/infra" className="n-system" title={systemText}>
             <span className={`n-dot ${systemTone}`} />
             <span className="n-system-text">
               <strong>System</strong>
@@ -188,13 +189,13 @@ export function AppShell({ route, children }: { route: Route; children: ReactNod
 
       <div className="n-stage">
         <header className="n-topbar">
-          <a className="n-topbar-brand" href="#/home" aria-label="NOVA home">
+          <a className="n-topbar-brand" href="#/desk" aria-label="NOVA Service Desk">
             <BrandMark size={24} />
           </a>
           <span className="n-topbar-title">{routeLabel(route.name)}</span>
           <button type="button" className="n-search" onClick={() => setPaletteOpen(true)} aria-label="Search and commands (Ctrl K)">
             <Search size={16} />
-            <span>Search projects, tasks, screens…</span>
+            <span>Search requests, conversations, settings…</span>
             <kbd>⌘K</kbd>
           </button>
           <div className="n-topbar-actions">
@@ -218,9 +219,9 @@ export function AppShell({ route, children }: { route: Route; children: ReactNod
 
       {/* Phones: a purpose-built tab bar under the thumb. One navigation system per form factor. */}
       <nav className="n-tabbar n-rail" aria-label="Main">
-        <a href="#/home" className={current === "home" ? "is-active" : undefined} aria-current={current === "home" ? "page" : undefined}>
-          <Dashboard size={20} />
-          <span>Home</span>
+        <a href="#/desk" className={current === "desk" ? "is-active" : undefined} aria-current={current === "desk" ? "page" : undefined}>
+          <Task size={20} />
+          <span>Requests{needsMe ? ` · ${needsMe}` : ""}</span>
         </a>
         <a href="#/chat" className={current === "chat" ? "is-active" : undefined} aria-current={current === "chat" ? "page" : undefined}>
           <Chat size={20} />
@@ -229,64 +230,43 @@ export function AppShell({ route, children }: { route: Route; children: ReactNod
         <button type="button" className="n-tabbar-new" onClick={() => setSheet("new")} aria-label="Start something new">
           <Add size={24} />
         </button>
-        <a href="#/desk" className={current === "desk" ? "is-active" : undefined} aria-current={current === "desk" ? "page" : undefined}>
-          <Task size={20} />
-          <span>Requests{needsMe ? ` · ${needsMe}` : ""}</span>
+        <a href="#/studio" className={current === "studio" ? "is-active" : undefined} aria-current={current === "studio" ? "page" : undefined}>
+          <Cube size={20} />
+          <span>3D Studio</span>
         </a>
-        <button type="button" onClick={() => setSheet("more")} aria-label="Everything in NOVA" aria-expanded={sheet === "more"}>
-          <OverflowMenuHorizontal size={20} />
-          <span>More</span>
-        </button>
+        <a href="#/settings" className={inAdmin ? "is-active" : undefined} aria-current={inAdmin ? "page" : undefined}>
+          <SettingsAdjust size={20} />
+          <span>Settings</span>
+        </a>
       </nav>
 
       {sheet ? (
         <>
           <div className="n-sheet-backdrop" onClick={() => setSheet("")} />
-          <div className="n-sheet" role="dialog" aria-modal="true" aria-label={sheet === "new" ? "Start something new" : "Everything in NOVA"}>
+          <div className="n-sheet" role="dialog" aria-modal="true" aria-label="Start something new">
             <span className="n-sheet-grip" />
-            {sheet === "new" ? (
-              <div className="n-sheet-actions">
-                <button type="button" className="n-row" onClick={() => navigate("chat/new")}>
-                  <span className="n-icon-badge"><Chat size={18} /></span>
-                  <span className="n-row-main"><strong>New conversation</strong><small>Think, ask, explore an idea</small></span>
+            <div className="n-sheet-actions">
+              <button type="button" className="n-row" onClick={() => navigate("desk/new")}>
+                <span className="n-icon-badge"><Task size={18} /></span>
+                <span className="n-row-main"><strong>New request</strong><small>Delegate work; you review the result</small></span>
+              </button>
+              <button type="button" className="n-row" onClick={() => navigate("chat/new")}>
+                <span className="n-icon-badge"><Chat size={18} /></span>
+                <span className="n-row-main"><strong>New conversation</strong><small>Think, ask, explore an idea</small></span>
+              </button>
+              <button type="button" className="n-row" onClick={() => navigate("studio")}>
+                <span className="n-icon-badge"><Cube size={18} /></span>
+                <span className="n-row-main"><strong>3D Studio</strong><small>Open and inspect 3D scenes</small></span>
+              </button>
+            </div>
+            <div className="n-sheet-foot">
+              <button type="button" className="n-btn is-sm" onClick={() => { setSheet(""); setAcctOpen(true); }}>Account</button>
+              {me?.logged_in ? (
+                <button type="button" className="n-btn is-sm is-ghost" onClick={() => void logout()}>
+                  <Logout size={16} /> Sign out
                 </button>
-                <button type="button" className="n-row" onClick={() => navigate("desk/new")}>
-                  <span className="n-icon-badge"><Task size={18} /></span>
-                  <span className="n-row-main"><strong>New request</strong><small>Delegate work; you review the result</small></span>
-                </button>
-                <button type="button" className="n-row" onClick={() => { setSheet(""); setPaletteOpen(true); }}>
-                  <span className="n-icon-badge"><Search size={18} /></span>
-                  <span className="n-row-main"><strong>Find anything</strong><small>Screens, tasks, projects</small></span>
-                </button>
-              </div>
-            ) : (
-              <>
-                <button type="button" className="n-search is-sheet" onClick={() => { setSheet(""); setPaletteOpen(true); }} aria-label="Search and commands">
-                  <Search size={16} />
-                  <span>Search projects, tasks, screens…</span>
-                </button>
-                <div className="n-hub">
-                  {ALL.filter((i) => !["home", "chat", "desk"].includes(i.id)).map((item) => (
-                    <a key={item.id} href={`#/${item.id}`} className={`n-hub-item${current === item.id ? " is-active" : ""}`}>
-                      <span className="n-icon-badge">{item.icon}</span>
-                      <span>{item.label}</span>
-                    </a>
-                  ))}
-                </div>
-                <div className="n-sheet-foot">
-                  <a href="#/gpu" className="n-system">
-                    <span className={`n-dot ${systemTone}`} />
-                    <span className="n-system-text"><strong>System</strong><small>{systemText}</small></span>
-                  </a>
-                  <button type="button" className="n-btn is-sm" onClick={() => { setSheet(""); setAcctOpen(true); }}>Account</button>
-                  {me?.logged_in ? (
-                    <button type="button" className="n-btn is-sm is-ghost" onClick={() => void logout()}>
-                      <Logout size={16} /> Sign out
-                    </button>
-                  ) : null}
-                </div>
-              </>
-            )}
+              ) : null}
+            </div>
           </div>
         </>
       ) : null}

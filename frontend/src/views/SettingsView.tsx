@@ -3,6 +3,7 @@ import { Button, Checkbox, InlineNotification, Select, TextArea, TextInput } fro
 import { Save, Settings } from "@carbon/icons-react";
 import { api } from "../api/client";
 import type { AgentState, Status } from "../api/types";
+import { ADMIN } from "../components/AppShell";
 import { LoadError, Loading, PageHeader, SectionTitle } from "../components/Ui";
 import { useAsync } from "../hooks";
 import { errorMessage } from "../utils";
@@ -138,10 +139,18 @@ export function SettingsView() {
     <div className="nova-view">
       <PageHeader
         kicker="NOVA · Settings"
-        title="Server settings"
-        description="The same validated settings the controller owns. Budget limits remain authoritative on the server."
+        title="Settings"
+        description="Administration of NOVA, then the server settings. Budget limits remain authoritative on the server."
         actions={<Button kind="primary" renderIcon={Save} onClick={() => void save()} disabled={busy}>{busy ? "Saving…" : "Save settings"}</Button>}
       />
+      <nav className="st-admin" aria-label="Administration">
+        {ADMIN.filter((item) => item.id !== "settings").map((item) => (
+          <a key={item.id} href={`#/${item.id}`} className="st-admin-item n-control">
+            <span className="n-icon-badge">{item.icon}</span>
+            <span className="st-admin-main"><strong>{item.label}</strong><small>{item.hint}</small></span>
+          </a>
+        ))}
+      </nav>
       {note ? <InlineNotification kind="success" lowContrast title="Settings" subtitle={note} hideCloseButton /> : null}
       {error ? <InlineNotification kind="error" lowContrast title="Settings rejected" subtitle={error} hideCloseButton /> : null}
       <div className="nova-columns">

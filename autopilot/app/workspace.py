@@ -92,6 +92,12 @@ class ReleaseReport(BaseModel):
     clear: str = ""
 
 
+class NewRepoBody(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    private: bool = True
+    description: str = Field(default="", max_length=300)
+
+
 class TokenBody(BaseModel):
     token: str = ""
 
@@ -862,6 +868,13 @@ def register(app: FastAPI, ctrl: Controller, router: Router, agent: AgentManager
     async def agent_repos():
         try:
             return {"github_token_set": bool(agent.github_token()), "repos": await agent.repos()}
+        except AgentError as e:
+            return err(e)
+
+    @app.post("/autopilot/api/agent/repos", dependencies=[Depends(admin_write)])
+    async def agent_create_repo(body: NewRepoBody):
+        try:
+            return {"repo": await agent.create_repo(body.name, body.private, body.description)}
         except AgentError as e:
             return err(e)
 

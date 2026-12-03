@@ -13,10 +13,6 @@ import type {
   KnowledgeRecord,
   LlmState,
   Me,
-  Mission,
-  MusicRelease,
-  MusicState,
-  MusicTrack,
   ImageStatus,
   ModelsCatalogRow,
   PreviewInfo,
@@ -171,6 +167,11 @@ export const api = {
     request<TicketDetail>(`tickets/${id}/${action}`, { method: "POST", body: JSON.stringify({ text }) }),
   commentTicket: (id: number, text: string) =>
     request<TicketDetail>(`tickets/${id}/comments`, { method: "POST", body: JSON.stringify({ text }) }),
+  createRepo: (name: string, isPrivate: boolean) =>
+    request<{ repo: { name: string; default_branch: string; private: boolean; url: string } }>("agent/repos", {
+      method: "POST",
+      body: JSON.stringify({ name, private: isPrivate }),
+    }),
   agentTools: () => request<AgentToolsState>("agent/tools"),
   toolDoctor: (tool: string) => request<Json>(`agent/tools/${tool}/doctor`, { method: "POST", body: "{}" }),
   taskEvidence: (id: number) => request<TaskEvidence>(`agent/tasks/${id}/evidence`),
@@ -187,33 +188,6 @@ export const api = {
     request<{ ok: boolean }>(`knowledge/${id}`, { method: "DELETE" }),
   lockKnowledge: (id: number, locked: boolean) =>
     request<KnowledgeRecord>(`knowledge/${id}/lock`, { method: "POST", body: JSON.stringify({ locked }) }),
-  mission: () => request<Mission>("mission"),
-  saveObjective: (body: Json) =>
-    request<Json>("mission/objective", { method: "POST", body: JSON.stringify(body) }),
-  parkObjective: (id?: number) =>
-    request<Json>("mission/objective/park", { method: "POST", body: JSON.stringify({ id }) }),
-  createMissionItem: (body: Json) =>
-    request<Json>("mission/items", { method: "POST", body: JSON.stringify(body) }),
-  updateMissionItem: (id: number, body: Json) =>
-    request<Json>(`mission/items/${id}`, { method: "POST", body: JSON.stringify(body) }),
-
-  music: () => request<MusicState>("music"),
-  musicRelease: (id: number) => request<MusicRelease>(`music/releases/${id}`),
-  createRelease: (body: Json) =>
-    request<MusicRelease>("music/releases", { method: "POST", body: JSON.stringify(body) }),
-  updateRelease: (id: number, body: Json) =>
-    request<MusicRelease>(`music/releases/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
-  deleteRelease: (id: number) =>
-    request<{ ok: boolean }>(`music/releases/${id}`, { method: "DELETE" }),
-  addTrack: (releaseId: number, body: Json) =>
-    request<MusicTrack>(`music/releases/${releaseId}/tracks`, { method: "POST", body: JSON.stringify(body) }),
-  updateTrack: (id: number, body: Json) =>
-    request<MusicTrack>(`music/tracks/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
-  deleteTrack: (id: number) =>
-    request<{ ok: boolean }>(`music/tracks/${id}`, { method: "DELETE" }),
-  saveMusicProfile: (body: Json) =>
-    request<{ ok: boolean }>("music/profile", { method: "PUT", body: JSON.stringify(body) }),
-
   startGpu: (provider?: string) =>
     request<{ session: unknown }>("start", { method: "POST", body: JSON.stringify({ provider }) }),
   stopGpu: () => request<{ session: unknown }>("stop", { method: "POST", body: "{}" }),

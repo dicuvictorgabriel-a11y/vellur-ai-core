@@ -12,7 +12,7 @@ test("library create, edit, lock and delete", async ({ page }) => {
   const first = unique("Playwright memory");
   const edited = `${first} edited`;
   await page.goto("/#/library");
-  await expect(page.getByRole("heading", { level: 1 })).toContainText("Project memory");
+  await expect(page.getByRole("heading", { level: 1 })).toContainText("Agent memory");
   await page.getByRole("button", { name: "New record" }).click();
   const dialog = await modal(page);
   await dialog.locator("#knowledge-title").fill(first);
@@ -35,75 +35,6 @@ test("library create, edit, lock and delete", async ({ page }) => {
   page.once("dialog", (confirmation) => void confirmation.accept());
   await page.getByRole("button", { name: "Delete", exact: true }).click();
   await expect(page.getByText(edited, { exact: true })).toHaveCount(0);
-});
-
-test("music release, track and artist profile editing", async ({ page }) => {
-  const title = unique("Playwright single");
-  const edited = `${title} (edit)`;
-  await page.goto("/#/music");
-  await page.getByRole("button", { name: "New release" }).click();
-  let dialog = await modal(page);
-  await dialog.locator("#release-title").fill(title);
-  await dialog.locator("#release-artist").fill("Test Artist");
-  await dialog.locator("#release-notes").fill("Browser fixture release.");
-  await dialog.getByRole("button", { name: "Create" }).click();
-  await expect(page.getByRole("heading", { name: title, level: 2 })).toBeVisible();
-
-  await page.getByRole("button", { name: "Edit release" }).click();
-  dialog = await modal(page);
-  await dialog.locator("#release-title").fill(edited);
-  await dialog.getByRole("button", { name: "Save" }).click();
-  await expect(page.getByRole("heading", { name: edited, level: 2 })).toBeVisible();
-
-  await page.locator("#track-title").fill("First track");
-  await page.locator("#track-duration").fill("3:21");
-  await page.getByRole("button", { name: "Add track", exact: true }).click();
-  await expect(page.getByRole("cell", { name: "First track", exact: true })).toBeVisible();
-
-  await page.getByRole("button", { name: "Edit First track" }).click();
-  await page.locator("#track-title").fill("First track edited");
-  await page.getByRole("button", { name: "Save track" }).click();
-  await expect(page.getByRole("cell", { name: "First track edited", exact: true })).toBeVisible();
-
-  page.once("dialog", (confirmation) => void confirmation.accept());
-  await page.getByRole("button", { name: "Delete First track edited" }).click();
-  await expect(page.getByRole("cell", { name: "First track edited", exact: true })).toHaveCount(0);
-
-  await page.getByRole("button", { name: "Artist profile" }).click();
-  dialog = await modal(page);
-  await dialog.locator("#profile-name").fill("NOVA Test Artist");
-  await dialog.getByRole("button", { name: "Save profile" }).click();
-  await expect(page.getByText(/Artist profile: NOVA Test Artist/)).toBeVisible();
-
-  page.once("dialog", (confirmation) => void confirmation.accept());
-  await page.getByRole("button", { name: "Delete", exact: true }).click();
-  await expect(page.getByRole("heading", { name: edited, level: 2 })).toHaveCount(0);
-});
-
-test("mission objective and queue editing", async ({ page }) => {
-  const objective = unique("Browser objective");
-  const item = unique("Browser item");
-  await page.goto("/#/mission");
-  await page.getByRole("button", { name: /(Edit|Set) objective/ }).click();
-  let dialog = await modal(page);
-  await dialog.locator("#objective-title").fill(objective);
-  await dialog.locator("#objective-detail").fill("Objective written by Playwright.");
-  await dialog.getByRole("button", { name: "Save objective" }).click();
-  await expect(page.getByRole("heading", { name: objective, level: 3 })).toBeVisible();
-
-  await page.getByRole("button", { name: "New item" }).click();
-  dialog = await modal(page);
-  await dialog.locator("#item-title").fill(item);
-  await dialog.locator("#item-detail").fill("Queue item written by Playwright.");
-  await dialog.getByRole("button", { name: "Save item" }).click();
-  await expect(page.getByText(item, { exact: true })).toBeVisible();
-
-  await page.getByRole("button", { name: `Edit ${item}` }).click();
-  dialog = await modal(page);
-  await dialog.locator("#item-state").selectOption("ready");
-  await dialog.getByRole("button", { name: "Save item" }).click();
-  const row = page.locator(".nova-list-row").filter({ hasText: item });
-  await expect(row.getByText("ready", { exact: true })).toBeVisible();
 });
 
 test("settings persist and release controls are guarded", async ({ page }) => {

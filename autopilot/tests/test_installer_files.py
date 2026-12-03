@@ -73,3 +73,15 @@ def test_install_fetches_the_react_build_when_an_older_updater_left_it_out(tmp_p
     other = tmp_path / ("b" * 40); (other / "frontend").mkdir(parents=True); (other / "frontend" / "package.json").write_text("{}")
     r = subprocess.run(["bash", "-c", snippet], env=dict(env, SRC=str(other)), capture_output=True, text=True)
     assert r.returncode == 0 and "WARNING: no CI React build" in r.stdout
+
+
+def test_every_file_the_agent_image_copies_is_installed():
+    """Incident 2026-12-03: agent/Dockerfile gained `COPY nova-rea-mcp`, but install.sh did not copy that file to the
+    server, so the agent image could not be rebuilt and the old runner (without /tools) kept running."""
+    dockerfile = open(os.path.join(ROOT, "agent", "Dockerfile")).read()
+    sources = [line.split()[1] for line in dockerfile.splitlines() if line.startswith("COPY ")]
+    assert sources, "no COPY lines found"
+    agent_lines = [line for line in INSTALL.splitlines() if '"$DEST/agent/"' in line]
+    for src in sources:
+        assert any(f'"$SRC/agent/{src}"' in line for line in agent_lines), f"install.sh does not install agent/{src}"
+        assert os.path.exists(os.path.join(ROOT, "agent", src))

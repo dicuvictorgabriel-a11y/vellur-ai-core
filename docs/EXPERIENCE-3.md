@@ -1,5 +1,9 @@
 # NOVA Experience 3.0 — presentation layer reconstruction (2026-11-29)
 
+> **2026-12-03 (owner decision):** Home/Mission Control, Projects, Music and the "everything" sheet were removed. NOVA
+> keeps Service Desk, Chat and 3D Studio plus Settings; see `AGENTS.md` (Reformation → Navigation). The rest of this
+> page is the historical record of Experience 3.0.
+
 Visual references: the two approved "Material Depth" mockups (lavender/pearl Mission Control with Theme Studio) and
 the rejected phone screenshot of 2.0. Screenshots of the result: `docs/experience-3/` (`compare-*` = before | after).
 

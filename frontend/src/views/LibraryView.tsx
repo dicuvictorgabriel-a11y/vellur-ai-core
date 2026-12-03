@@ -104,9 +104,9 @@ export function LibraryView({ route }: { route: Route }) {
   return (
     <div className="nova-view">
       <PageHeader
-        kicker="NOVA · Library"
-        title="Project memory"
-        description="Knowledge records serve the context bridge. Search, create, edit, lock and delete durable project memory here."
+        kicker="Settings · Agent memory"
+        title="Agent memory"
+        description="What the agent remembers about your projects and gives itself as context. Search, edit, lock or delete records."
         actions={<Button kind="primary" renderIcon={Add} onClick={startCreate}>New record</Button>}
       />
       <div className="nova-split">

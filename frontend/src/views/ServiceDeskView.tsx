@@ -160,9 +160,6 @@ function DeskList() {
           ))}
         </ul>
       </section>
-      <p className="tk-foot">
-        Raw agent executions are still available under <a href="#/agent">Executions</a>.
-      </p>
     </div>
   );
 }

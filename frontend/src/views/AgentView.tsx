@@ -38,6 +38,9 @@ interface PendingAttachment extends AttachmentInfo {
   localName?: string;
 }
 
+const NEW_REPO = "__new_repository__";
+const NEW_REPO_NAME = /^[A-Za-z0-9._-]{1,100}$/;
+
 const REQUEST_TYPES: Array<[string, string]> = [
   ["development", "Development"],
   ["bug", "Bug fix"],
@@ -242,8 +245,11 @@ export function NewRequest() {
   const [webAnalysis, setWebAnalysis] = useState(false);
   const [expected, setExpected] = useState("");
   const [toolState, setToolState] = useState<AgentToolsState | null>(null);
+  const [newRepoName, setNewRepoName] = useState("");
+  const [newRepoPrivate, setNewRepoPrivate] = useState(true);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [busyText, setBusyText] = useState("Submitting…");
   const [error, setError] = useState("");
   const att = useAttachments();
   const agent = live.agent;
@@ -257,6 +263,7 @@ export function NewRequest() {
       seen.add(clean);
       rows.push({ value: clean, label: clean, detail });
     };
+    rows.push({ value: NEW_REPO, label: "New repository…", detail: "create it on GitHub" });
     add(projects.data?.self_repo, "NOVA itself");
     projects.data?.projects?.forEach((p) => add(p.repo, `${p.tasks} task${p.tasks === 1 ? "" : "s"}`));
     repos.data?.repos?.forEach((r) => add(r.name, r.private ? "private" : "GitHub"));
@@ -306,6 +313,9 @@ export function NewRequest() {
   const reaBlocked = analysis && toolState ? (!toolState.settings.agent_tools_rea ? "REA analysis is turned off in Tools." : rea && !rea.installed ? "REA is not installed in the agent image yet." : "") : "";
   const webAllowed = Boolean(toolState?.settings.agent_tools_rea_web && rea?.capabilities.find((c) => c.id === "web")?.status === "available");
   const analysisReady = !analysis || (target.trim().length > 0 && authorized && !reaBlocked);
+  const creatingRepo = repo === NEW_REPO;
+  const newRepoValid = NEW_REPO_NAME.test(newRepoName.trim()) && ![".", ".."].includes(newRepoName.trim());
+  const repoReady = !creatingRepo || newRepoValid;
 
   const roleStatus = (role: string) => {
     if (llm.loading || llm.error) return { tone: "", text: llm.loading ? "Checking…" : "Unknown" };
@@ -315,17 +325,28 @@ export function NewRequest() {
 
   const create = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!prompt.trim() || !analysisReady) return;
+    if (!prompt.trim() || !analysisReady || !repoReady) return;
     setBusy(true);
     setError("");
     try {
+      let repoName = repo.trim();
+      if (creatingRepo) {
+        // Created first; if the request then fails, the new repository stays selected and is not created twice.
+        setBusyText("Creating the repository on GitHub…");
+        const made = await api.createRepo(newRepoName.trim(), newRepoPrivate);
+        repoName = made.repo.name;
+        setRepo(repoName);
+        setRepoTouched(true);
+        repos.reload();
+      }
+      setBusyText("Submitting…");
       const ticket = await api.createTicket({
         description: prompt.trim(),
         title: title.trim(),
         type: rtype,
         model: modelTouched ? model : "",
-        repo: repo.trim(),
-        project: repo.trim(),
+        repo: repoName,
+        project: repoName,
         base: base.trim(),
         priority,
         acceptance: acceptance.trim(),
@@ -437,7 +458,7 @@ export function NewRequest() {
               selectedItem={selected}
               allowCustomValue
               shouldFilterItem={({ item, inputValue }: { item: RepoChoice; inputValue: string | null }) =>
-                !inputValue || item.label.toLowerCase().includes(inputValue.toLowerCase())
+                item.value === NEW_REPO || !inputValue || item.label.toLowerCase().includes(inputValue.toLowerCase())
               }
               onChange={({ selectedItem, inputValue }: { selectedItem?: RepoChoice | null; inputValue?: string | null }) => {
                 setRepoTouched(true);
@@ -445,8 +466,28 @@ export function NewRequest() {
                 if (selectedItem) setRepo(selectedItem.value);
                 else if (inputValue !== undefined && inputValue !== null) setRepo(inputValue.trim());
               }}
-              helperText={repos.error ? "GitHub list unavailable — type owner/name." : "Type to search, or enter owner/name."}
+              helperText={repos.error ? "GitHub list unavailable — type owner/name." : "Type to search, enter owner/name, or create a new one."}
             />
+            {creatingRepo ? (
+              <div className="ag-newrepo n-quiet">
+                <TextInput
+                  id="req-new-repo"
+                  labelText="Name of the new repository"
+                  placeholder="e.g. my-new-site"
+                  value={newRepoName}
+                  maxLength={100}
+                  invalid={Boolean(newRepoName.trim()) && !newRepoValid}
+                  invalidText="Use letters, digits, '-', '_' or '.'"
+                  helperText="Created in your GitHub account with a README when you submit."
+                  onChange={(e) => setNewRepoName(e.target.value.replace(/\s+/g, "-"))}
+                />
+                <label className="ag-check">
+                  <input id="req-new-repo-private" type="checkbox" checked={newRepoPrivate} onChange={(e) => setNewRepoPrivate(e.target.checked)} />
+                  <span>Private (only you can see it)</span>
+                </label>
+                {repos.data && !repos.data.github_token_set ? <p className="ag-small ag-need">Save a GitHub token in Settings first.</p> : null}
+              </div>
+            ) : null}
           </div>
 
           <fieldset className="ag-roles">
@@ -511,11 +552,11 @@ export function NewRequest() {
             </div>
           ) : null}
 
-          <button type="submit" className="n-btn is-primary ag-start" disabled={busy || !prompt.trim() || !analysisReady}>
-            <Play size={16} /> {busy ? "Submitting…" : "Submit request"}
+          <button type="submit" className="n-btn is-primary ag-start" disabled={busy || !prompt.trim() || !analysisReady || !repoReady}>
+            <Play size={16} /> {busy ? busyText : "Submit request"}
           </button>
           {analysis && !analysisReady && !reaBlocked ? <p className="ag-small ag-need">Add what to analyse and confirm that you are authorized.</p> : null}
-          <p className="ag-small">{repo ? <>Works on <b>{repo}</b>{base ? ` · ${base}` : ""}.</> : "Empty workspace: the result cannot become a pull request."}</p>
+          <p className="ag-small">{creatingRepo ? <>Creates a new {newRepoPrivate ? "private" : "public"} repository{newRepoValid ? <> <b>{newRepoName.trim()}</b></> : null} on GitHub, then starts the work there.</> : repo ? <>Works on <b>{repo}</b>{base ? ` · ${base}` : ""}.</> : "Empty workspace: the result cannot become a pull request."}</p>
         </aside>
       </div>
     </form>
@@ -628,7 +669,7 @@ function TaskWorkspace({ id }: { id: number }) {
   return (
     <div className="nova-view ws">
       <header className="ws-head">
-        <button type="button" className="ag-back" onClick={() => navigate("agent")}><ArrowLeft size={16} /> Agent · task #{id}</button>
+        <button type="button" className="ag-back" onClick={() => navigate("desk")}><ArrowLeft size={16} /> Service Desk · execution #{id}</button>
         <h1 className="ws-title">{taskTitle(t)}</h1>
         <div className="ws-meta">
           <StatePill task={t} />

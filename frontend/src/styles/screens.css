@@ -726,3 +726,12 @@
 .tl-checks ul { list-style: none; margin: 0.4rem 0 0; padding: 0; display: grid; gap: 0.3rem; font-size: 0.84rem; }
 .tl-checks li { display: flex; gap: 0.5rem; align-items: center; }
 .tl-switches { display: grid; gap: 0.55rem; }
+.ag-newrepo { display: grid; gap: 0.6rem; margin-block-start: 0.75rem; padding: 0.75rem; border: 1px solid var(--n-line); border-radius: var(--n-r-sm); }
+
+/* ── Settings: administration links (everything that is not Requests, Chat or 3D Studio) ───── */
+.st-admin { display: grid; gap: 0.6rem; grid-template-columns: repeat(auto-fill, minmax(min(100%, 15rem), 1fr)); margin-block-end: 1.25rem; }
+.st-admin-item { display: flex; gap: 0.75rem; align-items: center; padding: 0.8rem 0.9rem; border-radius: var(--n-r-md); color: var(--n-ink); text-decoration: none; min-inline-size: 0; }
+.st-admin-item:hover { background: var(--n-hover); }
+.st-admin-main { display: grid; gap: 0.15rem; min-inline-size: 0; }
+.st-admin-main strong { font-weight: 500; font-size: 0.92rem; }
+.st-admin-main small { color: var(--n-ink-2); font-size: 0.8rem; line-height: 1.35; }

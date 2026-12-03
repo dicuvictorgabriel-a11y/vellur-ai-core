@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactElement } from "react";
-import { Add, ArrowRight, Bot, Chat, ColorPalette, Folder, Search } from "@carbon/icons-react";
+import { Add, ArrowRight, Bot, Chat, Search } from "@carbon/icons-react";
 import { api } from "../api/client";
 import { navigate } from "../router";
 
@@ -16,6 +16,7 @@ interface NavLike {
   id: string;
   label: string;
   icon: ReactElement;
+  hint?: string;
 }
 
 /** Ctrl/⌘ K: go anywhere or start something without knowing where a feature lives. Only real routes and actions. */
@@ -33,8 +34,8 @@ export function CommandPalette({ open, onClose, nav }: { open: boolean; onClose:
     setActive(0);
     window.setTimeout(() => input.current?.focus(), 0);
     let alive = true;
-    // Recent tasks and projects are fetched only when the palette opens (no background polling).
-    void Promise.allSettled([api.tickets(), api.projects(), api.conversations()]).then(([tickets, projects, convs]) => {
+    // Recent requests and conversations are fetched only when the palette opens (no background polling).
+    void Promise.allSettled([api.tickets(), api.conversations()]).then(([tickets, convs]) => {
       if (!alive) return;
       const out: Command[] = [];
       if (tickets.status === "fulfilled") {
@@ -54,18 +55,6 @@ export function CommandPalette({ open, onClose, nav }: { open: boolean; onClose:
           out.push({ id: `conv-${c.id}`, label: c.title || `Conversation ${c.id}`, hint: "Conversation", group: "Conversations", icon: <Chat />, run: () => navigate(`chat/${c.id}`) }),
         );
       }
-      if (projects.status === "fulfilled") {
-        (projects.value.projects ?? []).slice(0, 8).forEach((p) =>
-          out.push({
-            id: `project-${p.repo}`,
-            label: p.name,
-            hint: `${p.tasks} tasks`,
-            group: "Projects",
-            icon: <Folder />,
-            run: () => navigate(`project/${encodeURIComponent(p.repo)}`),
-          }),
-        );
-      }
       setDynamic(out);
     });
     return () => {
@@ -76,17 +65,16 @@ export function CommandPalette({ open, onClose, nav }: { open: boolean; onClose:
 
   const commands = useMemo<Command[]>(() => {
     const base: Command[] = [
-      { id: "new-chat", label: "New conversation", hint: "Chat", group: "Start", icon: <Chat />, run: () => navigate("chat") },
+      { id: "new-chat", label: "New conversation", hint: "Chat", group: "Start", icon: <Chat />, run: () => navigate("chat/new") },
       { id: "new-task", label: "New request", hint: "Service Desk", group: "Start", icon: <Add />, run: () => navigate("desk/new") },
       ...nav.map((item) => ({
         id: `nav-${item.id}`,
         label: item.label,
-        hint: "Go to",
+        hint: item.hint || "Go to",
         group: "Go to",
         icon: item.icon,
         run: () => navigate(item.id),
       })),
-      { id: "nav-themes", label: "Theme Studio — colours and materials", hint: "Go to", group: "Go to", icon: <ColorPalette />, run: () => navigate("themes") },
     ];
     const all = [...base, ...dynamic];
     const q = query.trim().toLowerCase();
@@ -131,7 +119,7 @@ export function CommandPalette({ open, onClose, nav }: { open: boolean; onClose:
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Go to, start, or find a task or project…"
+            placeholder="Go to, start, or find a request or conversation…"
             aria-label="Search commands"
             aria-controls="nova-palette-list"
             aria-activedescendant={commands[active] ? `cmd-${commands[active].id}` : undefined}

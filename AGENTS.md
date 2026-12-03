@@ -179,7 +179,13 @@ what works and what is broken, and the acceptance checklist. Precision Studio wa
 - UI: Service Desk `#/desk` (list, `desk/new`, `desk/<id>` workspace) in `views/ServiceDeskView.tsx`, reusing the
   execution components exported from `views/AgentView.tsx` (`useTaskData`, `Overview`, `ActivityFeed`, …).
 - Wallet & Usage `#/wallet` (`app/billing.py`, OpenRouter official endpoints only, never purchases).
-- Navigation groups: Workspace / Creative / Management; old routes are aliases (see `ALIASES` in `AppShell.tsx`).
+- Navigation (owner decision 2026-12-03): only **Service Desk (requests), Chat, 3D Studio** + one **Settings** entry.
+  Administration (AI Models, Wallet & Usage, System & versions, Agent tools, Agent memory, Theme Studio) is reached
+  from Settings (`ADMIN` in `AppShell.tsx`) and the command palette. Home, Projects, Music Studio, Mission Control and
+  the executions list were removed (UI, and the Music/Mission backends); their routes alias to the Service Desk.
+  Execution pages (`#/agent/<id>`) stay, opened from a request. Do not add new top-level destinations without the owner.
+- New request offers **New repository…**: `POST /autopilot/api/agent/repos` creates it (private by default, with a
+  README) in the token owner's GitHub account before the request is created.
 
 ## REA application analysis (2026-12-03, docs/REA.md — read it first)
 
