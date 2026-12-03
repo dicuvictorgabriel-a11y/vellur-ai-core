@@ -63,6 +63,9 @@ class TaskBody(BaseModel):
     visual_inspection: Optional[bool] = None
     auto_screenshots: Optional[bool] = None
     attachments: list[str] = Field(default_factory=list)
+    tools: list[str] = Field(default_factory=list)
+    tool_options: dict = Field(default_factory=dict)
+    analysis: dict = Field(default_factory=dict)
 
 
 class FollowBody(BaseModel):
@@ -641,7 +644,26 @@ def register(app: FastAPI, ctrl: Controller, router: Router, agent: AgentManager
     async def create_task(body: TaskBody):
         try:
             visual, shots = visual_prefs(body)
-            return await agent.create(body.prompt, body.model, body.repo, body.base, visual, shots, body.attachments)
+            return await agent.create(body.prompt, body.model, body.repo, body.base, visual, shots, body.attachments,
+                                      body.tools, body.tool_options, body.analysis)
+        except AgentError as e:
+            return err(e)
+
+    @app.get("/autopilot/api/agent/tools", dependencies=[Depends(admin)])
+    async def agent_tools():
+        return await agent.tools_status()
+
+    @app.post("/autopilot/api/agent/tools/{tool}/doctor", dependencies=[Depends(admin_write)])
+    async def agent_tool_doctor(tool: str):
+        try:
+            return await agent.tool_doctor(tool)
+        except AgentError as e:
+            return err(e)
+
+    @app.get("/autopilot/api/agent/tasks/{tid}/evidence", dependencies=[Depends(admin)])
+    async def task_evidence(tid: int):
+        try:
+            return {**(await agent.evidence(tid)), "tools": agent.task_tools(tid)}
         except AgentError as e:
             return err(e)
 
@@ -652,6 +674,7 @@ def register(app: FastAPI, ctrl: Controller, router: Router, agent: AgentManager
             row = db.one("SELECT key FROM kv WHERE key LIKE 'conversation_task_%' AND value=? ORDER BY key LIMIT 1",
                          (json.dumps(tid),))
             detail["conversation_id"] = int(row["key"].rsplit("_", 1)[1]) if row else None
+            detail["tools"] = agent.task_tools(tid).get("tools", [])
             return detail
         except AgentError as e:
             return err(e)

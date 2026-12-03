@@ -17,6 +17,7 @@ import {
 } from "@carbon/icons-react";
 import { api } from "../api/client";
 import type { Ticket, TicketDetail, TicketEvent } from "../api/types";
+import { EvidencePane } from "../components/Evidence";
 import { Lightbox } from "../components/Lightbox";
 import { LoadError, Loading } from "../components/Ui";
 import { useAsync } from "../hooks";
@@ -167,7 +168,7 @@ function DeskList() {
 }
 
 /* ── Ticket workspace ────────────────────────────────────────────────────────────────────── */
-type TTab = "overview" | "timeline" | "activity" | "changes" | "preview" | "delivery" | "costs";
+type TTab = "overview" | "timeline" | "activity" | "evidence" | "changes" | "preview" | "delivery" | "costs";
 
 function TicketWorkspace({ id }: { id: number }) {
   const live = useLive();
@@ -219,10 +220,12 @@ function TicketWorkspace({ id }: { id: number }) {
   const activeTab: TTab = tab ?? "overview";
   const task = data.task.data;
   const files = data.report?.files ?? [];
+  const analysis = t.options?.analysis || (task?.tools?.includes("rea") ? {} : null);
   const tabs: Array<[TTab, string, ReactNode?]> = [
     ["overview", "Overview"],
     ["timeline", "Timeline", t.events.length],
     ["activity", "Activity", data.events.length || undefined],
+    ...(analysis ? ([["evidence", "Evidence"]] as Array<[TTab, string]>) : []),
     ["changes", "Changes", task?.files_changed || files.length || undefined],
     ["preview", "Preview", data.shots.length || undefined],
     ["delivery", "Delivery"],
@@ -323,7 +326,7 @@ function TicketWorkspace({ id }: { id: number }) {
               </button>
             ))}
           </div>
-          {t.runs.length > 1 && ["activity", "changes", "preview", "delivery"].includes(activeTab) ? (
+          {t.runs.length > 1 && ["activity", "evidence", "changes", "preview", "delivery"].includes(activeTab) ? (
             <label className="tk-exec">
               <span>Execution</span>
               <select className="n-field" value={current ?? ""} onChange={(e) => setExecId(Number(e.target.value))}>
@@ -340,6 +343,10 @@ function TicketWorkspace({ id }: { id: number }) {
                 <section className="n-panel ws-card">
                   <div className="nova-sectiontitle"><h2>Objective</h2><span>opened {dateTime(t.created)}</span></div>
                   <p className="ws-prompt">{t.description}</p>
+                  {analysis?.target ? (
+                    <div className="tk-accept"><b>Analysis target</b><p><code>{analysis.target}</code>{analysis.web ? " · isolated browser allowed" : " · static analysis"} · authorized by you</p></div>
+                  ) : null}
+                  {analysis?.expected ? <div className="tk-accept"><b>Expected output</b><p>{analysis.expected}</p></div> : null}
                   {t.acceptance ? (
                     <div className="tk-accept"><b>Acceptance criteria</b><p>{t.acceptance}</p></div>
                   ) : null}
@@ -354,6 +361,7 @@ function TicketWorkspace({ id }: { id: number }) {
             ) : null}
             {activeTab === "timeline" ? <Timeline events={t.events} onComment={() => setComposer("comment")} /> : null}
             {activeTab === "activity" ? (current ? <ActivityFeed events={data.events} running={RUNNING_STATES.has(execState)} /> : <p className="n-empty-line">No execution yet.</p>) : null}
+            {activeTab === "evidence" ? (current ? <EvidencePane id={current} /> : <p className="n-empty-line">No execution yet.</p>) : null}
             {activeTab === "changes" && current ? <Changes id={current} files={files} /> : null}
             {activeTab === "preview" && current ? <PreviewPane id={current} shots={data.shots} shotSrc={data.shotSrc} onZoom={setZoom} /> : null}
             {activeTab === "delivery" && task ? <DeliveryPane task={task} delivery={data.delivery} onChanged={() => { data.reloadAll(); tk.reload(); }} onReview={() => setTab("changes")} /> : null}

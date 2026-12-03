@@ -4,19 +4,73 @@ import time
 import httpx
 
 
+# What the real runner reports for REA, marked as a simulation. The preview never starts REA.
+DEMO_REA = {
+    'id': 'rea', 'name': 'REA — Reverse Engineer Anything', 'installed': True, 'version': '6.9.0 (preview simulation)',
+    'transport': 'simulated in the preview: no REA process', 'doctor': None, 'catalog_size': 57,
+    'capabilities': [
+        {'id': 'javascript', 'label': 'JavaScript, Electron (ASAR) and compiled web bundles — static', 'status': 'available', 'missing': '', 'dynamic': False},
+        {'id': 'artifacts', 'label': 'Archives and packages (ZIP, npm, wheels, VSIX, OCI layouts) — static', 'status': 'available', 'missing': '', 'dynamic': False},
+        {'id': 'web', 'label': 'Authorized web pages in an isolated browser — runs the page', 'status': 'available', 'missing': '', 'dynamic': True},
+        {'id': 'native', 'label': 'Native binaries (ELF/PE/Mach-O decompilation)', 'status': 'unavailable', 'missing': 'Ghidra, IDA, Hopper or Kuna — not installed (optional)', 'dynamic': False},
+        {'id': 'android', 'label': 'Android APK code', 'status': 'unavailable', 'missing': 'JADX and Java — not installed (optional)', 'dynamic': False},
+    ],
+    'offered_static': ['analyze_javascript_application'] * 31, 'offered_web_extra': ['analyze_web_bundle'] * 7,
+    'never_offered': ['capture_process_scenario'] * 12,
+    'resources': 'shares the agent container limits (memory, CPU); Node heap 1 GB; CPU time and file size capped per run; one agent task at a time',
+}
+
+
+def demo_evidence(t):
+    out = {'evidence': None, 'problems': [], 'documents': [], 'files': [], 'calls': []}
+    if 'rea' not in t.get('tools', []) or t.get('state') == 'created':
+        return out
+    out['calls'] = [{'run': 1, 'tool': 'analyze_javascript_application', 'status': 'completed', 'ms': 812, 'output_chars': 6025,
+                     'error': '', 'input': '{"input_path": "/work/t1/repo/.vellur/attachments/app.asar", "detail": "summary"}'}]
+    out['evidence'] = {
+        'question': 'How does the target implement its material editor? (preview simulation)',
+        'summary': 'Preview simulation: no REA process ran. This shows how a real analysis is presented.',
+        'target': {'kind': 'electron-asar', 'ref': '.vellur/attachments/app.asar'},
+        'findings': [
+            {'id': 'F1', 'kind': 'observed', 'title': 'Renderer entry point', 'detail': 'The inventory lists dist/renderer.js as the renderer bundle.',
+             'evidence': [{'tool': 'rea_analyze_javascript_application', 'ref': 'inventory', 'excerpt': 'dist/renderer.js (renderer bundle)'}]},
+            {'id': 'F2', 'kind': 'recovered', 'title': 'Material presets module', 'detail': 'A module exporting PRESETS and materialStyle was reconstructed.',
+             'evidence': [{'tool': 'rea_trace_application_feature', 'ref': 'module 14', 'excerpt': 'export const PRESETS = …'}]},
+            {'id': 'F3', 'kind': 'inferred', 'title': 'Sliders update the preview live', 'detail': 'Input handlers call materialStyle on every change.', 'evidence': []},
+            {'id': 'F4', 'kind': 'assumption', 'title': 'Presets are not persisted', 'detail': 'No storage call was seen; not established.', 'evidence': []},
+            {'id': 'F5', 'kind': 'decision', 'title': 'Original implementation', 'detail': 'Build a new editor with NOVA components; copy no code.', 'evidence': []},
+        ],
+        'limitations': ['Preview simulation'], 'unknowns': ['Whether presets sync between windows'],
+        'recommendations': ['Implement an original editor using the observed structure only as a reference.'], 'tests': [],
+    }
+    out['documents'] = [{'name': 'REPORT.md', 'text': '# Analysis report (preview simulation)\n\nNo REA process ran in the preview.'}]
+    out['files'] = [{'name': 'evidence.json', 'size': 2048}, {'name': 'REPORT.md', 'size': 80}]
+    return out
+
+
 class DemoRunner:
     def __init__(self):
         self.tasks = {}
+        self.doctor = None
 
     def handler(self, req):
         path = req.url.path.split('/')
+        if req.url.path == '/tools':
+            return httpx.Response(200, json={'tools': [{**DEMO_REA, 'doctor': self.doctor}]})
+        if req.url.path == '/tools/rea/doctor':
+            self.doctor = {'healthy': True, 'version': 'demo', 'tools': 0, 'checked_at': time.time(),
+                           'checks': [{'name': 'Demo simulation: no REA process was started', 'ok': True}]}
+            return httpx.Response(200, json=self.doctor)
         if req.url.path == '/tasks' and req.method == 'POST':
             data = json.loads(req.content)
-            self.tasks[data['id']] = {'state': 'created', 'run': 0, 'events': [], 'changed': 0}
+            self.tasks[data['id']] = {'state': 'created', 'run': 0, 'events': [], 'changed': 0,
+                                      'tools': list(data.get('tools') or [])}
             return httpx.Response(200, json={'ok': True})
         tid = int(path[2])
         t = self.tasks.setdefault(tid, {'state': 'done', 'run': 1, 'events': [], 'changed': 0})
         action = path[3] if len(path) > 3 else ''
+        if action == 'evidence':
+            return httpx.Response(200, json=demo_evidence(t))
         if action in ('start', 'message'):
             t.update(state='running', started=time.time(), run=t['run'] + 1)
             t['events'].extend([

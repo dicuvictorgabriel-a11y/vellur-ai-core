@@ -22,8 +22,9 @@ import {
   Warning,
 } from "@carbon/icons-react";
 import { api, uploadAttachment } from "../api/client";
-import type { AgentBranches, AgentEvent, AgentReport, AgentTask, Attachment as AttachmentInfo, PreviewInfo } from "../api/types";
+import type { AgentBranches, AgentEvent, AgentReport, AgentTask, AgentToolsState, Attachment as AttachmentInfo, PreviewInfo } from "../api/types";
 import { humanError, taskTitle } from "../attention";
+import { EvidencePane } from "../components/Evidence";
 import { Lightbox } from "../components/Lightbox";
 import { LoadError, Loading } from "../components/Ui";
 import { takeHandoff } from "../handoff";
@@ -46,6 +47,7 @@ const REQUEST_TYPES: Array<[string, string]> = [
   ["3d", "3D"],
   ["creative", "Creative"],
   ["infrastructure", "Infrastructure"],
+  ["analysis", "App analysis"],
 ];
 
 export const MODEL_ROLES = [
@@ -235,6 +237,11 @@ export function NewRequest() {
   const [priority, setPriority] = useState("normal");
   const [budget, setBudget] = useState("");
   const [visual, setVisual] = useState(false);
+  const [target, setTarget] = useState("");
+  const [authorized, setAuthorized] = useState(false);
+  const [webAnalysis, setWebAnalysis] = useState(false);
+  const [expected, setExpected] = useState("");
+  const [toolState, setToolState] = useState<AgentToolsState | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -285,6 +292,21 @@ export function NewRequest() {
     };
   }, [repo]);
 
+  // REA's availability is asked for only when the owner picks an analysis request.
+  const analysis = rtype === "analysis";
+  useEffect(() => {
+    if (!analysis || toolState) return;
+    let active = true;
+    api.agentTools().then((r) => active && setToolState(r)).catch(() => active && setToolState({ settings: { agent_tools_rea: true, agent_tools_rea_web: false }, tools: [], error: "Tool status unavailable." }));
+    return () => {
+      active = false;
+    };
+  }, [analysis, toolState]);
+  const rea = toolState?.tools.find((x) => x.id === "rea");
+  const reaBlocked = analysis && toolState ? (!toolState.settings.agent_tools_rea ? "REA analysis is turned off in Tools." : rea && !rea.installed ? "REA is not installed in the agent image yet." : "") : "";
+  const webAllowed = Boolean(toolState?.settings.agent_tools_rea_web && rea?.capabilities.find((c) => c.id === "web")?.status === "available");
+  const analysisReady = !analysis || (target.trim().length > 0 && authorized && !reaBlocked);
+
   const roleStatus = (role: string) => {
     if (llm.loading || llm.error) return { tone: "", text: llm.loading ? "Checking…" : "Unknown" };
     const usable = (llm.data?.effective?.[role] || []).filter((t) => t.usable);
@@ -293,7 +315,7 @@ export function NewRequest() {
 
   const create = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!prompt.trim()) return;
+    if (!prompt.trim() || !analysisReady) return;
     setBusy(true);
     setError("");
     try {
@@ -310,6 +332,9 @@ export function NewRequest() {
         budget_usd: Number(budget) || 0,
         visual_inspection: visual,
         attachments: att.items.map((x) => x.id),
+        ...(analysis
+          ? { analysis_target: target.trim(), analysis_authorized: authorized, analysis_web: webAllowed && webAnalysis, expected_output: expected.trim() }
+          : {}),
       });
       att.setItems([]);
       live.refresh();
@@ -357,6 +382,34 @@ export function NewRequest() {
             onChange={(e) => setPrompt(e.target.value)}
             required
           />
+          {analysis ? (
+            <fieldset className="ag-analysis n-quiet" aria-label="Application analysis">
+              <legend className="ag-label">Analysis with REA</legend>
+              {reaBlocked ? <InlineNotification kind="warning" lowContrast title="Analysis unavailable" subtitle={reaBlocked} hideCloseButton /> : null}
+              <TextInput
+                id="req-analysis-target"
+                labelText="What to analyse"
+                placeholder="A path in the repository, an attached file (.asar, .zip, .tgz) or an https:// address"
+                helperText="Attached files arrive in .vellur/attachments/. Use files and sites you own or may analyse."
+                value={target}
+                maxLength={600}
+                onChange={(e) => setTarget(e.target.value)}
+              />
+              <label className="ag-check">
+                <input id="req-analysis-auth" type="checkbox" checked={authorized} onChange={(e) => setAuthorized(e.target.checked)} />
+                <span>I own this target or I am authorized to analyse it. No credential extraction, licence or DRM bypass.</span>
+              </label>
+              <label className={`ag-check${webAllowed ? "" : " is-off"}`}>
+                <input id="req-analysis-web" type="checkbox" checked={webAllowed && webAnalysis} disabled={!webAllowed} onChange={(e) => setWebAnalysis(e.target.checked)} />
+                <span>
+                  Allow opening the target in an isolated browser (runs its code; no access to your browser or accounts).
+                  {webAllowed ? null : <small> Off: enable it in Tools first.</small>}
+                </span>
+              </label>
+              <label className="ag-label" htmlFor="req-expected">Expected output (optional)</label>
+              <textarea id="req-expected" className="n-field ag-accept" rows={2} placeholder="e.g. a report of how the editor works, then an original version of it in this project" value={expected} onChange={(e) => setExpected(e.target.value)} />
+            </fieldset>
+          ) : null}
           {att.error ? <InlineNotification kind="error" lowContrast title="Upload failed" subtitle={att.error} hideCloseButton /> : null}
           {att.chips}
           <div className="ag-prompt-bar">
@@ -458,9 +511,10 @@ export function NewRequest() {
             </div>
           ) : null}
 
-          <button type="submit" className="n-btn is-primary ag-start" disabled={busy || !prompt.trim()}>
+          <button type="submit" className="n-btn is-primary ag-start" disabled={busy || !prompt.trim() || !analysisReady}>
             <Play size={16} /> {busy ? "Submitting…" : "Submit request"}
           </button>
+          {analysis && !analysisReady && !reaBlocked ? <p className="ag-small ag-need">Add what to analyse and confirm that you are authorized.</p> : null}
           <p className="ag-small">{repo ? <>Works on <b>{repo}</b>{base ? ` · ${base}` : ""}.</> : "Empty workspace: the result cannot become a pull request."}</p>
         </aside>
       </div>
@@ -469,7 +523,7 @@ export function NewRequest() {
 }
 
 /* ── Unified task workspace ──────────────────────────────────────────────────────────────── */
-export type Tab = "overview" | "activity" | "changes" | "preview" | "delivery";
+export type Tab = "overview" | "activity" | "evidence" | "changes" | "preview" | "delivery";
 
 /** Everything one execution needs on screen: record, delivery, checkpoints, live events, report and screenshots. */
 export function useTaskData(id: number | null) {
@@ -565,6 +619,7 @@ function TaskWorkspace({ id }: { id: number }) {
   const tabs: Array<[Tab, string, ReactNode?]> = [
     ["overview", "Overview"],
     ["activity", "Activity", events.length],
+    ...(t.tools?.includes("rea") ? ([["evidence", "Evidence"]] as Array<[Tab, string]>) : []),
     ["changes", "Changes", t.files_changed || files.length || undefined],
     ["preview", "Preview", shots.length || undefined],
     ["delivery", "Delivery"],
@@ -600,6 +655,7 @@ function TaskWorkspace({ id }: { id: number }) {
               <Overview task={t} report={report} events={events} shots={shots} shotSrc={shotSrc} onZoom={setZoom} onTab={setTab} />
             ) : null}
             {activeTab === "activity" ? <ActivityFeed events={events} running={running} /> : null}
+            {activeTab === "evidence" ? <EvidencePane id={id} /> : null}
             {activeTab === "changes" ? <Changes id={id} files={files} /> : null}
             {activeTab === "preview" ? <PreviewPane id={id} shots={shots} shotSrc={shotSrc} onZoom={setZoom} /> : null}
             {activeTab === "delivery" ? <DeliveryPane task={t} delivery={delivery} onChanged={refresh} onReview={() => setTab("changes")} /> : null}

@@ -107,6 +107,7 @@ TYPES = {
     "3d": "3D modelling",
     "creative": "Creative production",
     "general": "General assistance",
+    "analysis": "Application analysis",
 }
 
 # Agent profiles are real differences in instructions and default model, not just labels.
@@ -125,12 +126,15 @@ PROFILES: dict[str, dict[str, Any]] = {
     "infrastructure": {"label": "Infrastructure agent", "model": "vellur-coder",
                        "brief": "Change configuration and scripts only inside the repository. Never contact production "
                                 "systems. Explain every operational step the owner must run themselves."},
+    "analysis": {"label": "Application analysis agent", "model": "vellur-coder", "tools": ["rea"],
+                 "brief": "Investigate the authorized target with REA, record evidence in .nova/evidence/, explain the "
+                          "mechanism with its limitations, then build an original implementation only if the request asks."},
     "review": {"label": "Review agent", "model": "vellur-max",
                "brief": "Review the code and report findings ordered by severity in REVIEW.md. Do not change files."},
 }
 TYPE_PROFILE = {"development": "development", "bug": "development", "feature": "development", "design": "creative",
                 "research": "research", "infrastructure": "infrastructure", "3d": "3d", "creative": "creative",
-                "general": "development"}
+                "general": "development", "analysis": "analysis"}
 PRIORITIES = ("low", "normal", "high", "urgent")
 RUNNING = ("queued", "running", "working", "started", "publishing", "cancelling")
 
@@ -172,6 +176,9 @@ class Tickets:
         for stmt in SCHEMA.strip().split(";"):
             if stmt.strip():
                 self.db.x(stmt)
+        cols = {r["name"] for r in self.db.all("PRAGMA table_info(tickets)")}
+        if "options" not in cols:      # added with application analysis (additive)
+            self.db.x("ALTER TABLE tickets ADD COLUMN options TEXT NOT NULL DEFAULT '{}'")
 
     # ── persistence helpers ─────────────────────────────────────────────────────────────────────
     def _event(self, tid: int, kind: str, actor: str = "owner", **data: Any) -> None:
@@ -272,6 +279,7 @@ class Tickets:
             "execution": ({k: task.get(k) for k in ("id", "state", "outcome", "files_changed", "pr_url", "error",
                                                     "runs", "model", "started", "ended")} if task else None),
             "owner_action": action,
+            "options": json.loads(row.get("options") or "{}"),
             "budget_left_usd": (round(row["budget_usd"] - sum(costs), 4) if row["budget_usd"] else None),
         }
 
@@ -304,6 +312,9 @@ class Tickets:
         if row["acceptance"].strip():
             parts.append("Acceptance criteria (the owner checks these):\n" + row["acceptance"].strip())
         parts.append(f"Request {number(row['id'])} · {TYPES.get(row['type'], row['type'])}. {profile['brief']}")
+        expected = (json.loads(row.get("options") or "{}").get("analysis") or {}).get("expected")
+        if expected:
+            parts.append(f"Expected output: {expected}")
         if extra:
             parts.append(extra)
         return "\n\n".join(parts)[:20000]
@@ -315,9 +326,19 @@ class Tickets:
                 raise TicketError("over_budget", f"this request reached its budget (${row['budget_usd']:.2f}); "
                                                  "raise the budget or confirm the override to continue", 402)
 
+    def _tool_spec(self, row: dict) -> dict:
+        opts = json.loads(row.get("options") or "{}")
+        profile = PROFILES.get(row["profile"], {})
+        if not profile.get("tools"):
+            return {}
+        a = opts.get("analysis") or {}
+        return {"tools": list(profile["tools"]), "tool_options": {"rea": {"web": bool(a.get("web"))}}, "analysis": a}
+
     async def _start(self, tid: int, prompt: str, mode: str, attachments: list[str], visual: bool) -> dict:
         row = self._row(tid)
-        task = await self.agent.create(prompt, row["model"], row["repo"], row["base"], visual, False, attachments)
+        spec = self._tool_spec(row)
+        task = await self.agent.create(prompt, row["model"], row["repo"], row["base"], visual, False, attachments,
+                                       spec.get("tools"), spec.get("tool_options"), spec.get("analysis"))
         self.db.x("INSERT INTO ticket_runs(ticket_id,task_id,revision,mode,created) VALUES(?,?,?,?,?)",
                   (tid, task["id"], row["revision"], mode, time.time()))
         self._event(tid, "execution", "system", task_id=task["id"], mode=mode, model=row["model"])
@@ -342,12 +363,28 @@ class Tickets:
             raise TicketError("invalid", "budget must be 0–1000 USD")
         repo = str(body.get("repo") or "").strip()
         title = str(body.get("title") or "").strip()[:120] or _title_from(description)
+        options: dict[str, Any] = {}
+        if PROFILES[profile].get("tools"):
+            target = str(body.get("analysis_target") or "").strip()
+            if not 1 <= len(target) <= 600:
+                raise TicketError("invalid", "name the target to analyse (URL, uploaded file or path)")
+            if body.get("analysis_authorized") is not True:
+                raise TicketError("not_authorized", "confirm that you are authorized to analyse this target")
+            options["analysis"] = {"target": target, "authorized": True, "web": bool(body.get("analysis_web")),
+                                   "scope": "static analysis" + (" and isolated-browser analysis" if body.get("analysis_web") else ""),
+                                   "expected": str(body.get("expected_output") or "")[:1000]}
+            st = self.agent.ctrl.settings.get()
+            if not st.get("agent_tools_rea", True):
+                raise TicketError("tool_disabled", "application analysis (REA) is turned off in Tools", 403)
+            if options["analysis"]["web"] and not st.get("agent_tools_rea_web", False):
+                raise TicketError("tool_disabled", "dynamic web analysis is turned off in Tools", 403)
         now = time.time()
         cur = self.db.x("INSERT INTO tickets(title,description,type,profile,project,repo,base,model,priority,acceptance,"
-                        "budget_usd,status,revision,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        "budget_usd,status,revision,created,updated,options) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (title, description, rtype, profile, str(body.get("project") or repo), repo,
                          str(body.get("base") or "").strip(), model, priority,
-                         str(body.get("acceptance") or "").strip()[:4000], budget, "new", 1, now, now))
+                         str(body.get("acceptance") or "").strip()[:4000], budget, "new", 1, now, now,
+                         json.dumps(options)))
         tid = cur.lastrowid
         self._event(tid, "created", "owner", title=title, type=rtype, profile=profile, repo=repo,
                     attachments=len(body.get("attachments") or []))
@@ -358,6 +395,8 @@ class Tickets:
                                   bool(body.get("visual_inspection")))
                 self._move(tid, "in_progress", "system", "the agent started")
             except AgentError as e:
+                if e.code in ("not_authorized", "tool_disabled"):
+                    raise TicketError(e.code, e.message, e.status)
                 warning = e.message
                 self._event(tid, "execution_failed", "system", message=e.message)
                 self._move(tid, "waiting_input", "system", f"the agent could not start: {e.message}")
@@ -509,6 +548,10 @@ class TicketBody(BaseModel):
     attachments: list[str] = Field(default_factory=list)
     visual_inspection: bool = False
     start: bool = True
+    analysis_target: str = ""
+    analysis_authorized: bool = False
+    analysis_web: bool = False
+    expected_output: str = ""
 
 
 class ReviseBody(BaseModel):

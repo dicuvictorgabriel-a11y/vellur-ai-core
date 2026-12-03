@@ -42,7 +42,8 @@ jobs:
       - name: Shell and runner syntax
         run: |
           bash -n install.sh bin/vac bin/vac-autoupdate dev/preview.sh dev/test.sh dev/env.sh
-          python -m py_compile agent/runner.py agent/vellur-screenshot agent/vellur-image dev/preview_server.py
+          sh -n agent/nova-rea-mcp
+          python -m py_compile agent/runner.py agent/vellur-screenshot agent/vellur-image dev/preview_server.py dev/rea_e2e.py
       - name: Publish installable React build
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:

@@ -248,6 +248,7 @@ export interface AgentModelToken {
 
 export interface AgentTask {
   id: number;
+  tools?: string[];
   project?: string;
   repo?: string;
   prompt?: string;
@@ -518,6 +519,7 @@ export interface Ticket {
   execution: TicketExecution | null;
   owner_action: string;
   warning?: string;
+  options?: { analysis?: { target?: string; authorized?: boolean; web?: boolean; scope?: string; expected?: string } };
 }
 
 export interface TicketEvent {
@@ -562,4 +564,45 @@ export interface BillingOverview {
   providers: ProviderBilling[];
   low_credit_usd: number;
   topup: string;
+}
+
+export interface ToolCapability { id: string; label: string; status: string; missing: string; dynamic: boolean }
+export interface AgentToolInfo {
+  id: string;
+  name: string;
+  installed: boolean;
+  version: string;
+  transport?: string;
+  capabilities: ToolCapability[];
+  doctor?: { healthy: boolean; version?: string; tools?: number; error?: string; checked_at?: number; checks?: Array<{ name: string; ok: boolean }> } | null;
+  offered_static?: string[];
+  offered_web_extra?: string[];
+  never_offered?: string[];
+  resources?: string;
+  catalog_size?: number;
+}
+export interface AgentToolsState {
+  settings: { agent_tools_rea: boolean; agent_tools_rea_web: boolean };
+  tools: AgentToolInfo[];
+  error: string;
+}
+export interface EvidenceFinding { id: string; kind: string; title: string; detail: string; evidence: Array<{ tool: string; ref: string; excerpt: string }> }
+export interface TaskEvidence {
+  evidence: {
+    question: string;
+    summary: string;
+    target: { kind: string; ref: string };
+    findings: EvidenceFinding[];
+    limitations: string[];
+    recommendations: string[];
+    unknowns: string[];
+    tests: Array<{ command: string; status: string }>;
+  } | null;
+  problems: string[];
+  documents: Array<{ name: string; text: string }>;
+  files: Array<{ name: string; size: number }>;
+  calls: Array<{ run?: number; tool: string; status: string; input: string; output_chars: number; error: string; ms: number | null }>;
+  source?: string;
+  saved_at?: number;
+  tools?: { tools: string[]; analysis?: { target?: string; web?: boolean; scope?: string } };
 }

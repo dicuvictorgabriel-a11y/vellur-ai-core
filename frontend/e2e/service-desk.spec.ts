@@ -39,9 +39,46 @@ test("request lifecycle: create, revise, accept, close, reopen", async ({ page }
   await expect(page.locator(".tk-row", { hasText: title })).toBeVisible();
 });
 
+// Application analysis (REA) inside the request workflow. The demo runner simulates REA's answers and says so.
+test("analysis request: authorization, target, evidence tab", async ({ page }) => {
+  test.setTimeout(60_000);
+  const title = `Analysis journey ${Date.now()}`;
+  await page.goto("/#/desk/new");
+  await page.getByRole("radio", { name: "App analysis" }).click();
+  await page.locator("#task-prompt").fill(`${title}\nHow does the material editor work? Then build an original one.`);
+  await page.locator("#task-repo").fill("Empty");
+  await page.getByRole("option", { name: /Empty workspace/ }).click();
+  const submit = page.getByRole("button", { name: "Submit request" });
+  await expect(submit).toBeDisabled();
+  await page.locator("#req-analysis-target").fill(".vellur/attachments/app.asar");
+  await expect(submit).toBeDisabled();                        // authorization is required
+  await page.locator("#req-analysis-auth").check();
+  await expect(page.locator("#req-analysis-web")).toBeDisabled(); // browser analysis is off until enabled in Tools
+  await page.locator("#req-expected").fill("A report, then an original editor.");
+  await expect(submit).toBeEnabled();
+  await submit.click();
+
+  await expect(page).toHaveURL(/#\/desk\/\d+$/);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(title);
+  await expect(page.locator(".tk-eyebrow")).toContainText("Application analysis");
+  await page.getByRole("tab", { name: "Overview" }).click();
+  await expect(page.getByText("Analysis target")).toBeVisible();
+  await expect(page.getByText("A report, then an original editor.")).toBeVisible();
+  await page.getByRole("tab", { name: "Evidence" }).click();
+  const pane = page.getByTestId("evidence-pane");
+  await expect(pane).toBeVisible();
+  await expect(pane.getByTestId("evidence-calls")).toContainText("analyze_javascript_application", { timeout: 15_000 });
+  await expect(pane.getByTestId("evidence-finding")).toHaveCount(5);
+  await expect(pane.getByRole("heading", { name: /Assumption/ })).toBeVisible();
+  await pane.getByText("Raw evidence (JSON)").click();
+  await expect(pane.locator(".ev-raw pre")).toContainText('"kind": "observed"');
+  // Let the simulated run finish: the runner takes one task at a time and the next spec starts its own.
+  await expect(page.locator(".tk-status").first()).toContainText("Ready for review", { timeout: 25_000 });
+});
+
 test("wallet shows balances section and the budget ledger", async ({ page }) => {
   await page.goto("/#/wallet");
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Wallet & Usage");
-  await expect(page.getByText("Monthly budget")).toBeVisible();
+  await expect(page.getByText("Monthly budget", { exact: true })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Fixed costs" })).toBeVisible();
 });
