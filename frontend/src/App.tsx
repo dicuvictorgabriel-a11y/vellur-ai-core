@@ -8,14 +8,11 @@ import { useAuth } from "./auth";
 import { useHashRoute } from "./router";
 import { LiveProvider } from "./live";
 
-const HomeView = lazy(() => import("./views/HomeView").then((m) => ({ default: m.HomeView })));
 const ChatView = lazy(() => import("./views/ChatView").then((m) => ({ default: m.ChatView })));
 const AgentView = lazy(() => import("./views/AgentView").then((m) => ({ default: m.AgentView })));
 const ModelsView = lazy(() => import("./views/ModelsView").then((m) => ({ default: m.ModelsView })));
 const LibraryView = lazy(() => import("./views/LibraryView").then((m) => ({ default: m.LibraryView })));
-const MusicView = lazy(() => import("./views/MusicView").then((m) => ({ default: m.MusicView })));
 const ToolsView = lazy(() => import("./views/ToolsView").then((m) => ({ default: m.ToolsView })));
-const ProjectView = lazy(() => import("./views/ProjectView").then((m) => ({ default: m.ProjectView })));
 const ThemeStudio = lazy(() => import("./views/ThemeStudio").then((m) => ({ default: m.ThemeStudio })));
 const SettingsView = lazy(() => import("./views/SettingsView").then((m) => ({ default: m.SettingsView })));
 const ServiceDeskView = lazy(() => import("./views/ServiceDeskView").then((m) => ({ default: m.ServiceDeskView })));
@@ -44,11 +41,14 @@ export function App() {
       case "chat":
         return <ChatView route={route} />;
       case "agent":
-        return <AgentView route={route} />;
+        // Executions open from their request; the old list and "new" land on the Service Desk.
+        return route.param && route.param !== "new" ? <AgentView route={route} /> : <ServiceDeskView route={{ ...route, name: "desk", param: route.param === "new" ? "new" : "" }} />;
+      case "studio":
+        return <StudioView />;
+      case "settings":
+        return <SettingsView />;
       case "models":
         return <ModelsView />;
-      case "desk":
-        return <ServiceDeskView route={route} />;
       case "wallet":
       case "costs":
         return <WalletView />;
@@ -56,24 +56,16 @@ export function App() {
       case "activity":
       case "gpu":
       case "release":
-      case "mission":
         return <InfraView route={route} />;
-      case "library":
-        return <LibraryView route={route} />;
-      case "music":
-        return <MusicView route={route} />;
       case "tools":
         return <ToolsView />;
-      case "project":
-        return <ProjectView route={route} />;
+      case "library":
+        return <LibraryView route={route} />;
       case "themes":
         return <ThemeStudio />;
-      case "settings":
-        return <SettingsView />;
-      case "studio":
-        return <StudioView />;
       default:
-        return <HomeView />;
+        // desk, and the routes of removed screens (home, projects, music, mission): the Service Desk.
+        return <ServiceDeskView route={route.name === "desk" ? route : { ...route, name: "desk", param: "" }} />;
     }
   })();
 

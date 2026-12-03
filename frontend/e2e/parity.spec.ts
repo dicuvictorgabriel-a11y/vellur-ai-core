@@ -89,18 +89,3 @@ test("chat: image attachments zoom before opening the file", async ({ page }) =>
   await page.keyboard.press("Escape");
   await expect(page.locator(".nova-lightbox")).toBeHidden();
 });
-
-test("music: cover picker sets the release cover", async ({ page }) => {
-  await page.goto("/#/music");
-  await page.locator(".nova-project-list a").first().click();
-  const choose = page.getByRole("button", { name: "Choose cover" });
-  await expect(choose).toBeVisible();
-  await choose.click();
-  const picker = page.locator(".nova-cover-picker");
-  await expect(picker).toBeVisible({ timeout: 10_000 });
-  const images = await picker.locator("button").count();
-  test.skip(images === 0, "no library images in the demo data");
-  await picker.locator("button").first().click();
-  await expect(page.locator(".nova-cover-wrap")).toBeVisible();
-  await expect(page.locator(".nova-cover-blend")).toBeVisible();
-});

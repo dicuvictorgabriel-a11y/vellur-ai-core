@@ -11,18 +11,26 @@ function collectErrors(page: Page): string[] {
   return errors;
 }
 
-test("home loads live controller data", async ({ page }) => {
+test("NOVA opens on the Service Desk with three working areas", async ({ page }) => {
   const errors = collectErrors(page);
   await page.goto("/");
-  await expect(page.getByRole("heading", { level: 1 })).toContainText(/Good (morning|afternoon|evening)/);
-  await expect(page.getByText("Controller", { exact: false }).first()).toBeVisible();
-  await expect(page.getByRole("link", { name: /NOVA/ }).first()).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Requests");
+  const rail = page.getByRole("complementary", { name: "NOVA navigation" });
+  await expect(rail.locator(".n-nav .n-nav-label")).toHaveText(["Service Desk", "Chat", "3D Studio"]);
+  await expect(rail.getByRole("link", { name: "Settings" })).toBeVisible();
+  for (const gone of ["Home", "Music Studio", "Projects", "Library", "Executions"]) {
+    await expect(rail.getByRole("link", { name: gone, exact: true })).toHaveCount(0);
+  }
+  for (const old of ["home", "music", "project", "mission"]) {          // old links land on the Service Desk
+    await page.goto(`/#/${old}`);
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Requests");
+  }
   expect(errors).toEqual([]);
 });
 
 test("main views load without API errors", async ({ page }) => {
   const errors = collectErrors(page);
-  const routes = ["desk", "desk/new", "chat", "agent", "models", "wallet", "costs", "infra", "activity", "gpu", "library", "music", "tools", "mission", "themes", "release", "settings"];
+  const routes = ["desk", "desk/new", "chat", "agent", "models", "wallet", "costs", "infra", "activity", "gpu", "library", "tools", "themes", "release", "settings"];
   for (const route of routes) {
     await page.goto(`/#/${route}`);
     await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
@@ -58,11 +66,11 @@ test("chat streams an answer and renders markdown", async ({ page }) => {
   await expect(page.locator(".nova-message.is-streaming")).toHaveCount(0, { timeout: 30_000 });
 });
 
-test("mobile menu reaches a view", async ({ page }) => {
+test("phone: Settings leads to the administration pages", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/");
-  await page.getByRole("navigation", { name: "Main" }).getByRole("button", { name: "Everything in NOVA" }).click();
-  await page.getByRole("dialog", { name: "Everything in NOVA" }).getByRole("link", { name: "Music" }).click();
-  await expect(page.getByRole("heading", { level: 1 })).toContainText("Releases");
-  await expect(page.locator(".nova-tool-grid")).toHaveCount(0);
+  await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Settings" }).click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Settings");
+  await page.getByRole("navigation", { name: "Administration" }).getByRole("link", { name: /AI Models/ }).click();
+  await expect(page).toHaveURL(/#\/models$/);
 });

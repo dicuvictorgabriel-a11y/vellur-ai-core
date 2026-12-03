@@ -20,21 +20,22 @@ then `AGENTS.md`. Keep it short and factual; update it in the same commit as the
 | Feature | State | Notes |
 | --- | --- | --- |
 | Login / password change | operational | frozen (`auth.py`) |
-| Home (Mission Control) | operational | now driven by requests (`classifyTickets`) |
+| Home (Mission Control) | **removed (2026-12-03)** | owner decision: NOVA keeps Requests, Chat, 3D Studio; `#/home` opens the Service Desk |
 | Service Desk (requests) | **new, operational** | `tickets.py`, `ServiceDeskView.tsx` |
 | Agent executions | operational | `#/agent` kept as "Executions"; tickets wrap them |
 | Live Preview | **partial** | runner static/dev preview + iframe; no readiness states, console or custom viewport yet |
 | Agent screenshots | operational in image | needs `AGENT_BROWSER=1` image (default since #29) |
 | Delivery (PR / push / install) | operational | inside ticket and execution "Delivery" tabs |
 | Chat | operational | "Create request from conversation" |
-| Projects | operational | "New request in this project" |
+| Projects | **removed (2026-12-03)** | repositories are chosen (or created: "New repository…") in New request |
 | Wallet & Usage | **new** | OpenRouter balance only where the key allows; other providers: own usage records |
 | REA application analysis | **new (2026-12-03)** | `docs/REA.md`: App analysis requests, Evidence tab, Tools → Agent tools; MCP path verified with real processes and a scripted model, not with a real LLM or on the server |
 | AI Models / routing | operational | unchanged screen, new styling |
 | Infrastructure (GPU, versions, activity, objectives) | operational | grouped under `#/infra`; old routes alias |
 | 3D Studio | **unreliable / basic** | iframe of the older studio; see backlog |
-| Music Studio | operational (basic) | unchanged |
-| Library (project memory) | operational | not yet a unified asset library |
+| Music Studio | **removed (2026-12-03)** | UI and backend deleted; its tables stay on disk untouched |
+| Library (project memory) | operational, moved | now "Agent memory" under Settings |
+| Mission Control / Objectives | **removed (2026-12-03)** | UI and backend deleted; tables stay on disk untouched |
 | Theme Studio / materials | operational | Experience 3.0 |
 
 ## Architecture decisions (this run)
@@ -52,9 +53,9 @@ then `AGENTS.md`. Keep it short and factual; update it in the same commit as the
   explicit instructions in the prompt. They are not separate runtimes; the UI says "agent" only as a profile label.
 - **Billing**: OpenRouter `GET /api/v1/credits` and `GET /api/v1/key` with the stored key, server side, cached 120 s.
   No purchase/top-up automation (not offered safely; payment stays on openrouter.ai). Low-credit warning below $5.
-- **Navigation by intent**: Workspace (Home, Service Desk, Conversations, Projects) · Creative (3D Studio, Music Studio,
-  Library, Tools) · Management (Wallet & Usage, AI Models, Infrastructure, Settings) + Theme Studio, Executions.
-  Aliases keep `#/costs`, `#/gpu`, `#/release`, `#/activity`, `#/mission`, `#/agent/new` working.
+- **Navigation (revised 2026-12-03 by the owner)**: Service Desk · Chat · 3D Studio, plus Settings, which links the
+  administration pages (AI Models, Wallet & Usage, System & versions, Agent tools, Agent memory, Theme Studio).
+  Removed screens' routes (`#/home`, `#/project`, `#/music`, `#/mission`, `#/agent`) open the Service Desk.
 
 ## Open-source research (decisions)
 

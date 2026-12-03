@@ -150,6 +150,13 @@ class FakeGitHub:
             if self.user_status != 200:
                 return httpx.Response(self.user_status, json={"message": self.user_message})
             return httpx.Response(200, json={"login": "octo", "id": 7})
+        if p == "/user/repos" and req.method == "POST":
+            status = getattr(self, "create_status", 201)
+            if status != 201:
+                return httpx.Response(status, json={"message": getattr(self, "create_message", "refused")})
+            return httpx.Response(201, json={"full_name": f"octo/{body['name']}", "default_branch": "main",
+                                             "private": bool(body.get("private")),
+                                             "html_url": f"https://github.com/octo/{body['name']}"})
         if p == "/user/repos":
             return httpx.Response(200, json=[{"full_name": "o/r", "default_branch": "main", "private": True},
                                              {"full_name": "o/s", "default_branch": "dev", "private": False}])

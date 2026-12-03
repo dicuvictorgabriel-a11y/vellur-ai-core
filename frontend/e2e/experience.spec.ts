@@ -24,7 +24,7 @@ test.describe("NOVA Experience 3.0", () => {
   });
 
   test("command palette navigates", async ({ page }) => {
-    await page.goto("/#/home");
+    await page.goto("/#/desk");
     await expect(page.getByRole("button", { name: /Search and commands/ }).first()).toBeVisible();
     await page.keyboard.press("Control+k");
     const dialog = page.getByRole("dialog", { name: "Command palette" });
@@ -32,19 +32,10 @@ test.describe("NOVA Experience 3.0", () => {
     const search = page.getByRole("combobox", { name: "Search commands" });
     await expect(search).toBeFocused();
     await search.fill("models");
-    await expect(page.getByRole("option", { selected: true })).toContainText("Models");
+    await expect(dialog.getByRole("option", { selected: true })).toContainText("Models");
     await page.keyboard.press("Enter");
     await expect(page).toHaveURL(/#\/models$/);
     await expect(dialog).toHaveCount(0);
-  });
-
-  test("Mission Control composer hands text to a new request", async ({ page }) => {
-    await page.goto("/#/home");
-    await page.getByRole("textbox", { name: "Ask anything or describe a task" }).fill("Add a dark mode toggle");
-    await page.locator(".mc-composer").getByRole("button", { name: "New request" }).click();
-    await expect(page).toHaveURL(/#\/desk\/new$/);
-    await expect(page.locator("#task-prompt")).toHaveValue("Add a dark mode toggle");
-    await expect(page.getByText(/Brought over from Mission Control/)).toBeVisible();
   });
 
   test("a conversation becomes a request with chosen context", async ({ page }) => {
@@ -66,25 +57,29 @@ test.describe("NOVA Experience 3.0", () => {
       await expect(page.getByRole("tab", { name: new RegExp(`^${name}`) })).toHaveAttribute("aria-selected", "true");
     }
     await page.setViewportSize({ width: 390, height: 844 });
-    for (const route of ["home", "agent/1", "chat", "themes", "desk", "desk/new", "desk/1", "wallet", "infra"]) {
+    for (const route of ["agent/1", "chat", "studio", "settings", "themes", "desk", "desk/new", "desk/1", "wallet", "infra", "tools"]) {
       await page.goto(`/#/${route}`);
       await page.waitForTimeout(400);
       expect(await page.evaluate(() => document.documentElement.scrollWidth), route).toBeLessThanOrEqual(390);
     }
   });
 
-  test("phone: tab bar, new-work sheet and the everything sheet", async ({ page }) => {
+  test("phone: tab bar with Requests, Chat, new work, 3D Studio and Settings", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.goto("/#/home");
+    await page.goto("/#/desk");
     const bar = page.getByRole("navigation", { name: "Main" });
     await expect(bar).toBeVisible();
+    await bar.getByRole("link", { name: /Chat/ }).click();
+    await expect(page).toHaveURL(/#\/chat$/);
     await bar.getByRole("link", { name: /Requests/ }).click();
     await expect(page).toHaveURL(/#\/desk$/);
     await bar.getByRole("button", { name: "Start something new" }).click();
     await page.getByRole("dialog", { name: "Start something new" }).getByRole("button", { name: /New request/ }).click();
     await expect(page).toHaveURL(/#\/desk\/new$/);
-    await bar.getByRole("button", { name: "Everything in NOVA" }).click();
-    await page.getByRole("dialog", { name: "Everything in NOVA" }).getByRole("button", { name: "Search and commands" }).click();
-    await expect(page.getByRole("dialog", { name: "Command palette" })).toBeVisible();
+    await bar.getByRole("link", { name: /3D Studio/ }).click();
+    await expect(page).toHaveURL(/#\/studio$/);
+    await bar.getByRole("link", { name: /Settings/ }).click();
+    await expect(page).toHaveURL(/#\/settings$/);
+    await expect(bar.getByRole("button", { name: "Everything in NOVA" })).toHaveCount(0);
   });
 });

@@ -13,8 +13,9 @@ test("real login, forced password change and session shell", async ({ page }) =>
   await page.locator("#new-password").fill("browser-new-password");
   await page.locator("#confirm-password").fill("browser-new-password");
   await page.getByRole("button", { name: "Save password" }).click();
-  await expect(page.getByRole("heading", { level: 1 })).toContainText(/Good (morning|afternoon|evening)/, { timeout: 30_000 });
+  // NOVA opens on the Service Desk (Home was removed by the owner on 2026-12-03).
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Requests", { timeout: 30_000 });
   await page.reload();
-  await expect(page.getByRole("heading", { level: 1 })).toContainText(/Good (morning|afternoon|evening)/);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Requests");
   await expect(page.getByRole("heading", { name: "Sign in" })).toHaveCount(0);
 });

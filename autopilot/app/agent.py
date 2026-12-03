@@ -26,6 +26,7 @@ from .router import Router
 
 REPO_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$")
 BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,100}$")
+NEW_REPO_RE = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 FINAL = ("done", "failed", "cancelled", "timeout", "over_budget")
 MAX_TARBALL = 400 * 1024 * 1024
@@ -84,6 +85,10 @@ CONTINUE_PROMPT = ("Your previous reply was cut off because it reached the outpu
 FOLLOWUP_SUFFIX = ("\n\n(When you are done, finish again with the report: ## Summary, ## Done, ## Not done, ## Tests and the "
                    "STATUS line.)")
 TOOL_IDS = ("rea",)
+RUNNER_OUTDATED = ("the agent workspace on the server is an older version without agent tools: its image was not "
+                   "rebuilt during the last update. The next installed version rebuilds it; to do it now, run on the "
+                   "server: sudo vac agent enable")
+
 REA_PROMPT = """
 
 ## Application analysis with REA (enabled for this task)
@@ -303,6 +308,25 @@ class GitHub:
                 break
         return out
 
+    async def create_repo(self, name: str, private: bool = True, description: str = "") -> dict:
+        """POST /user/repos with a first commit (README), so the new repository has a default branch at once."""
+        try:
+            r = await self._req("POST", "/user/repos", json={"name": name, "private": private, "auto_init": True,
+                                                              "description": description})
+        except AgentError as e:
+            if e.code == "github_rejected":
+                raise AgentError("repo_exists", f"GitHub refused the name “{name}”: a repository with this name may "
+                                                "already exist in your account, or the name is not allowed.", 409, e.data)
+            if e.code in ("github_forbidden", "github_not_found"):
+                raise AgentError("repo_forbidden", "The saved GitHub token is not allowed to create repositories. A "
+                                                   "fine-grained token needs “All repositories” with Administration: "
+                                                   "Read and write (and Contents: Read and write); a classic token needs "
+                                                   "the “repo” scope. Update it in Settings → GitHub.", 403, e.data)
+            raise
+        j = r.json()
+        return {"name": str(j.get("full_name") or ""), "default_branch": j.get("default_branch") or "main",
+                "private": bool(j.get("private")), "url": str(j.get("html_url") or "")}
+
     async def branches(self, repo: str) -> list:
         r = await self._req("GET", f"/repos/{repo}/branches", params={"per_page": 100})
         return [b["name"] for b in r.json()]
@@ -469,6 +493,23 @@ class AgentManager:
             return await gh.repos()
         finally:
             await gh.c.aclose()
+
+    async def create_repo(self, name: str, private: bool = True, description: str = "") -> dict:
+        """Create a new repository in the token owner's account (the owner chose “New repository”)."""
+        name, description = (name or "").strip(), (description or "").strip()[:300]
+        if not NEW_REPO_RE.match(name) or name in (".", "..") or name.lower().endswith(".git"):
+            raise AgentError("invalid", "repository name: letters, digits, '-', '_' or '.', up to 100 characters")
+        if not self.github_token():
+            raise AgentError("github_auth", "no GitHub token saved: add one in Settings → GitHub first", 400)
+        gh = GitHub(self.github_token(), self.github_transport)
+        try:
+            out = await gh.create_repo(name, bool(private), description)
+        finally:
+            await gh.c.aclose()
+        if not REPO_RE.match(out["name"]):
+            raise AgentError("github", "GitHub did not return the new repository's name", 502)
+        self.db.event("info", "agent", f"GitHub repository created: {out['name']}", private=out["private"])
+        return out
 
     async def branches(self, repo: str) -> dict:
         repo = (repo or "").strip()
@@ -950,15 +991,32 @@ class AgentManager:
         out = {"settings": {"agent_tools_rea": bool(st.get("agent_tools_rea", True)),
                             "agent_tools_rea_web": bool(st.get("agent_tools_rea_web", False))}, "tools": [], "error": ""}
         try:
-            out["tools"] = (await self._runner("GET", "/tools")).json().get("tools", [])
-        except AgentError as e:
-            out["error"] = e.message
+            r = await self.runner.request("GET", "/tools")
+        except httpx.HTTPError as e:
+            out["error"] = f"the agent workspace is not reachable ({e.__class__.__name__}); it may be stopped or restarting"
+            out["runner"] = "unreachable"
+            return out
+        if r.status_code == 404:
+            # An agent container built before agent tools existed: the controller was updated, the image was not.
+            out["error"] = RUNNER_OUTDATED
+            out["runner"] = "outdated"
+        elif r.status_code >= 400:
+            out["error"] = f"agent workspace error {r.status_code}"
+            out["runner"] = "error"
+        else:
+            out["tools"] = r.json().get("tools", [])
+            out["runner"] = "ok"
         return out
 
     async def tool_doctor(self, tool: str) -> dict:
         if tool not in TOOL_IDS:
             raise AgentError("invalid", "unknown agent tool", 404)
-        r = await self._runner("POST", f"/tools/{tool}/doctor", timeout=180)
+        try:
+            r = await self._runner("POST", f"/tools/{tool}/doctor", timeout=180)
+        except AgentError as e:
+            if e.code == "expired":              # 404 from a runner that predates agent tools
+                raise AgentError("runner_outdated", RUNNER_OUTDATED, 409) from None
+            raise
         result = r.json()
         self.db.event("info" if result.get("healthy") else "warn", "agent", f"agent tool {tool} check",
                       healthy=bool(result.get("healthy")))

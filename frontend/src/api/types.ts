@@ -362,68 +362,6 @@ export interface Knowledge {
   [key: string]: unknown;
 }
 
-export interface MissionItem {
-  id: number;
-  title: string;
-  detail?: string;
-  state?: string;
-  plan?: string;
-  repo?: string;
-  base?: string;
-  blocked_reason?: string;
-  cost_estimate_usd?: number | null;
-  depends_on?: number | null;
-  objective_id?: number | null;
-  agent_task_id?: number | null;
-  [key: string]: unknown;
-}
-
-export interface MissionObjective {
-  id: number;
-  title: string;
-  detail?: string;
-  state?: string;
-  cost_estimate_usd?: number | null;
-  [key: string]: unknown;
-}
-
-export interface Mission {
-  objective?: MissionObjective | null;
-  parked_objectives?: MissionObjective[];
-  items?: MissionItem[];
-  next?: MissionItem | null;
-  [key: string]: unknown;
-}
-
-export interface MusicTrack {
-  id: number;
-  release_id: number;
-  title: string;
-  duration: string;
-  notes?: string;
-  position?: number;
-  [key: string]: unknown;
-}
-
-export interface MusicRelease {
-  id: number;
-  title: string;
-  artist: string;
-  status: string;
-  target_date: string;
-  released_at?: string;
-  notes?: string;
-  cover_image_id?: string;
-  created?: number;
-  updated?: number;
-  tracks: MusicTrack[];
-}
-
-export interface MusicState {
-  profile: { artist_name?: string; genre?: string; bio?: string; links?: string; [key: string]: unknown };
-  releases: MusicRelease[];
-}
-
 export interface ReleaseState {
   approved: string;
   approved_at: number;
@@ -585,6 +523,7 @@ export interface AgentToolsState {
   settings: { agent_tools_rea: boolean; agent_tools_rea_web: boolean };
   tools: AgentToolInfo[];
   error: string;
+  runner?: "ok" | "outdated" | "unreachable" | "error";
 }
 export interface EvidenceFinding { id: string; kind: string; title: string; detail: string; evidence: Array<{ tool: string; ref: string; excerpt: string }> }
 export interface TaskEvidence {

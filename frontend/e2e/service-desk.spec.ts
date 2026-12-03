@@ -76,6 +76,24 @@ test("analysis request: authorization, target, evidence tab", async ({ page }) =
   await expect(page.locator(".tk-status").first()).toContainText("Ready for review", { timeout: 25_000 });
 });
 
+test("new repository: always offered, name required, created before the request", async ({ page }) => {
+  await page.goto("/#/desk/new");
+  await page.locator("#task-prompt").fill("Start a new site with a landing page");
+  await page.locator("#task-repo").fill("zz-no-such-repo");
+  await page.getByRole("option", { name: /New repository/ }).click();     // offered even while filtering
+  const submit = page.getByRole("button", { name: "Submit request" });
+  await expect(page.locator("#req-new-repo")).toBeVisible();
+  await expect(submit).toBeDisabled();                                       // a name is required
+  await page.locator("#req-new-repo").fill("my new site");
+  await expect(page.locator("#req-new-repo")).toHaveValue("my-new-site");
+  await expect(page.locator("#req-new-repo-private")).toBeChecked();         // private by default
+  await expect(page.getByText(/Creates a new private repository/)).toBeVisible();
+  await submit.click();
+  // The preview has no GitHub access: creating the repository is refused and no request is created.
+  await expect(page.getByText(/GitHub token|not allowed to create repositories/).first()).toBeVisible();
+  await expect(page).toHaveURL(/#\/desk\/new$/);
+});
+
 test("wallet shows balances section and the budget ledger", async ({ page }) => {
   await page.goto("/#/wallet");
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Wallet & Usage");
