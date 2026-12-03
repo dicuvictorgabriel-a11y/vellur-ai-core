@@ -458,6 +458,7 @@ function eventLine(e: TicketEvent): { title: string; detail?: string; tone: stri
     case "status": return { title: `${STATUS_LABEL[String(d.frm)] || d.frm} → ${STATUS_LABEL[String(d.to)] || d.to}`, detail: d.reason ? String(d.reason) : undefined, tone: STATUS_TONE[String(d.to)] || "muted" };
     case "execution": return { title: `Agent ${d.mode === "continued" ? "continued in the same session" : d.mode === "transferred" ? "started a new execution with the context" : "started"} · #${d.task_id}`, detail: d.model ? String(d.model) : undefined, tone: "ok" };
     case "execution_failed": return { title: "The agent could not start", detail: String(d.message || ""), tone: "bad" };
+    case "workspace_lost": return { title: `The workspace of execution #${d.task_id} was lost; continuing in a new one`, detail: String(d.message || ""), tone: "warn" };
     case "revision": return { title: `Revision ${d.revision} requested`, detail: String(d.text || ""), tone: "warn" };
     case "question": return { title: "Question for the agent", detail: String(d.text || ""), tone: "accent" };
     case "retry": return { title: "Retry", detail: String(d.text || ""), tone: "accent" };

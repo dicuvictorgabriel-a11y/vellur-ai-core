@@ -443,14 +443,23 @@ class Tickets:
                     revision=row["revision"], attachments=len(attachments))
         task = self._latest_task(tid)
         try:
+            lost = ""
             if task and task.get("started") and task["state"] in FINAL:
                 # Same agent session and workspace: the agent keeps its full context.
-                await self.agent.message(task["id"], text, model or None, False, False, attachments,
-                                         requirement="" if (question or retry) else feedback)
-                self.db.x("INSERT INTO ticket_runs(ticket_id,task_id,revision,mode,created) VALUES(?,?,?,?,?)",
-                          (tid, task["id"], row["revision"], "continued", time.time()))
-                self._event(tid, "execution", "system", task_id=task["id"], mode="continued", model=model or row["model"])
-            else:
+                try:
+                    await self.agent.message(task["id"], text, model or None, False, False, attachments,
+                                             requirement="" if (question or retry) else feedback)
+                    self.db.x("INSERT INTO ticket_runs(ticket_id,task_id,revision,mode,created) VALUES(?,?,?,?,?)",
+                              (tid, task["id"], row["revision"], "continued", time.time()))
+                    self._event(tid, "execution", "system", task_id=task["id"], mode="continued", model=model or row["model"])
+                except AgentError as e:
+                    if e.code != "expired":
+                        raise
+                    # Owner report 2026-12-03: the agent workspace no longer had the execution, and Retry repeated
+                    # the same error forever. Continue in a NEW execution instead, saying plainly what was lost.
+                    lost = e.message
+                    self._event(tid, "workspace_lost", "system", task_id=task["id"], message=e.message)
+            if lost or not (task and task.get("started") and task["state"] in FINAL):
                 # No resumable session: a new execution receives the objective, the previous outcome and the feedback.
                 prior = ""
                 if task:
@@ -458,6 +467,11 @@ class Tickets:
                     prior = (f"Previous attempt (execution {task['id']}): state {task['state']}"
                              f"{', outcome ' + str(task.get('outcome')) if task.get('outcome') else ''}. "
                              f"{str(report.get('why') or task.get('error') or '')[:1500]}")
+                if lost:
+                    prior += ("\nThe previous agent workspace no longer exists, so files it changed but did not publish "
+                              "are gone. Start from the repository as it is now; do not assume earlier files exist.")
+                    if retry:
+                        text = "Do the request again from the start in this new workspace and finish it."
                 await self._start(tid, self._prompt(row, f"{prior}\n\n{text}".strip()), "transferred", attachments, False)
             self._move(tid, "in_progress", "system", "retry started" if retry else "the agent is answering" if question
                        else "the agent started the revision")

@@ -51,6 +51,7 @@ BROWSER_CHECK = os.environ.get("NOVA_BROWSER_CHECK", "nova-browser-check")
 
 tasks = {}
 lock = threading.Lock()
+BOOT = time.time()        # when this runner process started: tells the controller whether a missing task is a restart
 
 
 def browser_exe():
@@ -458,6 +459,8 @@ def load_state():
         if t["state"] in ("created", "running"):
             t["state"], t["error"], t["ended"] = "failed", "the agent workspace restarted during this run", time.time()
         tasks[int(name[1:])] = t
+    # Evidence for the owner's logs (`sudo vac logs agent`): which executions survived the restart.
+    print(f"runner start: work={WORK} loaded tasks={sorted(tasks)}", flush=True)
 
 
 def pump(t, stream, path):
@@ -1276,6 +1279,7 @@ def auto_shots(tid, t):
 def cleanup():
     done = sorted((t["ended"] or 0, tid) for tid, t in tasks.items() if t["state"] not in ("created", "running"))
     for _, tid in done[:-KEEP_TASKS]:
+        print(f"cleanup: removed the workspace of task {tid} (only the latest {KEEP_TASKS} are kept)", flush=True)
         if preview["tid"] == tid:
             stop_preview()
         shutil.rmtree(tasks[tid]["dir"], ignore_errors=True)
@@ -1696,7 +1700,8 @@ class H(BaseHTTPRequestHandler):
                 return self.send(404, {"error": "this project has 3D models but no web page; open VELLUR 3D Studio"})
             return self.send(404, {"error": plan["why"]})
         if parts == ["healthz"]:
-            return self.send(200, {"ok": True, "busy": any(t["state"] in ("created", "running") for t in tasks.values())})
+            return self.send(200, {"ok": True, "busy": any(t["state"] in ("created", "running") for t in tasks.values()),
+                                   "started": BOOT})
         if parts == ["tools"] and method == "GET":
             return self.send(200, {"tools": tool_catalog()})
         if parts == ["tools", "browser", "doctor"] and method == "POST":
@@ -1725,7 +1730,8 @@ class H(BaseHTTPRequestHandler):
         tid = int(parts[1])
         t = tasks.get(tid)
         if t is None:
-            return self.send(404, {"error": "unknown task"})
+            return self.send(404, {"error": "unknown task", "runner_started": BOOT,
+                                   "folder_exists": os.path.isdir(tdir(tid))})
         repo = os.path.join(t["dir"], "repo")
         action = parts[2] if len(parts) > 2 else ""
         if method == "PUT" and action == "source":
