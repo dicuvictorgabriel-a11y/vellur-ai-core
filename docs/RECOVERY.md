@@ -71,3 +71,23 @@ interrupted tasks.
   the workspace, but this is the agent's judgement, not a transaction.
 - Reservations for automatic routing are in memory; in-flight reservations are dropped on restart (their usage is
   still recorded by the provider call that completes or fails).
+
+## Lost agent workspace during a run (owner report 2026-12-03)
+
+Seen: during a run the controller got "unknown task" from the runner. Every **Retry** then repeated "the workspace of
+this task no longer exists … (only the latest tasks are kept)". That message was wrong (the 12-task limit was not the
+cause) and Retry could never succeed.
+
+- **Root cause.** Not confirmed yet. It needs the agent's logs from that time (`sudo vac logs agent`) and the install
+  history (Activity → NOVA version). What *is* verified: an update rebuilds the agent image (minutes) after checking
+  only once that no task runs, so a task started during the build was killed when `vac agent enable` recreated the
+  container.
+- **Fixed:**
+  - `vac agent enable` waits (up to 45 min, `VAC_AGENT_WAIT`) while the agent reports a running task before it
+    recreates the container.
+  - The runner logs which tasks it reloaded at start and every workspace `cleanup` removes. A 404 now carries the
+    runner's start time and whether the task folder exists; the controller's message names a restart instead of the
+    12-task limit.
+  - A follow-up (Revise/Retry/question) first asks the runner whether it still has the execution and its session. If
+    it does not, the request continues in a **new execution** (event `workspace_lost`), with the objective and the
+    previous outcome, and says plainly that unpublished files from the lost workspace are gone.

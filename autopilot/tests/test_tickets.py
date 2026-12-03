@@ -70,6 +70,36 @@ async def test_failed_execution_waits_for_input_and_retry_resumes(agents):
     assert (await ticket(admin, t["id"]))["status"] == "ready_for_review"
 
 
+async def test_retry_after_the_workspace_was_lost_starts_a_new_execution(agents):
+    """Owner report 2026-12-03: the agent container restarted, the runner had no record of the execution, and every
+    Retry repeated "the workspace of this task no longer exists". Retry must continue in a NEW execution instead."""
+    import httpx
+    ctrl, router, mgr, runner, gh, admin = agents()
+    runner.runs = [runner.runs[0], runner.runs[0]]
+    t = (await admin.post("/autopilot/api/tickets", headers=WRITE, json={"description": "Build the noise shader", "repo": "o/r"})).json()
+    old = t["task_id"]
+    await wait_final(mgr, old)
+    ctrl.db.x("UPDATE tasks SET state='failed', error='lost' WHERE id=?", (old,))
+    real = runner.handler
+
+    def handler(req):
+        if req.url.path.startswith(f"/tasks/{old}"):
+            return httpx.Response(404, json={"error": "unknown task", "runner_started": 1764777120, "folder_exists": False})
+        return real(req)
+
+    mgr.runner._transport.handler = handler
+    r = await admin.post(f"/autopilot/api/tickets/{t['id']}/retry", headers=WRITE)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["runs"][-1]["mode"] == "transferred" and body["task_id"] != old
+    lost = [e for e in body["events"] if e["kind"] == "workspace_lost"]
+    assert lost and "no record of this task" in lost[0]["data"]["message"] and "only the latest" not in lost[0]["data"]["message"]
+    prompt = mgr.task(body["task_id"])["prompt"]
+    assert "no longer exists" in prompt and "from the start" in prompt and "Build the noise shader" in prompt
+    await wait_final(mgr, body["task_id"])
+    assert (await ticket(admin, t["id"]))["status"] == "ready_for_review"
+
+
 async def test_unavailable_agent_keeps_the_request(agents):
     ctrl, router, mgr, runner, gh, admin = agents()
     mgr._check_can_run = lambda: (_ for _ in ()).throw(__import__("app.agent", fromlist=["AgentError"]).AgentError("unavailable", "agent runner offline", 503))

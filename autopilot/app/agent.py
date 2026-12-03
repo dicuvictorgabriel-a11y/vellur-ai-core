@@ -50,6 +50,26 @@ def _fold(word: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFKD", word) if not unicodedata.combining(c)).upper()
 
 
+def _expired_message(r: httpx.Response) -> str:
+    """Say WHY the runner has no workspace for a task, from what it reports (owner report 2026-12-03: the old text
+    blamed the 12-task limit for a workspace lost in a container restart)."""
+    try:
+        data = r.json()
+    except ValueError:
+        data = {}
+    if r.status_code == 410:
+        return f"the agent workspace cannot continue this task: {data.get('error') or 'gone'}; start a new execution"
+    if data.get("error") == "unknown task" and data.get("runner_started"):
+        at = time.strftime("%d %b %H:%M UTC", time.gmtime(float(data["runner_started"])))
+        return (f"the agent workspace has no record of this task: its container started at {at} (a server update or a "
+                "crash restarts it) and "
+                + ("found the task's folder without its saved state" if data.get("folder_exists")
+                   else "the task's folder is not on its disk") + ". Files that were not published are lost; "
+                "Retry starts a new execution")
+    return ("the workspace of this task no longer exists on the server (only the latest tasks are kept); "
+            "start a new task")
+
+
 def status_claim(text: str) -> tuple:
     """(claim, word): the last recognised STATUS word as COMPLETE/PARTIAL/BLOCKED, and what the agent actually wrote.
     An unknown word gives ("", word); no STATUS line gives ("", "")."""
@@ -634,8 +654,7 @@ class AgentManager:
         if r.status_code == 409:
             raise AgentError("busy", "the agent workspace is busy with another task", 409)
         if r.status_code in (404, 410):
-            raise AgentError("expired", "the workspace of this task no longer exists on the server "
-                                        "(only the latest tasks are kept); start a new task", 410)
+            raise AgentError("expired", _expired_message(r), 410)
         if r.status_code >= 400:
             raise AgentError("runner", f"agent workspace error {r.status_code}: {r.text[:200]}", 502)
         return r
@@ -867,6 +886,12 @@ class AgentManager:
             raise AgentError("expired", "this task never started an agent session; start a new task", 410)
         visual_inspection, vision_note = self._vision_allowed(visual_inspection, model or t["model"])
         self._check_can_run()
+        # Ask the workspace first: if it no longer has this execution (container restarted, workspace removed), say so
+        # now, so the caller (a request's Retry/Revise) can start a new execution instead of queuing a run that fails.
+        info = (await self._runner("GET", f"/tasks/{tid}")).json()
+        if not info.get("session"):
+            raise AgentError("expired", "the agent workspace has no agent session for this task to continue; "
+                                        "start a new execution", 410)
         try:
             rows = self.attachments.select(attachments or [], task_id=tid)
         except ValueError as e:
