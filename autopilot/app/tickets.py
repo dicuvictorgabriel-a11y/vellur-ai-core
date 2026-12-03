@@ -309,6 +309,14 @@ class Tickets:
     def _prompt(self, row: dict, extra: str = "") -> str:
         profile = PROFILES.get(row["profile"], PROFILES["development"])
         parts = [row["description"].strip() or row["title"]]
+        tail = self._prompt_tail(row, profile, extra)
+        room = 20000 - len(tail) - 2
+        if len(parts[0]) > room:            # never silently drop the acceptance criteria or the expected output
+            parts[0] = parts[0][:max(0, room - 90)] + "\n[… the description was shortened to fit; criteria below are complete]"
+        return (parts[0] + "\n\n" + tail)[:20000] if tail else parts[0][:20000]
+
+    def _prompt_tail(self, row: dict, profile: dict, extra: str) -> str:
+        parts = []
         if row["acceptance"].strip():
             parts.append("Acceptance criteria (the owner checks these):\n" + row["acceptance"].strip())
         parts.append(f"Request {number(row['id'])} · {TYPES.get(row['type'], row['type'])}. {profile['brief']}")
@@ -317,7 +325,7 @@ class Tickets:
             parts.append(f"Expected output: {expected}")
         if extra:
             parts.append(extra)
-        return "\n\n".join(parts)[:20000]
+        return "\n\n".join(parts)
 
     def _check_budget(self, row: dict, override: bool) -> None:
         if row["budget_usd"] and not override:
@@ -341,6 +349,7 @@ class Tickets:
                                        spec.get("tools"), spec.get("tool_options"), spec.get("analysis"))
         self.db.x("INSERT INTO ticket_runs(ticket_id,task_id,revision,mode,created) VALUES(?,?,?,?,?)",
                   (tid, task["id"], row["revision"], mode, time.time()))
+        self.agent.set_quality_budget(task["id"], float(row["budget_usd"] or 0))
         self._event(tid, "execution", "system", task_id=task["id"], mode=mode, model=row["model"])
         return task
 
@@ -436,7 +445,8 @@ class Tickets:
         try:
             if task and task.get("started") and task["state"] in FINAL:
                 # Same agent session and workspace: the agent keeps its full context.
-                await self.agent.message(task["id"], text, model or None, False, False, attachments)
+                await self.agent.message(task["id"], text, model or None, False, False, attachments,
+                                         requirement="" if (question or retry) else feedback)
                 self.db.x("INSERT INTO ticket_runs(ticket_id,task_id,revision,mode,created) VALUES(?,?,?,?,?)",
                           (tid, task["id"], row["revision"], "continued", time.time()))
                 self._event(tid, "execution", "system", task_id=task["id"], mode="continued", model=model or row["model"])

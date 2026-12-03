@@ -199,3 +199,19 @@ what works and what is broken, and the acceptance checklist. Precision Studio wa
   findings must cite REA output. Implementations must be original.
 - Proof of the MCP path: `python3 dev/rea_e2e.py` (real runner + OpenCode + REA, scripted model). Tests:
   `autopilot/tests/test_rea.py`, `frontend/e2e/rea.spec.ts`.
+
+## Quality gate (2026-12-03, docs/QUALITY.md — read it first)
+
+- A task's `completed` needs the agent's claim **and** NOVA's verification. After a normal run the runner collects
+  trusted facts (`POST /tasks/{id}/verify`: cited files, todo list, syntax, the project's tests, `agent/nova-browser-check`
+  in headless Chromium on the preview); `app/quality.py: judge` decides `verified | unverified | failed`. Never let
+  the agent's own report or a developer-generated test report count as verified evidence.
+- Checklist: extracted deterministically from the request (no model call), stored per task, revisions add `R{n}`
+  (mandatory). Never weaken mandatory criteria.
+- Corrections: same OpenCode session, `agent_quality_corrections` (default 2, hard cap 4), request + monthly budget.
+  Missing browser or tests that cannot run are blockers (`unverified`), never corrected or passed.
+- Browser tooling is pinned in `agent/Dockerfile`: `@playwright/cli` 0.1.25 (agent skill `playwright-cli`), the
+  same playwright-core for NOVA's scripts, axe-core 4.14.1. No Playwright MCP, no extra OpenCode plugins
+  (todo-enforcer/yaml-hooks were tested and rejected). Nothing is exposed outside the agent container.
+- Proof with real processes: `python3 dev/quality_e2e.py` (scripted model). Tests: `autopilot/tests/test_quality.py`.
+  UI: Verification card in the task Overview; Settings → Agent tools → Browser verification (Run browser check).

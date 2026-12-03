@@ -11,6 +11,7 @@ short-lived inference token for the VELLUR model router. Standard library only.
 """
 import base64
 import contextlib
+import glob
 import hashlib
 import io
 import json
@@ -44,8 +45,84 @@ PASS_ENV = ("PATH", "LANG", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_prox
 GIT_ID = {"GIT_AUTHOR_NAME": "VELLUR Agent", "GIT_AUTHOR_EMAIL": "agent@vellur.invalid",
           "GIT_COMMITTER_NAME": "VELLUR Agent", "GIT_COMMITTER_EMAIL": "agent@vellur.invalid"}
 
+SKILLS_DIR = os.environ.get("NOVA_SKILLS", "/usr/local/share/nova/skills")
+AXE_JS = os.environ.get("NOVA_AXE", "")
+BROWSER_CHECK = os.environ.get("NOVA_BROWSER_CHECK", "nova-browser-check")
+
 tasks = {}
 lock = threading.Lock()
+
+
+def browser_exe():
+    """The Chromium headless shell installed in the image (the same discovery as vellur-screenshot), or ""."""
+    cand = os.environ.get("VELLUR_BROWSER", "")
+    if cand and shutil.which(cand):
+        return shutil.which(cand)
+    root = os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "/opt/pw-browsers")
+    shells = sorted(glob.glob(os.path.join(root, "chromium_headless_shell-*", "chrome-*", "chrome-headless-shell"))
+                    + glob.glob(os.path.join(root, "chromium_headless_shell-*", "chrome-linux", "headless_shell")))
+    for b in shells[-1:] + ["chromium", "chromium-browser"]:
+        if os.path.isabs(b) and os.access(b, os.X_OK):
+            return b
+        if not os.path.isabs(b) and shutil.which(b):
+            return shutil.which(b)
+    return ""
+
+
+_npm_root = []
+
+
+def node_path():
+    """Global node_modules (playwright-core, axe-core): resolvable by NOVA's own scripts, never by the repository."""
+    if not _npm_root:
+        try:
+            _npm_root.append(subprocess.run(["npm", "root", "-g"], capture_output=True, timeout=20).stdout.decode().strip())
+        except (OSError, subprocess.TimeoutExpired):
+            _npm_root.append("")
+    return _npm_root[0]
+
+
+def axe_path():
+    if AXE_JS:
+        return AXE_JS if os.path.isfile(AXE_JS) else ""
+    p = os.path.join(node_path(), "axe-core", "axe.min.js") if node_path() else ""
+    return p if p and os.path.isfile(p) else ""
+
+
+def task_env(t, tid):
+    """Environment of everything that runs for a task: OpenCode, its commands, and NOVA's checks."""
+    d, home = t["dir"], os.path.join(t["dir"], "home")
+    env = {k: os.environ[k] for k in PASS_ENV if k in os.environ}
+    env.update(GIT_ID)
+    tmp = task_tmp(t)
+    env.update({"HOME": home, "TMPDIR": tmp, "TMP": tmp, "TEMP": tmp,
+                "XDG_CONFIG_HOME": os.path.join(home, ".config"),
+                "XDG_DATA_HOME": os.path.join(home, ".local/share"), "XDG_CACHE_HOME": os.path.join(home, ".cache"),
+                "OPENCODE_CONFIG": os.path.join(home, "opencode.json"), "CI": "1", "TERM": "dumb", "NO_COLOR": "1",
+                "VELLUR_SHOTS": os.path.join(d, "shots"),
+                "VELLUR_PREVIEW_URL": f"http://127.0.0.1:{os.environ.get('AGENT_PORT', '7070')}/tasks/{tid}/preview/",
+                "VELLUR_IMAGE_URL": os.environ.get("VELLUR_IMAGE_URL",
+                                                   "http://autopilot:8080/autopilot/api/agent/images"),
+                "VELLUR_RUNNER_SECRET": os.environ.get("AGENT_RUNNER_SECRET", ""),
+                "VELLUR_TASK_ID": str(tid),
+                # playwright-cli (the agent's browser tool): the image's headless shell, no Chromium sandbox (like
+                # vellur-screenshot: the container is the sandbox), one session per task, no update checks.
+                "PLAYWRIGHT_CLI_SESSION": f"task{int(tid)}", "PLAYWRIGHT_MCP_SANDBOX": "false",
+                "NO_UPDATE_NOTIFIER": "1"})
+    exe = browser_exe()
+    if exe:
+        env["PLAYWRIGHT_MCP_EXECUTABLE_PATH"] = exe
+    return env
+
+
+def stop_cli_browsers(t, tid):
+    """playwright-cli keeps its browser in a background daemon: close it when the run ends (it is not in the run's
+    process group)."""
+    if not shutil.which("playwright-cli"):
+        return
+    with contextlib.suppress(Exception):
+        subprocess.run(["playwright-cli", "kill-all"], cwd=os.path.join(t["dir"], "repo"), env=task_env(t, tid),
+                       stdin=subprocess.DEVNULL, capture_output=True, timeout=20)
 
 
 def tdir(tid):
@@ -135,11 +212,7 @@ TOOLS_STATE = os.path.join(WORK, ".tools-state.json")
 
 
 def find_browser():
-    base = os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "/opt/pw-browsers")
-    import glob
-    hits = sorted(glob.glob(os.path.join(base, "chromium_headless_shell-*", "chrome-*", "chrome-headless-shell"))
-                  + glob.glob(os.path.join(base, "chromium_headless_shell-*", "chrome-linux", "headless_shell")))
-    return hits[-1] if hits else ""
+    return browser_exe()
 
 
 def rea_version():
@@ -202,7 +275,30 @@ def tool_catalog():
              "offered_web_extra": sorted(set(REA_WEB_ALLOW) & set(rea_catalog_names() or REA_WEB_ALLOW)),
              "catalog_size": len(rea_catalog_names()),
              "resources": "shares the agent container limits (memory, CPU); Node heap 1 GB; CPU time and file size "
-                          "capped per run; one agent task at a time"}]
+                          "capped per run; one agent task at a time"},
+            browser_tool()]
+
+
+def browser_tool():
+    """The browser NOVA verifies pages with, and playwright-cli (the agent's own browser tool)."""
+    exe = browser_exe()
+    cli = bool(shutil.which("playwright-cli"))
+    check = bool(shutil.which(BROWSER_CHECK)) or os.path.isfile(BROWSER_CHECK)
+    caps = [
+        {"id": "verify", "label": "NOVA verification: pages, WebGL2, screenshots, mobile view, buttons",
+         "status": "available" if exe and check else "unavailable",
+         "missing": "" if exe and check else ("no browser in this agent image" if not exe else "nova-browser-check missing"),
+         "dynamic": False},
+        {"id": "cli", "label": "playwright-cli for the agent (skill: playwright-cli)",
+         "status": "available" if exe and cli else "unavailable",
+         "missing": "" if exe and cli else ("no browser in this agent image" if not exe else "playwright-cli not installed"),
+         "dynamic": False},
+        {"id": "axe", "label": "Accessibility checks (axe-core)", "status": "available" if axe_path() else "unavailable",
+         "missing": "" if axe_path() else "axe-core not installed", "dynamic": False},
+    ]
+    return {"id": "browser", "name": "Browser verification", "installed": bool(exe), "version": os.path.basename(os.path.dirname(os.path.dirname(exe))) if exe else "",
+            "transport": "headless Chromium inside the agent container; nothing is exposed", "capabilities": caps,
+            "doctor": _tool_cache.get("browser_doctor")}
 
 
 def rea_doctor():
@@ -274,6 +370,8 @@ def opencode_config(meta, t=None):
         "permission": {"edit": "allow", "bash": "allow", "webfetch": "allow"},
         "autoupdate": False, "share": "disabled",
     }
+    if os.path.isfile(os.path.join(SKILLS_DIR, "playwright-cli", "SKILL.md")):
+        cfg["skills"] = {"paths": [SKILLS_DIR]}     # native OpenCode skills: only name + description until used
     servers, deny = mcp_config(meta, t)
     if servers:
         cfg["mcp"] = servers
@@ -388,7 +486,7 @@ def pump(t, stream, path):
 # Dependency, cache and tool folders never belong to a task's result. Kept in .git/info/exclude and re-applied before
 # every run, so workspaces created before a new entry was added get it too (2026-11-17: a visual-inspection run
 # installed tooling into the repository and the result failed with "too many changed files (2101)").
-EXCLUDES = (".nova/", "__pycache__/", "*.pyc", "node_modules/", ".pytest_cache/", ".mypy_cache/", ".ruff_cache/", ".venv/", "venv/",
+EXCLUDES = (".nova/", ".playwright-cli/", ".playwright/", "__pycache__/", "*.pyc", "node_modules/", ".pytest_cache/", ".mypy_cache/", ".ruff_cache/", ".venv/", "venv/",
             ".venv-*/", "env/", ".tox/", ".nox/", ".next/", ".nuxt/", ".turbo/", ".parcel-cache/", ".svelte-kit/", ".cache/",
             ".npm/", ".pnpm-store/", ".yarn/cache/", "bower_components/", "ms-playwright/", ".playwright/",
             "playwright-report/", "test-results/", "coverage/", ".coverage", "htmlcov/", ".gradle/", "target/debug/",
@@ -429,18 +527,7 @@ def run_task(tid):
             json.dump(opencode_config(t["meta"], t), f)
         shots = os.path.join(d, "shots")
         os.makedirs(shots, exist_ok=True)
-        env = {k: os.environ[k] for k in PASS_ENV if k in os.environ}
-        env.update(GIT_ID)
-        tmp = task_tmp(t)
-        env.update({"HOME": home, "TMPDIR": tmp, "TMP": tmp, "TEMP": tmp,
-                    "XDG_CONFIG_HOME": os.path.join(home, ".config"),
-                    "XDG_DATA_HOME": os.path.join(home, ".local/share"), "XDG_CACHE_HOME": os.path.join(home, ".cache"),
-                    "OPENCODE_CONFIG": cfg, "CI": "1", "TERM": "dumb", "NO_COLOR": "1", "VELLUR_SHOTS": shots,
-                    "VELLUR_PREVIEW_URL": f"http://127.0.0.1:{os.environ.get('AGENT_PORT', '7070')}/tasks/{tid}/preview/",
-                    "VELLUR_IMAGE_URL": os.environ.get("VELLUR_IMAGE_URL",
-                                                       "http://autopilot:8080/autopilot/api/agent/images"),
-                    "VELLUR_RUNNER_SECRET": os.environ.get("AGENT_RUNNER_SECRET", ""),
-                    "VELLUR_TASK_ID": str(tid)})
+        env = task_env(t, tid)
         cmd = [OPENCODE, "run", "--auto", "--format", "json", "-m", f"vellur/{t['meta']['model']}"]
         if t.get("session"):
             cmd += ["--session", t["session"]]
@@ -468,6 +555,7 @@ def run_task(tid):
         p.wait()
         reader.join(timeout=10)
         t["exit"] = p.returncode
+        stop_cli_browsers(t, tid)
         with contextlib.suppress(Exception):
             checkpoint(repo, f"After run {t['run']}")          # every run ends with a recoverable checkpoint
         if t["state"] == "running" and t["meta"].get("auto_screenshots") is True:
@@ -1274,6 +1362,263 @@ def rea_calls(t, limit=200):
     return out
 
 
+# ── NOVA quality gate: facts collected by the runner (NOVA's code) after the agent's process has ended ──────────
+# The agent cannot write these results: they are produced here and returned straight to the controller, which judges
+# them (autopilot/app/quality.py). Nothing here trusts the agent's report; citations from it are only *checked*.
+WEB_EXTS = (".html", ".htm", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".css", ".scss", ".vue", ".svelte", ".json",
+            ".glsl", ".vert", ".frag", ".wgsl", ".wasm", ".svg")
+VERIFY_TIMEOUT = {"syntax": 20, "tests": 300, "browser": 150}
+TEST_SKIP = "no test specified"
+
+
+def last_todos(t):
+    """The agent's own todo list as OpenCode recorded it (the last `todowrite`), with what is still open."""
+    todos = None
+    path = os.path.join(t["dir"], "events.jsonl")
+    with contextlib.suppress(OSError):
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if '"todowrite"' not in line:
+                    continue
+                with contextlib.suppress(ValueError):
+                    part = json.loads(line).get("part") or {}
+                    if part.get("tool") == "todowrite":
+                        got = ((part.get("state") or {}).get("input") or {}).get("todos")
+                        if isinstance(got, list):
+                            todos = got
+    if todos is None:
+        return {"recorded": False, "open": []}
+    items = [{"content": _s(x.get("content"), 200), "status": _s(x.get("status"), 20)} for x in todos if isinstance(x, dict)]
+    return {"recorded": True, "total": len(items),
+            "open": [x for x in items if x["status"] not in ("completed", "cancelled")][:30]}
+
+
+def workspace_files(repo, exts=None):
+    raw = git(repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard", check=False).decode(errors="replace")
+    names = sorted(n for n in raw.split("\0") if n and not n.startswith((".nova/", ".playwright-cli/", ".git/")))
+    return [n for n in names if not exts or n.lower().endswith(exts) or n == ".vellur/preview.json"][:20000]
+
+
+def fingerprint(repo, exts=None):
+    """Content hash of the files a check depends on: an unchanged fingerprint means the earlier result still holds."""
+    h = hashlib.sha256()
+    for name in workspace_files(repo, exts):
+        full = os.path.join(repo, name)
+        with contextlib.suppress(OSError):
+            if os.path.isfile(full) and not os.path.islink(full):
+                h.update(name.encode() + b"\0")
+                with open(full, "rb") as f:
+                    h.update(hashlib.sha256(f.read(MAX_FILE)).digest())
+    return h.hexdigest()[:24]
+
+
+def check_cites(repo, cites):
+    """Do the files (and the text) the agent cited for each acceptance criterion exist in the workspace?"""
+    real = os.path.realpath(repo)
+    out = []
+    for c in (cites or [])[:120]:
+        path = str(c.get("path") or "").strip().strip("`").lstrip("./") if isinstance(c, dict) else ""
+        quote = str(c.get("quote") or "").strip().strip("`")[:200] if isinstance(c, dict) else ""
+        row = {"id": str(c.get("id") or "")[:10] if isinstance(c, dict) else "", "path": path[:300], "quote": quote,
+               "exists": False, "found": None}
+        target = os.path.realpath(os.path.join(repo, path)) if path else ""
+        if target and target.startswith(real + os.sep) and os.path.isfile(target) and "/.git/" not in target:
+            row["exists"] = True
+            if quote:
+                with contextlib.suppress(OSError):
+                    with open(target, "rb") as f:
+                        row["found"] = quote.lower().encode() in f.read(MAX_FILE).lower()
+        out.append(row)
+    return out
+
+
+def _run_check(cmd, repo, env, timeout):
+    t0 = time.time()
+    try:
+        r = subprocess.run(cmd, cwd=repo, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout,
+                           start_new_session=True)
+        return {"command": " ".join(cmd)[:300], "exit": r.returncode, "seconds": round(time.time() - t0, 1),
+                "output": (r.stdout + r.stderr).decode(errors="replace")[-1500:]}
+    except subprocess.TimeoutExpired:
+        return {"command": " ".join(cmd)[:300], "exit": None, "seconds": timeout, "output": f"timed out after {timeout}s"}
+    except OSError as e:
+        return {"command": " ".join(cmd)[:300], "exit": None, "seconds": 0, "output": str(e)[:300]}
+
+
+def syntax_facts(repo, env):
+    changed = [f["path"] for f in file_summary(repo) if f.get("status") != "D"]
+    results = []
+    for p in [x for x in changed if x.endswith((".js", ".mjs", ".cjs"))][:60]:
+        results.append(_run_check(["node", "--check", p], repo, env, VERIFY_TIMEOUT["syntax"]))
+    py = [x for x in changed if x.endswith(".py")][:60]
+    if py:
+        results.append(_run_check(["python3", "-m", "py_compile", *py], repo, env, VERIFY_TIMEOUT["syntax"]))
+    return {"files": len(changed), "results": results}
+
+
+def test_facts(repo, env):
+    """Run the project's own declared tests (NOVA runs them; a test report written by the agent is not evidence)."""
+    pkg = os.path.join(repo, "package.json")
+    if os.path.isfile(pkg):
+        with contextlib.suppress(OSError, ValueError):
+            data = json.load(open(pkg))
+            script = str((data.get("scripts") or {}).get("test") or "")
+            if script and TEST_SKIP not in script:
+                deps = bool(data.get("dependencies") or data.get("devDependencies"))
+                if deps and not os.path.isdir(os.path.join(repo, "node_modules")):
+                    return {"kind": "npm", "ran": False, "reason": "package.json declares dependencies but they are "
+                                                                   "not installed (no node_modules)"}
+                return {"kind": "npm", "ran": True, **_run_check(["npm", "test", "--silent"], repo, env, VERIFY_TIMEOUT["tests"])}
+    pytests = [n for n in workspace_files(repo, (".py",)) if re.search(r"(^|/)(test_[^/]*|[^/]*_test)\.py$", n)]
+    if pytests:
+        if subprocess.run(["python3", "-c", "import pytest"], capture_output=True, env=env).returncode != 0:
+            return {"kind": "pytest", "ran": False, "reason": "pytest is not installed in the workspace"}
+        return {"kind": "pytest", "ran": True, **_run_check(["python3", "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider"],
+                                                            repo, env, VERIFY_TIMEOUT["tests"])}
+    return {"kind": "", "ran": False, "reason": "the project declares no tests"}
+
+
+def browser_facts(tid, t, spec, env):
+    plan = preview_plan(t)
+    if plan["mode"] in ("none", "model"):
+        return {"ran": False, "preview": plan["mode"], "reason": plan.get("why", "no web page")}
+    exe = browser_exe()
+    if not exe:
+        return {"ran": False, "preview": plan["mode"], "unavailable": True,
+                "reason": "no browser is installed in the agent image"}
+    if plan["mode"] == "command":
+        why = ensure_preview(tid, t, plan, wait=60)
+        if why:
+            return {"ran": False, "preview": "command", "reason": f"the preview did not start: {why}"[:600]}
+    shots = os.path.join(t["dir"], "shots")
+    os.makedirs(shots, exist_ok=True)
+    prefix = f"verify-r{int(t.get('run') or 1)}"
+    opts = {"url": f"http://127.0.0.1:{os.environ.get('AGENT_PORT', '7070')}/tasks/{tid}/preview/", "outdir": shots,
+            "prefix": prefix, "exe": exe, "interact": True, "axe": axe_path(), "wait_ms": 2500,
+            "viewports": [{"name": "desktop", "width": 1280, "height": 800}]
+            + ([{"name": "mobile", "width": 390, "height": 844, "mobile": True}] if spec.get("responsive", True) else [])}
+    benv = dict(env, NODE_PATH=node_path(), TMPDIR=task_tmp(t))
+    t0 = time.time()
+    try:
+        r = subprocess.run([BROWSER_CHECK, json.dumps(opts)], env=benv, stdin=subprocess.DEVNULL, capture_output=True,
+                           timeout=VERIFY_TIMEOUT["browser"], start_new_session=True)
+        data = json.loads(r.stdout.decode(errors="replace") or "{}")
+        if not data and r.returncode:
+            data = {"ok": False, "error": r.stderr.decode(errors="replace")[-600:]}
+    except subprocess.TimeoutExpired:
+        data = {"ok": False, "error": f"the browser check timed out after {VERIFY_TIMEOUT['browser']}s"}
+    except (OSError, ValueError) as e:
+        data = {"ok": False, "error": f"{type(e).__name__}: {str(e)[:300]}"}
+    data.update(ran=bool(data.get("ok")), preview=plan["mode"], seconds=round(time.time() - t0, 1))
+    if not data.get("ok"):
+        data["unavailable"] = True
+        data["reason"] = data.get("error") or "the browser could not run"
+    # The agent may open NOVA's screenshots on a correction (vision models): copies inside the never-published .nova/.
+    own = os.path.join(t["dir"], "repo", ".nova", "verify")
+    with contextlib.suppress(OSError):
+        os.makedirs(own, exist_ok=True)
+        for v in data.get("viewports") or []:
+            if v.get("screenshot"):
+                shutil.copyfile(os.path.join(shots, v["screenshot"]), os.path.join(own, v["screenshot"]))
+    return data
+
+
+def verify_task(tid, t, spec):
+    """Collect the quality-gate facts the controller asked for. Checks whose inputs did not change since a passed
+    result (same fingerprint) are not run again."""
+    repo = os.path.join(t["dir"], "repo")
+    env = task_env(t, tid)
+    prev = spec.get("previous") or {}
+    t0 = time.time()
+    out = {"run": int(t.get("run") or 1), "fingerprints": {}, "reused": []}
+
+    def reusable(name, fp):
+        out["fingerprints"][name] = fp
+        p = prev.get(name) or {}
+        if p.get("fingerprint") == fp and p.get("passed"):
+            out["reused"].append(name)
+            return True
+        return False
+
+    out["cites"] = check_cites(repo, spec.get("cites"))
+    out["todos"] = last_todos(t)
+    out["changed"] = [f["path"] for f in file_summary(repo)][:300]
+    if spec.get("syntax", True):
+        out["syntax"] = syntax_facts(repo, env)
+    if spec.get("tests", True) and not reusable("tests", fingerprint(repo)):
+        out["tests"] = test_facts(repo, env)
+    if spec.get("browser") and not reusable("browser", fingerprint(repo, WEB_EXTS)):
+        out["browser"] = browser_facts(tid, t, spec, env)
+    if spec.get("tools"):
+        calls = rea_calls(t)
+        ev = read_evidence(t)
+        out["tools"] = {"rea_calls": len(calls), "rea_completed": sum(1 for c in calls if c["status"] == "completed"),
+                        "evidence": bool(ev.get("evidence")), "evidence_problems": ev.get("problems", [])[:10]}
+    out["seconds"] = round(time.time() - t0, 1)
+    return out
+
+
+BROWSER_FIXTURE = b"""<!doctype html><html lang="en"><meta charset="utf-8"><title>NOVA browser check</title>
+<body style="margin:0;background:#101418"><canvas id="c" style="display:block;width:100vw;height:90vh"></canvas>
+<button id="b" type="button">Toggle</button><script>
+const c=document.getElementById('c'),g=c.getContext('webgl2');c.width=c.clientWidth;c.height=c.clientHeight;
+let k=0;document.getElementById('b').onclick=()=>{k=1-k};
+function f(t){g.viewport(0,0,c.width,c.height);g.enable(g.SCISSOR_TEST);for(let i=0;i<8;i++){g.scissor(i*c.width/8,0,c.width/8,c.height);
+g.clearColor((i/8+k)%1,0.5+0.5*Math.sin(t/500+i),1-i/8,1);g.clear(g.COLOR_BUFFER_BIT);}requestAnimationFrame(f)}
+requestAnimationFrame(f);</script></body></html>"""
+
+
+def browser_doctor():
+    """Launch the browser on a built-in WebGL2 page and report what NOVA's verification would see."""
+    import http.server
+    exe = browser_exe()
+    out = {"checked_at": time.time(), "browser": exe, "playwright_cli": "", "axe": bool(axe_path())}
+    cli = shutil.which("playwright-cli")
+    if cli:
+        with contextlib.suppress(Exception):
+            out["playwright_cli"] = subprocess.run([cli, "--version"], capture_output=True, text=True, timeout=30,
+                                                   env=dict(os.environ, NO_UPDATE_NOTIFIER="1")).stdout.strip()[:40]
+    if not exe:
+        out.update(healthy=False, error="no browser is installed in the agent image")
+        return out
+
+    class Fixture(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("content-type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(BROWSER_FIXTURE)
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Fixture)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    folder = os.path.join(WORK, ".browser-doctor")
+    os.makedirs(folder, exist_ok=True)
+    opts = {"url": f"http://127.0.0.1:{srv.server_address[1]}/", "outdir": folder, "prefix": "doctor", "exe": exe,
+            "interact": True, "axe": axe_path(), "wait_ms": 1500,
+            "viewports": [{"name": "desktop", "width": 1280, "height": 800}, {"name": "mobile", "width": 390, "height": 844}]}
+    try:
+        r = subprocess.run([BROWSER_CHECK, json.dumps(opts)], capture_output=True, timeout=120, stdin=subprocess.DEVNULL,
+                           env=dict({k: os.environ[k] for k in PASS_ENV if k in os.environ}, NODE_PATH=node_path(),
+                                    HOME=folder, TMPDIR=folder))
+        data = json.loads(r.stdout or b"{}")
+    except (subprocess.TimeoutExpired, OSError, ValueError) as e:
+        data = {"ok": False, "error": f"{type(e).__name__}: {str(e)[:200]}"}
+    finally:
+        srv.shutdown()
+    vps = data.get("viewports") or []
+    rendered = bool(vps) and all(any(c.get("rendered") for c in v.get("canvases") or []) for v in vps)
+    out.update(healthy=bool(data.get("ok") and (data.get("webgl2") or {}).get("supported") and rendered),
+               version=(data.get("browser") or {}).get("version", ""), webgl2=data.get("webgl2"),
+               rendered=rendered, screenshots=[v.get("screenshot") for v in vps if v.get("screenshot")],
+               clicked=((vps[0].get("interactions") or {}).get("clicked") if vps else 0),
+               error=data.get("error", ""))
+    _tool_cache["browser_doctor"] = out
+    return out
+
+
 def read_evidence(t):
     repo = os.path.realpath(os.path.join(t["dir"], "repo"))
     root = os.path.join(repo, ".nova", "evidence")
@@ -1354,6 +1699,10 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, {"ok": True, "busy": any(t["state"] in ("created", "running") for t in tasks.values())})
         if parts == ["tools"] and method == "GET":
             return self.send(200, {"tools": tool_catalog()})
+        if parts == ["tools", "browser", "doctor"] and method == "POST":
+            if any(x["state"] in ("created", "running") for x in tasks.values()):
+                return self.send(409, {"error": "an agent task is running; check again when it ends"})
+            return self.send(200, browser_doctor())
         if parts == ["tools", "rea", "doctor"] and method == "POST":
             if any(x["state"] in ("created", "running") for x in tasks.values()):
                 return self.send(409, {"error": "an agent task is running; check again when it ends"})
@@ -1497,6 +1846,11 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, {"ok": True})
         if method == "GET" and action == "evidence":
             return self.send(200, read_evidence(t))
+        if method == "POST" and action == "verify":
+            if t["state"] in ("created", "running"):
+                return self.send(409, {"error": "running"})
+            spec = json.loads(self.body(1_000_000) or b"{}")
+            return self.send(200, verify_task(tid, t, spec if isinstance(spec, dict) else {}))
         if method == "GET" and action == "summary":
             return self.send(200, {"files": file_summary(repo)})
         if method == "POST" and action == "cancel":

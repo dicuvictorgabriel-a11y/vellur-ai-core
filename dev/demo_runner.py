@@ -21,6 +21,30 @@ DEMO_REA = {
 }
 
 
+# What the real runner reports for its browser verification, marked as a simulation (the preview starts no browser).
+DEMO_BROWSER = {
+    'id': 'browser', 'name': 'Browser verification', 'installed': True, 'version': 'chromium (preview simulation)',
+    'transport': 'simulated in the preview: no browser process', 'doctor': None,
+    'capabilities': [
+        {'id': 'verify', 'label': 'NOVA verification: pages, WebGL2, screenshots, mobile view, buttons', 'status': 'available', 'missing': '', 'dynamic': False},
+        {'id': 'cli', 'label': 'playwright-cli for the agent (skill: playwright-cli)', 'status': 'available', 'missing': '', 'dynamic': False},
+        {'id': 'axe', 'label': 'Accessibility checks (axe-core)', 'status': 'available', 'missing': '', 'dynamic': False},
+    ],
+}
+
+
+def demo_verify(t, spec):
+    """Facts in the shape agent/runner.py verify_task returns. Nothing is executed in the preview."""
+    return {'run': t.get('run', 1), 'fingerprints': {}, 'reused': [], 'changed': [], 'seconds': 0.1,
+            'cites': [{**c, 'exists': False, 'found': False} for c in spec.get('cites') or []],
+            'todos': {'recorded': False, 'total': 0, 'open': []},
+            'syntax': {'files': 0, 'results': []},
+            'tests': {'ran': False, 'reason': 'preview simulation: nothing was executed'},
+            'browser': {'ran': False, 'unavailable': True, 'reason': 'preview simulation: no browser was started'}
+            if spec.get('browser') else {'ran': False, 'reason': 'not needed'},
+            'tools': {'rea_calls': 0, 'rea_completed': 0, 'evidence': False, 'evidence_problems': []}}
+
+
 DEMO_PAGE = (b'<!doctype html><meta charset="utf-8"><title>Demo preview</title>'
              b'<body style="font:16px system-ui;margin:2rem"><h1 id="demo-preview">Demo project preview</h1>'
              b'<p>Task %d. A preview simulation: the real runner serves the files of the task workspace.</p></body>')
@@ -57,11 +81,18 @@ class DemoRunner:
     def __init__(self):
         self.tasks = {}
         self.doctor = None
+        self.browser_doctor = None
 
     def handler(self, req):
         path = req.url.path.split('/')
         if req.url.path == '/tools':
-            return httpx.Response(200, json={'tools': [{**DEMO_REA, 'doctor': self.doctor}]})
+            return httpx.Response(200, json={'tools': [{**DEMO_REA, 'doctor': self.doctor},
+                                                       {**DEMO_BROWSER, 'doctor': self.browser_doctor}]})
+        if req.url.path == '/tools/browser/doctor':
+            self.browser_doctor = {'healthy': False, 'checked_at': time.time(), 'version': 'simulation', 'rendered': False,
+                                   'webgl2': None, 'screenshots': [], 'clicked': 0, 'axe': True, 'playwright_cli': 'simulation',
+                                   'error': 'preview simulation: no browser was started'}
+            return httpx.Response(200, json=self.browser_doctor)
         if req.url.path == '/tools/rea/doctor':
             self.doctor = {'healthy': True, 'version': 'demo', 'tools': 0, 'checked_at': time.time(),
                            'checks': [{'name': 'Demo simulation: no REA process was started', 'ok': True}]}
@@ -76,6 +107,8 @@ class DemoRunner:
         action = path[3] if len(path) > 3 else ''
         if action == 'evidence':
             return httpx.Response(200, json=demo_evidence(t))
+        if action == 'verify':
+            return httpx.Response(200, json=demo_verify(t, json.loads(req.content or b'{}')))
         if action in ('start', 'message'):
             t.update(state='running', started=time.time(), run=t['run'] + 1)
             t['events'].extend([

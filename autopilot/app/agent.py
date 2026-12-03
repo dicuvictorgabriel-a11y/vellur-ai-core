@@ -22,6 +22,7 @@ import httpx
 
 from .attachments import AttachmentStore
 from .config import ROLES
+from . import quality as qa
 from .lifecycle import Controller
 from .router import Router
 
@@ -66,9 +67,9 @@ SHOT_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}\.png$")
 
 AGENT_GUIDE = """You are an autonomous AI developer working for the owner of this repository through VELLUR AI Core.
 You run unattended in an isolated copy of the repository: nobody can answer questions during the run, so make
+reasonable decisions and mention them in your report.
 Never install tools, browsers or dependencies inside the repository (no node_modules, virtualenvs or Playwright
 browsers in the working tree): use your home directory or /tmp, and delete generated folders before you finish.
-reasonable decisions and mention them in your report.
 
 How to work:
 - Explore the relevant files first, then write a short plan with the todo tool and keep it updated.
@@ -77,11 +78,13 @@ How to work:
 - Work in small steps. Never write a very large file in a single tool call (one reply is limited to about 16 000
   tokens): create big files in several parts or edit existing files piece by piece.
 - After changing code, run lightweight code checks and functional tests, type checks, linters or build as appropriate,
-  and fix what fails. Basic static website checks do not require Chromium. Do not install browser dependencies unless
-  an explicitly requested browser-based test requires them.
-- Do not take screenshots or inspect images automatically. If the owner explicitly requests screenshots or visual
-  inspection, use `vellur-screenshot <url-or-html-file> <name> [desktop|mobile]` when available. Report an unavailable
-  optional screenshot capability separately from a failed test. Never describe screenshots you did not take.
+  and fix what fails. HTTP 200 or a passing syntax check does not prove a page works.
+- A headless Chromium is already installed (never install browsers). To check a web page yourself, use the
+  `playwright-cli` skill: `playwright-cli open $VELLUR_PREVIEW_URL`, `snapshot`, `click`, `console`, `resize 390 844`,
+  `screenshot`, then `playwright-cli close`. Prefer snapshots (text) over screenshots; open a screenshot with the read
+  tool only when you must see the rendering (canvas, WebGL, layout).
+- Screenshots for the owner: only when requested, with `vellur-screenshot <url-or-html-file> <name> [desktop|mobile]`.
+  Never describe screenshots you did not take.
 - If the task needs a real image (illustration, icon, texture, hero image), use `vellur-image "<prompt>" [--size 1024x1024]`
   when available. It saves the generated file under generated-images/ and also shows it to the owner in this task. Do not
   claim an image exists unless the command succeeded; if image generation is unavailable, say so and use a placeholder.
@@ -687,6 +690,115 @@ class AgentManager:
     def task_tools(self, tid: int) -> dict:
         return self.db.kv_get(f"task_tools_{tid}") or {"tools": [], "tool_options": {}, "analysis": {}}
 
+    # ── quality gate (app/quality.py, docs/QUALITY.md) ────────────────────────────────────────────
+    def quality(self, tid: int) -> dict:
+        return self.db.kv_get(f"task_quality_{tid}") or {}
+
+    def _save_quality(self, tid: int, q: dict) -> None:
+        self.db.kv_set(f"task_quality_{tid}", q)
+
+    def set_quality_budget(self, tid: int, budget_usd: float) -> None:
+        """The request's budget also bounds automatic corrections (tickets set it)."""
+        q = self.quality(tid)
+        if q:
+            q["budget_usd"] = float(budget_usd or 0)
+            self._save_quality(tid, q)
+
+    def add_requirement(self, tid: int, text: str) -> None:
+        """A revision the owner asked for becomes a mandatory criterion of the same checklist."""
+        q = self.quality(tid)
+        if q and q.get("enabled"):
+            qa.add_criterion(q["checklist"], text)
+            q["attempts"] = 0                   # a new request from the owner gets its own correction budget
+            self._save_quality(tid, q)
+
+    def quality_view(self, tid: int) -> dict:
+        """Compact verification summary for the request workspace."""
+        q = self.quality(tid)
+        if not q:
+            return {}
+        last = q.get("last") or {}
+        crit = {c["id"]: c for c in last.get("criteria", [])}
+        return {"enabled": bool(q.get("enabled")), "delivery": last.get("delivery") or "pending",
+                "run": last.get("run"), "checked_at": last.get("at"),
+                "criteria": [{**c, "status": crit.get(c["id"], {}).get("status", "pending"),
+                              "why": crit.get(c["id"], {}).get("why", "")} for c in q["checklist"]["criteria"]],
+                "checks": last.get("checks", []), "blockers": last.get("blockers", []),
+                "attempts": int(q.get("attempts") or 0), "limit": int(q.get("limit") or 0),
+                "history": q.get("history", [])[-10:], "budget_usd": q.get("budget_usd", 0),
+                "cost_usd": round(self.router.tag_cost(f"task:{tid}"), 4), "seconds": last.get("seconds"),
+                "shots": last.get("shots", [])}
+
+    def _quality_prompt(self, tid: int, first: bool) -> str:
+        q = self.quality(tid)
+        if not q or not q.get("enabled"):
+            return ""
+        if first or q.pop("announce", False):
+            self._save_quality(tid, q)
+            return qa.prompt_section(q["checklist"])
+        return ("\n(Keep the ## Acceptance section in your report: " +
+                ", ".join(c["id"] for c in q["checklist"]["criteria"]) + ", with exact citations.)")
+
+    async def _verify(self, tid: int, run: int, report: dict) -> None:
+        """Run NOVA's gate after a run that ended normally and judge the delivery. Updates `report` in place."""
+        q = self.quality(tid)
+        if not q or not q.get("enabled"):
+            return
+        self._ev(tid, run, "status", text="NOVA is verifying the result (checks, tests, browser)")
+        claims = qa.parse_acceptance(report.get("final_text", ""))
+        tools = bool(self.task_tools(tid).get("tools"))
+        spec = qa.verify_spec(q["checklist"], claims, tools, q.get("previous"))
+        try:
+            facts = (await self._runner("POST", f"/tasks/{tid}/verify", json=spec, timeout=900)).json()
+        except AgentError as e:
+            facts = None
+            err = e.message
+        if facts is None:
+            verdict = {"delivery": "unverified", "checks": [], "criteria": [], "failed": [], "correctable": False,
+                       "blockers": [f"the verification could not run: {err}"], "browser_needed": False}
+        else:
+            for name in facts.get("reused") or []:
+                if (q.get("facts") or {}).get(name):
+                    facts[name] = q["facts"][name]
+            verdict = qa.judge(q["checklist"], claims, facts, report.get("claim", ""), tools)
+            passed = {c["id"] for c in verdict["checks"] if c["status"] == "passed"}
+            q["previous"] = {k: {"fingerprint": fp, "passed": k in passed} for k, fp in (facts.get("fingerprints") or {}).items()}
+            q["facts"] = {k: facts[k] for k in ("tests", "browser") if facts.get(k)}
+            verdict["seconds"] = facts.get("seconds")
+            verdict["shots"] = [v["screenshot"] for v in ((facts.get("browser") or {}).get("viewports") or []) if v.get("screenshot")]
+        verdict.update(run=run, at=time.time())
+        q["last"] = verdict
+        q.setdefault("history", []).append({"run": run, "delivery": verdict["delivery"], "failed": verdict["failed"][:12],
+                                            "attempt": int(q.get("attempts") or 0), "at": verdict["at"]})
+        self._save_quality(tid, q)
+        text = qa.summary(verdict)
+        report["quality"] = {"delivery": verdict["delivery"], "summary": text, "blockers": verdict["blockers"]}
+        if report["outcome"] in ("completed", "unverified") and verdict["delivery"] == "failed":
+            report["outcome"] = "needs_attention"
+            report["why"] = (("The agent reported the task as complete, but " if report.get("claim") == "COMPLETE" else "")
+                             + "NOVA's verification failed: " + text + ".")
+        elif report["outcome"] == "completed" and verdict["delivery"] == "unverified":
+            report["outcome"] = "unverified"
+            report["why"] = ("The agent reported the task as complete, but NOVA could not verify it: "
+                             + "; ".join(verdict["blockers"])[:600] + ".")
+        elif report["outcome"] == "completed":
+            report["why"] += " NOVA's verification passed."
+        self._ev(tid, run, "verification", text=f"NOVA verification: {verdict['delivery']} — {text}",
+                 delivery=verdict["delivery"], summary=text, failed=verdict["failed"][:12],
+                 blockers=verdict["blockers"], shots=verdict.get("shots", []))
+
+    def _correction_blocker(self, tid: int, q: dict) -> str:
+        """Why no automatic correction may start ("" when one may)."""
+        if int(q.get("attempts") or 0) >= int(q.get("limit") or 0):
+            return f"the limit of {q.get('limit', 0)} automatic correction(s) is reached"
+        budget = float(q.get("budget_usd") or 0)
+        if budget and self.router.tag_cost(f"task:{tid}") >= budget:
+            return f"the request's budget (${budget:.2f}) is used up"
+        if self.ctrl.budget.status(self.ctrl.settings.get(), None, self.ctrl.clock())["exhausted"]:
+            return "the monthly budget is used up"
+        ok, why = self.available()
+        return "" if ok else why
+
     def _tools_prompt(self, spec: dict) -> str:
         if "rea" not in spec.get("tools", []):
             return ""
@@ -723,6 +835,10 @@ class AgentManager:
         tid = cur.lastrowid
         if tool_spec["tools"]:
             self.db.kv_set(f"task_tools_{tid}", tool_spec)
+        st = self.ctrl.settings.get()
+        if st.get("agent_quality_gate", True):
+            self._save_quality(tid, {"enabled": True, "checklist": qa.build_checklist(prompt), "attempts": 0,
+                                     "limit": int(st.get("agent_quality_corrections", 2)), "history": [], "budget_usd": 0})
         self.attachments.select([r["id"] for r in rows], task_id=tid)
         self._ev(tid, 1, "user", text=prompt, attachments=[self.attachments.public(r) for r in rows])
         if vision_note:
@@ -732,7 +848,8 @@ class AgentManager:
         return self.task(tid)
 
     async def message(self, tid: int, text: str, model: Optional[str] = None, visual_inspection: bool = False,
-                      auto_screenshots: bool = False, attachments: Optional[list[str]] = None) -> dict:
+                      auto_screenshots: bool = False, attachments: Optional[list[str]] = None,
+                      requirement: str = "") -> dict:
         """Follow-up: continue the same OpenCode session in the same workspace (the agent keeps its context)."""
         if not await self._wait_for_finishing(tid):
             raise AgentError("busy", "the agent is still working on this task; wait or stop it first", 409)
@@ -754,6 +871,12 @@ class AgentManager:
             rows = self.attachments.select(attachments or [], task_id=tid)
         except ValueError as e:
             raise AgentError("invalid", str(e))
+        if requirement:
+            self.add_requirement(tid, requirement)
+            q = self.quality(tid)
+            if q:
+                q["announce"] = True                 # the follow-up prompt repeats the (extended) checklist
+                self._save_quality(tid, q)
         run = int(t["runs"] or 1) + 1
         self._set(tid, state="queued", runs=run, error="", outcome="", model=model or t["model"], ended=None)
         self._ev(tid, run, "user", text=text, attachments=[self.attachments.public(r) for r in rows])
@@ -844,6 +967,7 @@ class AgentManager:
                 self._ev(tid, run, "notice", text="The model's reply was cut off at its output limit. "
                                                   "VELLUR asked it automatically to continue in smaller steps.")
                 await self._one_run(tid, CONTINUE_PROMPT, False, tag, visual_inspection)
+            await self._corrections(tid, tag, visual_inspection)
             t = self.task(tid)
             if t["state"] in ("publishing", "cancelling") and t["outcome"] == "completed":
                 await self._auto_publish(tid)
@@ -855,6 +979,32 @@ class AgentManager:
             self._ev(tid, run, "error", message=f"{e.__class__.__name__}: {e}")
         finally:
             self._jobs.pop(tid, None)
+
+    async def _corrections(self, tid: int, tag: str, visual_inspection: bool) -> None:
+        """Bounded correction loop: when NOVA's verification failed on something the agent can fix, continue the same
+        session and workspace with specific feedback (default at most 2 times, within the task/request budgets)."""
+        for _ in range(4):                                   # hard ceiling whatever the setting says
+            t, q = self.task(tid), self.quality(tid)
+            last = q.get("last") or {}
+            if not q.get("enabled") or t["state"] != "done" or last.get("run") != int(t["runs"] or 1):
+                return
+            if not last.get("correctable"):
+                return
+            blocker = self._correction_blocker(tid, q)
+            if blocker:
+                self._ev(tid, int(t["runs"] or 1), "notice", text=f"No automatic correction: {blocker}. The request "
+                                                                    "waits for you with NOVA's findings.")
+                return
+            q["attempts"] = int(q.get("attempts") or 0) + 1
+            self._save_quality(tid, q)
+            run = int(t["runs"]) + 1
+            vision = bool(self.ctrl.settings.get().get("agent_vision") or self.router.can_vision(t["model"]))
+            prompt = qa.correction_prompt(last, q["attempts"], int(q["limit"]), last.get("shots", []), vision)
+            self._set(tid, state="queued", runs=run, outcome="")
+            self._ev(tid, run, "notice", text=f"NOVA's verification failed ({qa.summary(last)}). Automatic correction "
+                                              f"{q['attempts']} of {q['limit']} in the same session.")
+            self._ev(tid, run, "user", text=prompt, by="nova")
+            await self._one_run(tid, prompt, False, tag, visual_inspection)
 
     async def _one_run(self, tid: int, prompt: str, first: bool, tag: str, visual_inspection: bool = False,
                        auto_screenshots: bool = False) -> None:
@@ -892,7 +1042,7 @@ class AgentManager:
                 vision = bool(visual_inspection or (images and (st.get("agent_vision") or self.router.can_vision(t["model"]))))
                 manifest = self._attachment_manifest(tid, vision)
                 spec = self.task_tools(tid)
-                await self._runner("POST", "/tasks", json={"id": tid, "prompt": self._first_prompt(prompt, t["repo"], task_id=tid) + self._tools_prompt(spec) + manifest + (VISUAL_PROMPT if visual_inspection else ""),
+                await self._runner("POST", "/tasks", json={"id": tid, "prompt": self._first_prompt(prompt, t["repo"], task_id=tid) + self._tools_prompt(spec) + self._quality_prompt(tid, True) + manifest + (VISUAL_PROMPT if visual_inspection else ""),
                                                            "model": t["model"], "proxy_url": self.env.agent_proxy_url,
                                                            "proxy_token": token, "max_minutes": st["agent_max_minutes"],
                                                            "vision": vision,
@@ -908,7 +1058,7 @@ class AgentManager:
                 manifest = await self._deliver_attachments(tid, vision)
                 spec = self.task_tools(tid)
                 await self._runner("POST", f"/tasks/{tid}/message", json={
-                    "prompt": prompt + FOLLOWUP_SUFFIX + manifest + (VISUAL_PROMPT if visual_inspection else ""),
+                    "prompt": prompt + FOLLOWUP_SUFFIX + self._quality_prompt(tid, False) + manifest + (VISUAL_PROMPT if visual_inspection else ""),
                     "model": self.task(tid)["model"], "proxy_url": self.env.agent_proxy_url,
                     "proxy_token": token, "max_minutes": st["agent_max_minutes"],
                     "vision": vision,
@@ -976,6 +1126,8 @@ class AgentManager:
                 error += (" (killed: almost always out of memory — the agent workspace has 3.5 GB. Ask for smaller "
                           "steps, e.g. build or test one part at a time, and do not run the preview and a build together)")
         report = self._report(tid, run, final, error, files, self.router.tag_cost(tag) - cost0)
+        if final == "done" and report["outcome"] in ("completed", "unverified", "partial", "needs_attention"):
+            await self._verify(tid, run, report)
         state = "publishing" if final == "done" and report["outcome"] == "completed" else final
         self._set(tid, state=state, outcome=report["outcome"], report=json.dumps(report),
                   files_changed=len(files) or int(info.get("changed") or 0), ended=time.time(), error=error)
@@ -1015,7 +1167,10 @@ class AgentManager:
     async def tools_status(self) -> dict:
         st = self.ctrl.settings.get()
         out = {"settings": {"agent_tools_rea": bool(st.get("agent_tools_rea", True)),
-                            "agent_tools_rea_web": bool(st.get("agent_tools_rea_web", False))}, "tools": [], "error": ""}
+                            "agent_tools_rea_web": bool(st.get("agent_tools_rea_web", False)),
+                            "agent_quality_gate": bool(st.get("agent_quality_gate", True)),
+                            "agent_quality_corrections": int(st.get("agent_quality_corrections", 2))},
+               "tools": [], "error": ""}
         try:
             r = await self.runner.request("GET", "/tools")
         except httpx.HTTPError as e:
@@ -1035,7 +1190,7 @@ class AgentManager:
         return out
 
     async def tool_doctor(self, tool: str) -> dict:
-        if tool not in TOOL_IDS:
+        if tool not in TOOL_IDS + ("browser",):
             raise AgentError("invalid", "unknown agent tool", 404)
         try:
             r = await self._runner("POST", f"/tools/{tool}/doctor", timeout=180)
@@ -1242,7 +1397,7 @@ class AgentManager:
         d = self.db.kv_get(f"task_diff_{tid}") or {}
         has_events = bool(self.db.one("SELECT 1 AS x FROM task_events WHERE task_id=? LIMIT 1", (tid,)))
         return {**t, "legacy": not has_events, "log": self.db.kv_get(f"task_log_{tid}", "") or "",
-                "diff_stat": d.get("stat", ""), "diagnostics": self.diagnostics(tid),
+                "diff_stat": d.get("stat", ""), "diagnostics": self.diagnostics(tid), "quality": self.quality_view(tid),
                 "can_publish": bool(t["state"] in FINAL and t["repo"] and t["files_changed"] and self.github_token()),
                 "publish_why": ("" if t["state"] in FINAL and t["repo"] and t["files_changed"] and self.github_token()
                                 else "the task is still running" if t["state"] not in FINAL

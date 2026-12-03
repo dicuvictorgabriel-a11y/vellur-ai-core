@@ -1,0 +1,282 @@
+{
+  "run1": {
+    "state": "done",
+    "exit": 0,
+    "claim": "STATUS: success",
+    "verify_seconds": 6.3,
+    "browser": {
+      "ran": true,
+      "version": "153.0.8010.12",
+      "webgl2": {
+        "supported": true,
+        "version": "WebGL 2.0 (OpenGL ES 3.0 Chromium)",
+        "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)"
+      },
+      "seconds": 6.1,
+      "viewports": [
+        {
+          "name": "desktop",
+          "status": 200,
+          "contexts": [
+            {
+              "type": "webgl2",
+              "ok": true
+            }
+          ],
+          "canvases": [
+            {
+              "width": 1280,
+              "height": 640,
+              "colors": 1,
+              "std": 0,
+              "area": 819200,
+              "rendered": false
+            }
+          ],
+          "overflow_x": false,
+          "screenshot": "verify-r1-desktop.png",
+          "interactions": {
+            "clicked": 0,
+            "errors": []
+          },
+          "axe": []
+        },
+        {
+          "name": "mobile",
+          "status": 200,
+          "contexts": [
+            {
+              "type": "webgl2",
+              "ok": true
+            }
+          ],
+          "canvases": [
+            {
+              "width": 390,
+              "height": 675,
+              "colors": 1,
+              "std": 0,
+              "area": 263250,
+              "rendered": false
+            }
+          ],
+          "overflow_x": false,
+          "screenshot": "verify-r1-mobile.png",
+          "interactions": null,
+          "axe": []
+        }
+      ]
+    },
+    "syntax": {
+      "files": 1,
+      "results": []
+    },
+    "verdict": {
+      "delivery": "failed",
+      "correctable": true,
+      "failed": [
+        "webgl",
+        "C1",
+        "C2"
+      ],
+      "blockers": [],
+      "checks": [
+        [
+          "tests",
+          "skipped",
+          "the project declares no tests"
+        ],
+        [
+          "browser",
+          "passed",
+          "loaded and rendered in desktop, mobile (153.0.8010.12)"
+        ],
+        [
+          "screenshots",
+          "passed",
+          "verify-r1-desktop.png, verify-r1-mobile.png"
+        ],
+        [
+          "webgl",
+          "failed",
+          "a canvas stayed empty (no visible pixels) in: desktop, mobile"
+        ],
+        [
+          "responsive",
+          "passed",
+          "no horizontal overflow"
+        ],
+        [
+          "interaction",
+          "warning",
+          "no clickable button was found"
+        ],
+        [
+          "accessibility",
+          "passed",
+          "no serious issues"
+        ]
+      ],
+      "criteria": [
+        [
+          "C1",
+          "failed",
+          "claimed done, but NOVA's check failed: webgl"
+        ],
+        [
+          "C2",
+          "missing",
+          "cited evidence not found: index.html does not contain \u201cid=\"reset\"\u201d"
+        ],
+        [
+          "C3",
+          "verified",
+          "checked by NOVA (browser, responsive) and cited: index.html"
+        ]
+      ]
+    }
+  },
+  "correction_prompt_chars": 895,
+  "run2": {
+    "state": "done",
+    "exit": 0,
+    "verify_seconds": 6.9,
+    "reused": [],
+    "browser": {
+      "ran": true,
+      "version": "153.0.8010.12",
+      "webgl2": {
+        "supported": true,
+        "version": "WebGL 2.0 (OpenGL ES 3.0 Chromium)",
+        "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)"
+      },
+      "seconds": 6.9,
+      "viewports": [
+        {
+          "name": "desktop",
+          "status": 200,
+          "contexts": [
+            {
+              "type": "webgl2",
+              "ok": true
+            }
+          ],
+          "canvases": [
+            {
+              "width": 1280,
+              "height": 560,
+              "colors": 13,
+              "std": 68.6,
+              "area": 716800,
+              "rendered": true
+            }
+          ],
+          "overflow_x": false,
+          "screenshot": "verify-r2-desktop.png",
+          "interactions": {
+            "clicked": 1,
+            "errors": []
+          },
+          "axe": []
+        },
+        {
+          "name": "mobile",
+          "status": 200,
+          "contexts": [
+            {
+              "type": "webgl2",
+              "ok": true
+            }
+          ],
+          "canvases": [
+            {
+              "width": 390,
+              "height": 591,
+              "colors": 13,
+              "std": 69.2,
+              "area": 230100,
+              "rendered": true
+            }
+          ],
+          "overflow_x": false,
+          "screenshot": "verify-r2-mobile.png",
+          "interactions": null,
+          "axe": []
+        }
+      ]
+    },
+    "verdict": {
+      "delivery": "verified",
+      "correctable": false,
+      "failed": [],
+      "blockers": [],
+      "checks": [
+        [
+          "tests",
+          "skipped",
+          "the project declares no tests"
+        ],
+        [
+          "browser",
+          "passed",
+          "loaded and rendered in desktop, mobile (153.0.8010.12)"
+        ],
+        [
+          "screenshots",
+          "passed",
+          "verify-r2-desktop.png, verify-r2-mobile.png"
+        ],
+        [
+          "webgl",
+          "passed",
+          "webgl2 context, 2 canvas capture(s) with visible pixels"
+        ],
+        [
+          "responsive",
+          "passed",
+          "no horizontal overflow"
+        ],
+        [
+          "interaction",
+          "passed",
+          "1 button(s), no errors"
+        ],
+        [
+          "accessibility",
+          "passed",
+          "no serious issues"
+        ]
+      ],
+      "criteria": [
+        [
+          "C1",
+          "verified",
+          "checked by NOVA (browser, webgl) and cited: index.html"
+        ],
+        [
+          "C2",
+          "verified",
+          "checked by NOVA (browser, interaction) and cited: index.html"
+        ],
+        [
+          "C3",
+          "verified",
+          "checked by NOVA (browser, responsive) and cited: index.html"
+        ]
+      ]
+    }
+  },
+  "same_session": true,
+  "image_parts_received_by_model": 1,
+  "overhead": {
+    "checklist_prompt_chars": 929,
+    "criteria": 3,
+    "model_requests_total": 6,
+    "model_requests_with_tools": 5,
+    "tool_schema_bytes_per_request": 21177,
+    "system_chars_per_request": 9919,
+    "playwright_cli_skill_listed": true
+  },
+  "vision_delivered": true,
+  "ok": true
+}

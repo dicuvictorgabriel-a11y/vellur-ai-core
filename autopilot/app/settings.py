@@ -137,7 +137,7 @@ class Settings:
             "attachment_max_mb": (1, 100), "attachment_max_count": (1, 20),
             "attachment_max_total_mb": (1, 500), "attachment_max_text_chars": (1000, 500000),
             "attachment_vision_max_mb": (0, 50), "image_max_usd": (0, 100),
-            "agent_image_max_usd": (0, 100),
+            "agent_image_max_usd": (0, 100), "agent_quality_corrections": (0, 3),
         }
         for k, (lo, hi) in rules.items():
             if k in clean and not (lo <= clean[k] <= hi):

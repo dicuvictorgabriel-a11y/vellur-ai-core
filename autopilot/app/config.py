@@ -104,6 +104,8 @@ DEFAULT_SETTINGS: dict = {
     "agent_max_usd": 2.0,
     "agent_tools_rea": True,         # REA application analysis may be offered to agents (only for requests that ask for it)
     "agent_tools_rea_web": False,    # REA may run authorized web pages in an isolated browser (dynamic analysis)
+    "agent_quality_gate": True,      # NOVA verifies every run itself (checks, tests, browser) before "completed"
+    "agent_quality_corrections": 2,  # automatic correction runs when the verification fails (same session, 0–3)
     "agent_vision": False,           # the model behind the agent accepts images: it may open screenshots to inspect them
     "agent_visual_inspection": False,
     "agent_auto_screenshots": False,
