@@ -14,6 +14,7 @@ import os
 import re
 import secrets
 import time
+import unicodedata
 from typing import Optional
 from urllib.parse import quote
 
@@ -33,7 +34,31 @@ MAX_TARBALL = 400 * 1024 * 1024
 OUTPUT_LIMIT = 16384          # max tokens per model reply, set in the runner's OpenCode config
 PREVIEW_TTL = 12 * 3600       # lifetime of a preview link token
 AUTO_CONTINUE = 2             # automatic "continue" runs when a reply was cut off at OUTPUT_LIMIT
-STATUS_RE = re.compile(r"STATUS:\s*\**\s*(COMPLETE|PARTIAL|BLOCKED)\b", re.I)
+# The STATUS line of the final report. The agent is asked for COMPLETE | PARTIAL | BLOCKED, but a request that defines
+# its own report format (or the owner's language) can make it write another word: common synonyms are read the same way.
+STATUS_RE = re.compile(r"STATUS\s*:\s*\**\s*([^\W\d_][\w-]*)", re.I)
+STATUS_WORDS = {
+    **dict.fromkeys(("COMPLETE", "COMPLETED", "DONE", "SUCCESS", "SUCCESSFUL", "SUCCEEDED", "FINISHED",
+                     "COMPLET", "FINALIZAT", "TERMINAT", "REUSIT"), "COMPLETE"),
+    **dict.fromkeys(("PARTIAL", "PARTIALLY", "INCOMPLETE", "PARTIAL_SUCCESS", "PARTIAL-SUCCESS", "INCOMPLET"), "PARTIAL"),
+    **dict.fromkeys(("BLOCKED", "FAILED", "FAILURE", "FAIL", "BLOCAT", "ESUAT"), "BLOCKED"),
+}
+
+
+def _fold(word: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFKD", word) if not unicodedata.combining(c)).upper()
+
+
+def status_claim(text: str) -> tuple:
+    """(claim, word): the last recognised STATUS word as COMPLETE/PARTIAL/BLOCKED, and what the agent actually wrote.
+    An unknown word gives ("", word); no STATUS line gives ("", "")."""
+    words = [m.group(1) for m in STATUS_RE.finditer(text or "")]
+    for w in reversed(words):
+        if _fold(w) in STATUS_WORDS:
+            return STATUS_WORDS[_fold(w)], w
+    return "", (words[-1] if words else "")
+
+
 TEST_RE = re.compile(r"\b(pytest|unittest|jest|vitest|mocha|playwright|cypress|tsc|eslint|ruff|mypy|flake8|go test|cargo test|"
                      r"npm (run )?(test|check|lint|build|typecheck)|pnpm (run )?(test|check|lint|build)|yarn (test|check|lint|build)|"
                      r"make (test|check)|(ba)?sh \S*tests?\.sh|\S*run[_-]?tests?\S*|node --check|python3? -m (pytest|unittest|py_compile))\b")
@@ -79,7 +104,8 @@ Always finish with this report (in the owner's language when their notes ask for
 ## Tests
 (commands you ran and their results, or why none)
 STATUS: COMPLETE | PARTIAL | BLOCKED
-(write STATUS: COMPLETE only if everything requested is done and verified)"""
+(write STATUS: COMPLETE only if everything requested is done and verified; keep exactly one of these three words on the
+STATUS line even when the request asks for its own report format: add that format above it)"""
 CONTINUE_PROMPT = ("Your previous reply was cut off because it reached the output limit. Continue the task from where you "
                    "stopped. Write large files in several smaller parts or edit them piece by piece.")
 FOLLOWUP_SUFFIX = ("\n\n(When you are done, finish again with the report: ## Summary, ## Done, ## Not done, ## Tests and the "
@@ -183,7 +209,7 @@ def sections(text: str) -> dict:
             key = m.group(1).lower()
             cur = "tests" if key.startswith("test") else key.replace(" ", "_")
             out[cur] = ""
-        elif cur and not STATUS_RE.search(line):
+        elif cur and not re.match(r"^[\s#*>-]*STATUS\s*:", line, re.I):    # the STATUS line itself
             out[cur] += line + "\n"
     return {k: v.strip()[:6000] for k, v in out.items()}
 
@@ -1123,8 +1149,7 @@ class AgentManager:
         run_evs = [e for e in evs if e["run"] == run]
         texts = [e["data"]["text"] for e in run_evs if e["kind"] == "text" and e["data"].get("text", "").strip()]
         final_text = texts[-1] if texts else ""
-        m = STATUS_RE.search(final_text)
-        claim = m.group(1).upper() if m else ""
+        claim, status_word = status_claim(final_text)
         requests = [e["data"]["text"] for e in evs if e["kind"] == "user"]
         steps = [e["data"] for e in run_evs if e["kind"] == "step"]
         stop_reason = steps[-1].get("reason", "") if steps else ""
@@ -1173,8 +1198,16 @@ class AgentManager:
             outcome, why = "partial", "The agent reports that part of the task is still open (see “Not done”)."
         elif claim == "BLOCKED":
             outcome, why = "blocked", "The agent reports it could not continue (see its explanation)."
+        elif status_word:
+            outcome, why = "unverified", (f"The agent finished and wrote a report, but its status “{status_word[:40]}” is not "
+                                          "one NOVA can judge (COMPLETE, PARTIAL or BLOCKED), so the result is not "
+                                          "confirmed. Read its report, or ask it to finish with one of those words.")
+        elif final_text.strip():
+            outcome, why = "unverified", ("The agent finished its run, but its last reply has no STATUS line (COMPLETE, "
+                                          "PARTIAL or BLOCKED), so it is not confirmed that the task is done. Read its "
+                                          "last reply, or ask it to report what is left.")
         else:
-            outcome, why = "unverified", ("The agent stopped without its final report, so it is not confirmed that the "
+            outcome, why = "unverified", ("The agent stopped without any final reply, so it is not confirmed that the "
                                           "task is finished. Ask it to continue or to report what is left.")
         return {"run": run, "requested": requests[-1] if requests else "", "final_text": final_text.strip()[:20000],
                 "claim": claim, "sections": sections(final_text), "outcome": outcome, "why": why,

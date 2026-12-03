@@ -999,6 +999,10 @@ function DiffBlock({ text }: { text: string }) {
   );
 }
 
+/** The runner reports "static" (files served from the project) or "command" (a server from .vellur/preview.json); both are
+ * web pages. "web" is accepted for older runners. */
+export const WEB_PREVIEW = new Set(["static", "command", "web"]);
+
 export function PreviewPane({ id, shots, shotSrc, onZoom }: { id: number; shots: string[]; shotSrc: (n: string) => string; onZoom: (z: { url: string; caption: string }) => void }) {
   const [preview, setPreview] = useState<PreviewInfo | null>(null);
   const [loading, setLoading] = useState(false);
@@ -1018,37 +1022,59 @@ export function PreviewPane({ id, shots, shotSrc, onZoom }: { id: number; shots:
       setLoading(false);
     }
   };
+  // Opening the Preview tab shows the page at once, as the live preview always did.
+  useEffect(() => {
+    setPreview(null);
+    void load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id]);
+  const web = Boolean(preview && WEB_PREVIEW.has(String(preview.mode)) && preview.url);
+  const root = String(preview?.root || "");
+  const command = String(preview?.command || "");
+  const log = String(preview?.log || "").trim();
+  const source = preview?.mode === "command" && command ? `Started with: ${command}`
+    : preview?.mode === "static" ? `Serving ${root && root !== "." ? `${root}/` : "the project folder"}` : "";
   const width = device === "phone" ? 390 : device === "tablet" ? 820 : undefined;
   return (
     <>
-      <section className="n-panel ws-card">
+      <section className="n-panel ws-card" data-testid="preview-pane">
         <div className="nova-sectiontitle">
           <h2>Live preview</h2>
-          {preview?.mode === "web" && preview.url ? <span><a href={preview.url} target="_blank" rel="noreferrer">Open in new tab ↗</a></span> : null}
+          {web ? <span><a href={preview!.url} target="_blank" rel="noreferrer">Open in new tab ↗</a></span> : null}
         </div>
         <div className="ws-preview-bar">
           <button type="button" className="n-btn is-sm" disabled={loading} onClick={() => void load()}>
             {preview ? <Renew size={16} /> : <Play size={16} />} {loading ? "Checking…" : preview ? "Reload preview" : "Start preview"}
           </button>
-          {preview?.mode === "web" ? (
+          {web ? (
             <div className="n-seg" role="group" aria-label="Preview size">
               <button type="button" aria-pressed={device === "desktop"} onClick={() => setDevice("desktop")} aria-label="Desktop"><Laptop size={16} /></button>
               <button type="button" aria-pressed={device === "tablet"} onClick={() => setDevice("tablet")} aria-label="Tablet"><Tablet size={16} /></button>
               <button type="button" aria-pressed={device === "phone"} onClick={() => setDevice("phone")} aria-label="Phone"><Mobile size={16} /></button>
             </div>
           ) : null}
+          {web && source ? <span className="ws-preview-src" title={source}>{source}</span> : null}
         </div>
         {error ? <InlineNotification kind="error" lowContrast title="Preview could not start" subtitle={error} hideCloseButton /> : null}
-        {preview?.mode === "web" && preview.url ? (
+        {web ? (
           <div className="ws-frame-wrap">
-            <iframe key={`w${key}`} className="nova-preview-frame ws-frame" style={width ? { maxInlineSize: `${width}px` } : undefined} src={preview.url} title="Task preview" sandbox="allow-scripts allow-forms allow-popups allow-modals allow-pointer-lock" />
+            <iframe key={`w${key}`} className="nova-preview-frame ws-frame" style={width ? { maxInlineSize: `${width}px` } : undefined} src={preview!.url} title="Task preview" sandbox="allow-scripts allow-forms allow-popups allow-modals allow-pointer-lock" />
           </div>
+        ) : null}
+        {web && preview?.mode === "command" ? (
+          <p className="ws-note">The first start of a preview server can take a few seconds. If the page shows an error, press Reload preview{log ? " or read the server log below" : ""}.</p>
+        ) : null}
+        {web && preview?.mode === "command" && log ? (
+          <details className="ws-preview-log"><summary>Preview server log</summary><pre>{log}</pre></details>
         ) : null}
         {preview?.mode === "model" ? (
           <iframe key={`m${key}`} className="nova-preview-frame nova-preview-3d ws-frame" src={`/autopilot/3d/?task=${id}&embed=1`} title="3D Studio preview" sandbox="allow-scripts allow-same-origin allow-downloads allow-popups allow-modals" />
         ) : null}
         {preview?.mode === "none" ? <p className="n-empty-line">There is no web page to show ({preview.why || "nothing found"}). Ask the agent for a page or a preview HTML file.</p> : null}
-        {!preview && !error && !loading ? <p className="n-empty-line">Start the preview to see the task's result running in an isolated server.</p> : null}
+        {preview && !web && !["model", "none"].includes(String(preview.mode)) ? (
+          <p className="n-empty-line">This preview type ({String(preview.mode || "unknown")}) cannot be shown here{preview.why ? `: ${preview.why}` : ""}.</p>
+        ) : null}
+        {!preview && !error && loading ? <Loading label="Starting the preview" /> : null}
       </section>
       <section className="n-panel ws-card">
         <div className="nova-sectiontitle"><h2>Screenshots</h2><span>{shots.length} taken by the agent</span></div>
