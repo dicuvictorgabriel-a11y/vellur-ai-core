@@ -35,9 +35,13 @@ reply is at the output limit (16 384 tokens), it was cut off. The raw log is und
   sends the agent a working guide (explore, plan, small steps, run checks, finish with a fixed report
   and a `STATUS:` line), and builds a **final report** from recorded facts only.
 - **Outcome is judged, not assumed.** Process state (`done`, `failed`, …) is separate from `outcome`:
-  `completed` (agent says COMPLETE and its last checks passed), `partial`, `blocked`, `unverified` (no final report),
-  `incomplete` (reply cut off), `needs_attention` (the last check the agent ran failed), `failed`, `stopped` (limit),
-  `cancelled`.
+  `completed` (agent says COMPLETE and its last checks passed), `partial`, `blocked`, `unverified` (no STATUS line,
+  or a status word NOVA cannot judge — the reason names which), `incomplete` (reply cut off), `needs_attention` (the
+  last check the agent ran failed), `failed`, `stopped` (limit), `cancelled`.
+  The STATUS word is read generously (`status_claim`): common synonyms (success/done/finished → COMPLETE,
+  partially/incomplete → PARTIAL, failed → BLOCKED, and the Romanian words) count, because a request that defines its
+  own report format makes the agent use the owner's words (seen 2026-12-03: "STATUS: success" was judged `unverified`
+  with the wrong reason "no final report").
 - **Cut-off replies** are continued automatically up to 2 times ("continue in smaller steps").
 - **Live progress**: `GET /autopilot/api/agent/tasks/{id}/stream` (server-sent events; reconnects resume from
   `Last-Event-ID`); the page reconnects when a phone brings the tab back. History comes from the server, so a refresh

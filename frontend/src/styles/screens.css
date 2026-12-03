@@ -274,6 +274,10 @@
 .ws-diff .is-hunk { color: var(--n-ink-3); }
 .ws-preview-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; margin-block-end: 0.75rem; }
 .ws-preview-bar .n-seg button svg { fill: currentColor; }
+.ws-preview-src { min-inline-size: 0; flex: 1 1 12rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--n-ink-2); font-size: 0.8rem; }
+.ws-preview-log { margin-block-start: 0.6rem; }
+.ws-preview-log summary { cursor: pointer; color: var(--n-ink-2); font-size: 0.82rem; }
+.ws-preview-log pre { margin: 0.5rem 0 0; max-block-size: 14rem; overflow: auto; padding: 0.6rem 0.75rem; border-radius: var(--n-r-sm); background: var(--m-quiet-bg); font-size: 0.75rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 .ws-frame-wrap { display: grid; justify-items: center; padding: 0.75rem; border-radius: var(--n-r-md); background: var(--m-quiet-bg); border: 1px solid var(--n-line); }
 .ws-frame { inline-size: 100%; min-block-size: 32rem; border: 0; border-radius: var(--n-r-sm); background: #fff; transition: max-inline-size 240ms var(--n-ease); }
 .ws-publish .ws-quick { margin-block-start: 0.4rem; }

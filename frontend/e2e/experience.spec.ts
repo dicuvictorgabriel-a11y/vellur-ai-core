@@ -64,6 +64,18 @@ test.describe("NOVA Experience 3.0", () => {
     }
   });
 
+  test("the Preview tab shows the task's web page at once", async ({ page }) => {
+    await page.goto("/#/agent/1");
+    await page.getByRole("tab", { name: /^Preview/ }).click();
+    const pane = page.getByTestId("preview-pane");
+    // the runner reports a static project ("static"): it must be shown, not left as an empty card
+    await expect(pane.getByText("Serving the project folder")).toBeVisible();
+    await expect(page.frameLocator("iframe[title='Task preview']").locator("#demo-preview")).toHaveText("Demo project preview");
+    await expect(pane.getByRole("link", { name: /Open in new tab/ })).toHaveAttribute("href", /^\/autopilot\/preview\/[^/]+\/$/);
+    await pane.getByRole("button", { name: "Reload preview" }).click();
+    await expect(page.frameLocator("iframe[title='Task preview']").locator("#demo-preview")).toBeVisible();
+  });
+
   test("phone: tab bar with Requests, Chat, new work, 3D Studio and Settings", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto("/#/desk");

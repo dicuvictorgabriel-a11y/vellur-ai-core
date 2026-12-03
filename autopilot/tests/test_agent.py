@@ -521,6 +521,52 @@ async def test_outcome_is_judged_not_assumed(agents):
     assert mgr.task(tid3)["outcome"] == "failed" and "rate limited" in mgr.task(tid3)["report"]["why"]
 
 
+def test_status_line_is_read_in_the_words_agents_actually_write():
+    from app.agent import sections, status_claim
+    assert status_claim("## Summary\nok\nSTATUS: COMPLETE") == ("COMPLETE", "COMPLETE")
+    assert status_claim("Done. Final report:\n\n## STATUS: success\n### Phase 1") == ("COMPLETE", "success")
+    assert status_claim("**STATUS:** Partially done")[0] == "PARTIAL"
+    assert status_claim("STATUS: INCOMPLETE")[0] == "PARTIAL"
+    assert status_claim("STATUS: failed")[0] == "BLOCKED"
+    assert status_claim("STATUS: PARȚIAL")[0] == "PARTIAL" and status_claim("Status: finalizat")[0] == "COMPLETE"
+    # the template copied verbatim, then the real answer: the last recognised word wins
+    assert status_claim("STATUS: COMPLETE | PARTIAL | BLOCKED\n...\nSTATUS: BLOCKED")[0] == "BLOCKED"
+    assert status_claim("STATUS: wonderful") == ("", "wonderful")
+    assert status_claim("HTTP status: 200 everywhere") == ("", "")
+    assert status_claim("") == ("", "")
+    # a report line that merely mentions a status is kept; the STATUS line itself is not
+    out = sections("## Tests\n- curl → HTTP status: ok\n## STATUS: success")
+    assert out["tests"] == "- curl → HTTP status: ok"
+
+
+async def test_a_report_with_its_own_status_word_is_judged_and_never_called_missing(agents):
+    ctrl, router, mgr, runner, gh, admin = agents()
+    # the owner's request defined its own report format ("STATUS: success"): it is read as a completion claim
+    runner.runs = [[tool("node --check app/main.js", 0), oc("text", text="Done. Final report:\n\n## STATUS: success\n\nAll built."),
+                    oc("step_finish", reason="stop")]]
+    tid = (await mgr.create("Build the ring city", "vellur-coder"))["id"]
+    await wait_final(mgr, tid)
+    await asyncio.sleep(0.05)
+    t = mgr.task(tid)
+    assert t["outcome"] == "completed" and t["report"]["claim"] == "COMPLETE"
+    # an unknown word stays unverified, but the reason says what the agent wrote instead of "no final report"
+    runner.runs = [[oc("text", text="## Summary\nBuilt it.\nSTATUS: splendid"), oc("step_finish", reason="stop")]]
+    runner.events, runner.run = [], 0
+    tid2 = (await mgr.create("Build another thing", "vellur-coder"))["id"]
+    await wait_final(mgr, tid2)
+    await asyncio.sleep(0.05)
+    t2 = mgr.task(tid2)
+    assert t2["outcome"] == "unverified" and "“splendid”" in t2["report"]["why"]
+    assert "without" not in t2["report"]["why"]
+    # a reply without any STATUS line: unverified, and the reason says exactly that
+    runner.runs = [[oc("text", text="I added four font files."), oc("step_finish", reason="stop")]]
+    runner.events, runner.run = [], 0
+    tid3 = (await mgr.create("Add fonts please", "vellur-coder"))["id"]
+    await wait_final(mgr, tid3)
+    await asyncio.sleep(0.05)
+    assert "no STATUS line" in mgr.task(tid3)["report"]["why"]
+
+
 async def test_outcome_uses_the_last_check_not_a_stale_earlier_one(agents):
     ctrl, router, mgr, runner, gh, admin = agents()
     runner.runs = [[tool("python -m pytest -q", 1), tool("bash dev/test.sh", 0),

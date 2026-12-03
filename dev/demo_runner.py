@@ -21,6 +21,11 @@ DEMO_REA = {
 }
 
 
+DEMO_PAGE = (b'<!doctype html><meta charset="utf-8"><title>Demo preview</title>'
+             b'<body style="font:16px system-ui;margin:2rem"><h1 id="demo-preview">Demo project preview</h1>'
+             b'<p>Task %d. A preview simulation: the real runner serves the files of the task workspace.</p></body>')
+
+
 def demo_evidence(t):
     out = {'evidence': None, 'problems': [], 'documents': [], 'files': [], 'calls': []}
     if 'rea' not in t.get('tools', []) or t.get('state') == 'created':
@@ -85,8 +90,11 @@ class DemoRunner:
             return httpx.Response(200, json={'shots': [], 'files': [], 'models': [], 'checkpoints': []})
         elif action == 'diff':
             return httpx.Response(200, json={'diff': '', 'stat': ''})
-        elif action == 'preview-info':
-            return httpx.Response(200, json={'available': False, 'reason': 'This simulated task has no running project preview.'})
+        elif action == 'preview-info':      # the same shape as agent/runner.py preview_info for a static project
+            return httpx.Response(200, json={'mode': 'static', 'why': '', 'root': '.', 'command': '', 'running': False,
+                                             'log': '', 'models': [], 'model': '', 'blender': False})
+        elif action == 'preview':
+            return httpx.Response(200, headers={'content-type': 'text/html; charset=utf-8'}, content=DEMO_PAGE % tid)
         elif not action:
             if t['state'] == 'running' and time.time() - t['started'] > 8:
                 t['state'] = 'done'
