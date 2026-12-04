@@ -1,0 +1,272 @@
+"""Universal operability & functional integrity (docs/intelligence/OPERABILITY.md).
+
+The nine regression fixtures (tests/fixtures/operability) reproduce the failures of the FORM benchmark: dead buttons,
+a click without an outcome, an export that makes no file, a 3D viewport hidden in portrait, panels filling the phone,
+mouse-only input, a renderer not resized on rotation and an inspector that cannot collapse, plus one good app.
+Each fixture runs through the REAL nova-browser-check (headless Chromium, the options the runner builds) and NOVA's
+judge. Skipped only where no browser with playwright-core is installed (CI installs one).
+"""
+import concurrent.futures
+import http.server
+import json
+import os
+import subprocess
+import threading
+from pathlib import Path
+
+import pytest
+
+from app import quality as qa
+from app import workflow as wf
+from tests.test_quality import BROWSER_CHECK, _browser_ready, make_task, rn  # noqa: F401  (fixture reused)
+from tests.test_workflow import req
+
+FIX = Path(__file__).resolve().parent / "fixtures" / "operability"
+DEFECTS = json.loads((FIX / "defects.json").read_text())["fixtures"]
+VIEWPORT_APP = {"matrix": "baseline", "viewport": True, "workspace": True, "orientation": True, "touch": True}
+OP_IDS = {"interaction", "workspace", "panels", "orientation", "touch", "hover", "mobile_reach", "inventory"}
+
+
+def fixture_html(name: str) -> str:
+    html = (FIX / "good.html").read_text()
+    for marker, text in DEFECTS[name]["replace"].items():
+        assert marker in html, (name, marker)
+        html = html.replace(marker, text)
+    return html
+
+
+def serve(root: Path):
+    handler = lambda *a, **k: Quiet(*a, directory=str(root), **k)
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+class Quiet(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+
+def run_check(rn, tmp_path: Path, name: str, op: dict, controls=None) -> dict:
+    """The runner's own options (browser_opts) against a local static server; returns nova-browser-check's facts."""
+    files = {"index.html": fixture_html(name)}
+    if controls is not None:
+        files[".nova/controls.json"] = json.dumps({"controls": controls})
+    t = make_task(rn, tmp_path / name, files)
+    opts, note = rn.browser_opts(1, t, {"browser": True, "responsive": True, "operability": op}, rn.browser_exe())
+    srv = serve(Path(t["dir"]) / "repo")
+    try:
+        opts["url"] = f"http://127.0.0.1:{srv.server_address[1]}/"
+        opts["wait_ms"] = 1200
+        r = subprocess.run([str(BROWSER_CHECK), json.dumps(opts)], capture_output=True, timeout=300,
+                           env=dict(os.environ, NODE_PATH=rn.node_path(), TMPDIR=rn.task_tmp(t)))
+    finally:
+        srv.shutdown()
+    data = json.loads(r.stdout or b"{}")
+    assert data.get("ok"), (name, data.get("error"), r.stderr[-800:])
+    data.update(ran=True, matrix=[v["name"] for v in opts["viewports"]])
+    if note:
+        data["inventory_note"] = note
+    return data
+
+
+def verdict(data: dict, op: dict) -> dict:
+    w = wf.classify(req("Build a 3D product viewer studio with an inspector panel, material buttons and PNG export."))
+    checklist = qa.build_checklist("Build a 3D product viewer studio with an inspector panel, material buttons and PNG export.")
+    qa.add_standard_criteria(checklist, wf.operability_criteria(w))
+    claims = {c["id"]: {"status": "done", "cites": [{"path": "index.html", "quote": "Export PNG"}], "note": ""}
+              for c in checklist["criteria"]}
+    cites = [{"id": c["id"], "path": "index.html", "quote": "Export PNG", "exists": True, "found": True}
+             for c in checklist["criteria"]]
+    facts = {"changed": ["index.html"], "todos": {"recorded": False}, "cites": cites, "reused": [],
+             "tests": {"ran": False, "reason": "no tests"}, "browser": data}
+    return qa.judge(checklist, claims, facts, "COMPLETE", operability=op)
+
+
+@pytest.fixture(scope="module")
+def results(tmp_path_factory):
+    """All fixtures (nine regressions + one safety case), three browsers at a time (about 2.5 minutes on 4 CPUs)."""
+    import importlib.util
+    from tests.test_quality import RUNNER
+    spec = importlib.util.spec_from_file_location("runner_operability", RUNNER)
+    mod = importlib.util.module_from_spec(spec)
+    os.environ.setdefault("AGENT_WORK", str(tmp_path_factory.mktemp("work")))
+    spec.loader.exec_module(mod)
+    if not _browser_ready(mod):
+        pytest.skip("no headless browser with playwright-core in this environment")
+    base = tmp_path_factory.mktemp("op")
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+        futs = {n: pool.submit(run_check, mod, base, n, VIEWPORT_APP) for n in DEFECTS}
+        return {n: f.result() for n, f in futs.items()}
+
+
+@pytest.mark.parametrize("name", sorted(DEFECTS))
+def test_each_fixture_is_rejected_for_exactly_its_defect(results, name):
+    v = verdict(results[name], VIEWPORT_APP)
+    failed = {c["id"] for c in v["checks"] if c["status"] == "failed" and c["mandatory"]}
+    want = set(DEFECTS[name]["expect"])
+    allowed = want | set(DEFECTS[name].get("also", []))
+    detail = {c["id"]: c["detail"] for c in v["checks"] if c["id"] in OP_IDS}
+    assert want <= failed, (name, failed, detail)
+    assert failed & OP_IDS <= allowed, (name, failed, detail)
+    if want:
+        assert v["delivery"] == "failed", (name, detail)
+        # the operability acceptance criteria NOVA added are failed by the same evidence, not just the checks
+        assert any(c["source"] == "operability" and c["status"] == "failed" for c in v["criteria"]), v["criteria"]
+        assert v["correctable"]
+    else:
+        assert v["delivery"] == "verified", (name, v["failed"], detail)
+        assert all(c["status"] == "verified" for c in v["criteria"] if c["source"] == "operability"), v["criteria"]
+
+
+def test_findings_name_the_broken_control_and_the_cause(results):
+    det = lambda n, cid: next(c["detail"] for c in verdict(results[n], VIEWPORT_APP)["checks"] if c["id"] == cid)
+    assert "Share link" in det("1-dead-button", "interaction")
+    assert "Apply filter" in det("2-click-without-outcome", "interaction")
+    assert "Export PNG" in det("3-export-without-file", "interaction") and "no file" in det("3-export-without-file", "interaction")
+    assert "mobile" in det("4-viewport-hidden-in-portrait", "workspace")
+    assert "mouse" in det("6-mouse-only", "touch") and ".stage:hover" in det("6-mouse-only", "hover")
+    assert "resized" in det("7-resize-breaks-on-rotation", "orientation")
+    assert "no control collapses them" in det("8-inspector-cannot-collapse", "panels")
+
+
+def test_destructive_controls_are_never_pressed(results):
+    v = verdict(results["10-destructive-control-is-not-pressed"], VIEWPORT_APP)
+    check = next(c for c in v["checks"] if c["id"] == "interaction")
+    assert check["status"] == "passed" and "not pressed (possibly destructive or external): Delete project" in check["detail"]
+
+
+def test_the_good_app_really_exports_a_valid_file_and_survives_rotation(results):
+    good = results["9-good"]
+    desk = next(v for v in good["viewports"] if v["name"] == "desktop")
+    mob = next(v for v in good["viewports"] if v["name"] == "mobile")
+    export = next(r for r in desk["controls"]["results"] if r["name"] == "Export PNG")
+    assert "download" in export["effects"] and export["files"][0]["valid"], export
+    assert mob["touch"]["drag"] == "changed" and mob["touch"]["pinch"] == "changed"
+    assert mob["orientation"]["ok"] and mob["orientation"]["state_kept"] is not False
+    assert mob["panels"]["needed"] is False          # the bottom sheet leaves the workspace visible on the phone
+    assert mob["workspace"]["unoccluded"] >= 0.5 and desk["workspace"]["unoccluded"] >= 0.5
+    assert good["emulated"] is True          # reported as emulation, never as a physical device
+
+
+def test_declared_controls_are_executed_by_nova(rn, tmp_path):
+    """The agent's .nova/controls.json is a list of things to check: NOVA runs each step and judges the outcome."""
+    if not _browser_ready(rn):
+        pytest.skip("no headless browser with playwright-core in this environment")
+    controls = [
+        {"name": "Export PNG", "steps": [{"click": "#export"}], "expect": {"download": ".png"}},
+        {"name": "Copper", "steps": [{"click": "text=Copper"}], "expect": {"attr": ["text=Copper", "aria-pressed", "true"]}},
+        {"name": "Reset view", "steps": [{"fill": ["#exposure", "1.6"]}, {"click": "#reset"}], "expect": {"value": ["#exposure", "1"]}},
+        {"name": "Preset persists", "steps": [{"click": "#save"}, {"reload": True}], "expect": {"text": ["#preset", "Preset"]}},
+        {"name": "Phone inspector hides", "viewport": "mobile", "steps": [{"tap": "#sheet-toggle"}], "expect": {"workspace": True}},
+        {"name": "Claimed but missing", "steps": [{"click": "#save"}], "expect": {"download": ".json"}},
+    ]
+    good = run_check(rn, tmp_path, "9-good", {"matrix": "baseline"}, controls)
+    inv = {r["name"]: r for v in good["viewports"] for r in v.get("inventory") or []}
+    assert all(inv[n]["ok"] for n in ("Export PNG", "Copper", "Reset view", "Preset persists", "Phone inspector hides")), inv
+    assert not inv["Claimed but missing"]["ok"] and "no file" in inv["Claimed but missing"]["why"]
+    v = verdict(good, {"matrix": "baseline"})
+    check = next(c for c in v["checks"] if c["id"] == "inventory")
+    assert check["status"] == "failed" and check["mandatory"] and "Claimed but missing" in check["detail"]
+    broken = run_check(rn, tmp_path / "b", "3-export-without-file", {"matrix": "baseline"}, controls[:1])
+    assert not broken["viewports"][0]["inventory"][0]["ok"]
+
+
+# ── runner and controller wiring (no browser needed) ─────────────────────────────────────────
+def test_controls_file_is_validated_and_never_trusted_as_evidence(rn, tmp_path):
+    repo = tmp_path / "repo"
+    (repo / ".nova").mkdir(parents=True)
+    assert rn.read_controls(str(repo)) == ([], "")
+    (repo / ".nova" / "controls.json").write_text("{not json")
+    assert rn.read_controls(str(repo))[1].endswith("is not valid JSON (JSONDecodeError) and was ignored")
+    (repo / ".nova" / "controls.json").write_text(json.dumps({"controls": [
+        {"name": "ok", "steps": [{"click": "#a"}], "expect": {"download": ".png"}},
+        {"name": "two actions in one step", "steps": [{"click": "#a", "tap": "#b"}], "expect": {"visible": "#x"}},
+        {"name": "shell", "steps": [{"exec": "rm -rf /"}], "expect": {"visible": "#x"}},
+        {"name": "two expectations", "steps": [], "expect": {"visible": "#x", "hidden": "#y"}},
+        {"name": "phone", "viewport": "mobile", "steps": [{"tap": "#t"}], "expect": {"workspace": True}},
+        {"name": "odd viewport", "viewport": "watch", "steps": [], "expect": {"url": "#/x"}}]}))
+    items, note = rn.read_controls(str(repo))
+    assert [i["name"] for i in items] == ["ok", "phone", "odd viewport"] and items[2]["viewport"] == "desktop"
+    assert note.startswith("3 entries of .nova/controls.json had an unsupported shape")
+    (repo / ".nova" / "controls.json").write_text(json.dumps([{"steps": [], "expect": {"canvas": True}}] * 50))
+    assert len(rn.read_controls(str(repo))[0]) == 30
+
+
+def test_runner_matrix_and_options_follow_the_profile(rn, tmp_path):
+    assert [v["name"] for v in rn.browser_matrix("baseline")] == ["desktop", "mobile"]
+    full = rn.browser_matrix("full")
+    assert [(v["width"], v["height"]) for v in full] == [(1440, 900), (390, 844), (1280, 720), (768, 1024), (844, 390), (320, 568)]
+    assert rn.browser_matrix("full", responsive=False) == [rn.VIEWPORTS["desktop"]]
+    t = make_task(rn, tmp_path, {"index.html": "<button>x</button>"})
+    plain, note = rn.browser_opts(1, t, {"browser": True}, "chrome")
+    assert plain["controls"] == ["desktop", "mobile"] and not plain["workspace"] and not plain["touch"] and note == ""
+    vp, note = rn.browser_opts(1, t, {"browser": True, "operability": {**VIEWPORT_APP, "matrix": "full"}}, "chrome")
+    assert len(vp["viewports"]) == 6 and vp["workspace"] and vp["orientation"] and vp["touch"] and vp["webkit"]
+    assert "no .nova/controls.json" in note
+    # a changed controls file or profile invalidates a reused browser result
+    a = rn.browser_fingerprint(t["dir"] + "/repo", {})
+    Path(t["dir"], "repo", ".nova").mkdir(exist_ok=True)
+    Path(t["dir"], "repo", ".nova", "controls.json").write_text("[]")
+    assert rn.browser_fingerprint(t["dir"] + "/repo", {}) != a
+    assert rn.browser_fingerprint(t["dir"] + "/repo", {"operability": VIEWPORT_APP}) != rn.browser_fingerprint(t["dir"] + "/repo", {})
+
+
+def test_profiles_are_chosen_by_scope_and_backend_tasks_get_none():
+    studio = wf.classify(req("Build a Three.js product configurator with an inspector panel."))
+    assert studio["operability"] == {"matrix": "full", "viewport": True, "workspace": True, "orientation": True,
+                                         "touch": True, "reason": "3D task"}
+    site = wf.classify(req("Create a website for a bakery with a menu and a contact form."))
+    assert site["operability"]["matrix"] == "full" and not site["operability"]["workspace"]
+    small = wf.classify(req("Make the button on the settings page green instead of blue."))
+    assert small["operability"] == {"matrix": "baseline", "viewport": False, "workspace": False, "orientation": False,
+                                    "touch": False, "reason": ""}
+    editor = wf.classify(req("Fix the zoom slider of the map editor UI so it updates the map."))
+    assert editor["operability"]["workspace"] and not editor["operability"]["orientation"]
+    for text in ("The /api/export endpoint crashes when the invoice list is empty.", "Add a database migration for invoices"):
+        w = wf.classify(req(text))
+        assert w["operability"] is None and "nova-operability" not in w["skills"]
+        assert "Operability" not in wf.prompt_section(w)
+
+
+def test_new_visual_apps_get_operability_acceptance_criteria_automatically():
+    studio = wf.classify(req("Build a Three.js product configurator with an inspector panel."))
+    crit = wf.operability_criteria(studio)
+    assert len(crit) == 3 and "portrait" in crit[1]["text"] and "collapsed" in crit[2]["text"]
+    assert len(wf.operability_criteria(wf.classify(req("Create a website for a bakery with a menu.")))) == 2
+    assert wf.operability_criteria(wf.classify(req("Make the button on the settings page green."))) == []
+    assert wf.operability_criteria(wf.classify(req("Fix the crash in the export endpoint"))) == []
+    c = qa.build_checklist(req("Build a Three.js product configurator.", acceptance="- Exports GLB"))
+    n = len(c["criteria"])
+    qa.add_standard_criteria(c, crit)
+    qa.add_standard_criteria(c, crit)                        # idempotent
+    added = c["criteria"][n:]
+    assert [x["id"] for x in added] == [f"C{n + 1}", f"C{n + 2}", f"C{n + 3}"]
+    assert all(x["level"] == "mandatory" and x["source"] == "operability" for x in added)
+    assert added[2]["needs"] == ["browser", "workspace", "panels", "orientation", "touch"]
+    assert c["needs"]["browser"] and c["needs"]["responsive"] and c["needs"]["interaction"]
+    assert "NOVA standard" in qa.prompt_section(c)
+
+
+def test_spec_and_correction_carry_the_operability_rules():
+    spec = qa.verify_spec({"criteria": [], "needs": {}}, {}, False, operability=VIEWPORT_APP)
+    assert spec["browser"] and spec["operability"] == VIEWPORT_APP
+    assert "operability" not in qa.verify_spec({"criteria": [], "needs": {}}, {}, False)
+    v = {"delivery": "failed", "checks": [{"id": "panels", "label": "Panels can be collapsed on the phone", "status": "failed",
+                                          "detail": "panels cover the workspace", "mandatory": True}],
+         "criteria": [], "blockers": [], "failed": ["panels"], "correctable": True}
+    text = qa.correction_prompt(v, 1, 2, [], False)
+    assert "never hide or remove a requested control" in text and "nova-operability" in text
+
+
+def test_missing_operability_evidence_is_never_a_pass():
+    """An older agent image (no workspace facts) is reported as skipped, not passed; a browser that could not run makes
+    the delivery unverified."""
+    old = {"ran": True, "viewports": [{"name": "desktop", "width": 1440, "height": 900, "screenshot": "a.png"},
+                                      {"name": "mobile", "width": 390, "height": 844, "screenshot": "b.png"}]}
+    v = verdict(old, VIEWPORT_APP)
+    st = {c["id"]: c["status"] for c in v["checks"]}
+    assert st["workspace"] == "skipped" and st["orientation"] == "skipped"
+    gone = verdict({"ran": False, "unavailable": True, "reason": "no browser"}, VIEWPORT_APP)
+    assert gone["delivery"] == "unverified" and not gone["correctable"]
+    assert {c["status"] for c in gone["criteria"]} == {"unverified"}

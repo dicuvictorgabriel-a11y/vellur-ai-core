@@ -237,3 +237,18 @@ what works and what is broken, and the acceptance checklist. Precision Studio wa
   screenshot as acceptance.
 - Settings: `agent_workflow_intelligence` and `agent_design_intelligence` (default on). Off sends the previous prompt
   and payload. Tests: `autopilot/tests/test_workflow.py`. Real-process proof: `python3 dev/workflow_e2e.py`.
+
+## Universal operability (2026-12-04, docs/intelligence/OPERABILITY.md — read it first)
+
+- Engineering philosophy (permanent): reuse first — project code, then mature open-source libraries and platform APIs,
+  then deterministic tools; new code only for what is missing. Extend NOVA's existing gate, skills and classifier;
+  never add another browser engine, scanner or test framework.
+- Every browser check activates each visible control (click on desktop, tap on the phone) and observes a real effect;
+  exports must produce a valid file. A click is not proof. `agent/nova-browser-check` (Playwright, already installed).
+- `workflow.operability(...)` picks the profile by scope: baseline (1440×900 + 390×844) or the full 6-viewport matrix;
+  viewport apps (3D, canvas, editor, map…) add workspace, panels, orientation and touch checks. Backend tasks get none.
+- Significant new visual apps get mandatory "NOVA standard" operability criteria (`qa.add_standard_criteria`).
+- The agent may declare control outcomes in `.nova/controls.json`; NOVA executes them itself (never evidence).
+- Missing evidence is never a pass: a check that could not run makes criteria `unverified` (no correction).
+- Emulated devices only (Chromium); never claim real-device or WebKit verification. Tests:
+  `autopilot/tests/test_operability.py` (9 fixtures in `tests/fixtures/operability/`, real browser).

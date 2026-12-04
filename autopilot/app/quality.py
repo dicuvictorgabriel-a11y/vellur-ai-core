@@ -112,9 +112,27 @@ def add_criterion(checklist: dict, text: str, source: str = "revision") -> dict:
     return checklist
 
 
+def add_standard_criteria(checklist: dict, items: list[dict], source: str = "operability") -> dict:
+    """NOVA's own mandatory criteria (e.g. operability for new visual apps): numbered after the request's, with the
+    checks they link to set explicitly (not guessed from the wording)."""
+    crit = checklist.setdefault("criteria", [])
+    for it in items:
+        if any(c.get("text") == _clean(it["text"])[:300] for c in crit):
+            continue
+        n = 1 + sum(1 for c in crit if c["id"].startswith("C"))
+        c = {"id": f"C{n}", "text": _clean(it["text"])[:300], "level": "mandatory", "source": source,
+             "needs": [k for k in it.get("needs", [])]}
+        crit.append(c)
+        for k in c["needs"]:
+            if k in NEEDS:
+                checklist.setdefault("needs", {})[k] = True
+    return checklist
+
+
 def prompt_section(checklist: dict) -> str:
     """What the agent is told (compact: measured in docs/QUALITY.md)."""
-    rows = "\n".join(f"- {c['id']} ({c['level']}): {c['text']}" for c in checklist.get("criteria", []))
+    rows = "\n".join(f"- {c['id']} ({c['level']}{', NOVA standard' if c.get('source') == 'operability' else ''}): "
+                     f"{c['text']}" for c in checklist.get("criteria", []))
     browser = checklist.get("needs", {}).get("browser")
     return ("\n\n## Acceptance checklist (NOVA verifies it after your run)\n" + rows +
             "\nNOVA then checks the result itself: syntax, the project's own tests"
@@ -146,18 +164,22 @@ def parse_acceptance(text: str) -> dict:
 
 
 def verify_spec(checklist: dict, claims: dict, tools: bool, previous: Optional[dict] = None,
-                design: bool = False) -> dict:
+                design: bool = False, operability: Optional[dict] = None) -> dict:
     cites = [{"id": cid, **c} for cid, cl in claims.items() for c in cl["cites"]]
     needs = checklist.get("needs", {})
-    return {"browser": bool(needs.get("browser")), "responsive": True, "tests": True, "syntax": True, "tools": tools,
-            "design": design, "cites": cites[:120], "previous": previous or {}}
+    spec = {"browser": bool(needs.get("browser")) or bool(operability), "responsive": True, "tests": True, "syntax": True,
+            "tools": tools, "design": design, "cites": cites[:120], "previous": previous or {}}
+    if operability:
+        spec["operability"] = operability
+    return spec
 
 
 def _check(cid: str, label: str, status: str, detail: str = "", mandatory: bool = True) -> dict:
     return {"id": cid, "label": label, "status": status, "detail": detail[:600], "mandatory": mandatory}
 
 
-def judge(checklist: dict, claims: dict, facts: dict, claim: str, tools: bool = False, design: bool = False) -> dict:
+def judge(checklist: dict, claims: dict, facts: dict, claim: str, tools: bool = False, design: bool = False,
+          operability: Optional[dict] = None) -> dict:
     """Delivery verdict from trusted facts. statuses: passed | failed | missing | unavailable | skipped | warning."""
     checks: list[dict] = []
     needs = checklist.get("needs", {})
@@ -208,7 +230,8 @@ def judge(checklist: dict, claims: dict, facts: dict, claim: str, tools: bool = 
             problems = load + errors[:5] + failed_req[:5] + [f"{n}: the page is blank" for n in blank]
             checks.append(_check("browser", "Page in a real browser", "failed" if problems else "passed",
                                  "; ".join(problems) if problems else
-                                 f"loaded and rendered in {', '.join(v['name'] for v in vps)} ({br.get('version') or (br.get('browser') or {}).get('version', '')})"))
+                                 f"loaded and rendered in {', '.join(v['name'] for v in vps)} ({br.get('version') or (br.get('browser') or {}).get('version', '')})"
+                                 + ("; emulated viewports in Chromium, not physical devices" if br.get("emulated") else "")))
             console = [e for v in vps for e in (v.get("console_errors") or [])]
             if console:
                 checks.append(_check("console", "Browser console", "warning", "; ".join(console[:4]), mandatory=False))
@@ -236,7 +259,9 @@ def judge(checklist: dict, claims: dict, facts: dict, claim: str, tools: bool = 
                                      "the page scrolls sideways on a phone" if mob.get("overflow_x") else "no horizontal overflow",
                                      mandatory=bool(needs.get("responsive"))))
             inter = (vps[0].get("interactions") if vps else None) or {}
-            if inter.get("clicked"):
+            if any(v.get("controls") for v in vps):
+                checks.append(_controls_check(vps, needs))
+            elif inter.get("clicked"):
                 bad = inter.get("errors") or []
                 checks.append(_check("interaction", "Buttons clicked by NOVA", "failed" if bad else "passed",
                                      ("errors after clicking: " + "; ".join(bad[:3])) if bad else f"{inter['clicked']} button(s), no errors",
@@ -244,6 +269,7 @@ def judge(checklist: dict, claims: dict, facts: dict, claim: str, tools: bool = 
             elif needs.get("interaction"):
                 checks.append(_check("interaction", "Buttons clicked by NOVA", "warning", "no clickable button was found",
                                      mandatory=False))
+            checks.extend(_operability_checks(br, vps, operability or {}))
             axe = (vps[0].get("axe") if vps else None) or []
             serious = [a for a in axe if a.get("impact") in ("serious", "critical")]
             if axe or (vps and "axe" in vps[0]):
@@ -269,8 +295,9 @@ def judge(checklist: dict, claims: dict, facts: dict, claim: str, tools: bool = 
     criteria = []
     for cr in checklist.get("criteria", []):
         cl = claims.get(cr["id"])
-        linked = [k for k in ("browser", "webgl", "responsive", "interaction") if k in cr["needs"] and k in status_of]
-        linked_bad = [k for k in linked if status_of[k] in ("failed", "missing", "unavailable")]
+        linked = [k for k in LINKED if k in cr["needs"] and k in status_of]
+        linked_bad = [k for k in linked if status_of[k] in ("failed", "missing")]
+        linked_blocked = [k for k in linked if status_of[k] == "unavailable"]
         cites = by_cite.get(cr["id"], [])
         good = [c for c in cites if c.get("exists") and c.get("found") is not False]
         if cl is None:
@@ -281,6 +308,8 @@ def judge(checklist: dict, claims: dict, facts: dict, claim: str, tools: bool = 
             st, why = "failed", cl["note"] or "reported as not done"
         elif linked_bad:
             st, why = "failed", "claimed done, but NOVA's check failed: " + ", ".join(linked_bad)
+        elif linked_blocked:        # NOVA could not check it (e.g. no browser): a blocker, never a pass nor the agent's fault
+            st, why = "unverified", "NOVA could not run its check: " + ", ".join(linked_blocked)
         elif not cites:
             st, why = "missing", "claimed done without citing a file"
         elif not good:
@@ -298,7 +327,7 @@ def judge(checklist: dict, claims: dict, facts: dict, claim: str, tools: bool = 
     crit_bad = [c for c in criteria if c["level"] == "mandatory" and c["status"] in ("failed", "missing")]
     if failed or crit_bad:
         delivery = "failed"
-    elif unavailable:
+    elif unavailable or any(c["level"] == "mandatory" and c["status"] == "unverified" for c in criteria):
         delivery = "unverified"
     else:
         delivery = "verified"
@@ -307,6 +336,148 @@ def judge(checklist: dict, claims: dict, facts: dict, claim: str, tools: bool = 
     return {"delivery": delivery, "checks": checks, "criteria": criteria, "blockers": blockers,
             "failed": [c["id"] for c in failed] + [c["id"] for c in crit_bad], "correctable": correctable,
             "browser_needed": browser_needed}
+
+
+LINKED = ("browser", "webgl", "responsive", "interaction", "workspace", "panels", "orientation", "touch", "hover",
+          "mobile_reach", "inventory")
+
+
+def _controls_check(vps: list, needs: dict) -> dict:
+    """Functional integrity: NOVA activated every visible control (click on desktop, tap on the phone) and observed its
+    effect (a DOM change that is not background noise, canvas pixels, a valid downloaded file, navigation, storage,
+    audio, clipboard, a request…). A click alone proves nothing."""
+    problems, scanned, where, unsafe = [], 0, [], []
+    for v in vps:
+        c = v.get("controls")
+        if not c:
+            continue
+        scanned += int(c.get("scanned") or 0)
+        unsafe += [x.split(" (not activated")[0] for x in c.get("skipped") or [] if "possibly destructive" in x]
+        where.append(f"{v['name']} ({c.get('scanned', 0)})")
+        problems += [f"{v['name']}: “{n}” did nothing observable" for n in c.get("dead") or []]
+        problems += [f"{v['name']}: “{n}” cannot be pressed (another element covers it)" for n in c.get("covered") or []]
+        problems += [f"{v['name']}: “{e['name']}” — {e['why']}" for e in c.get("exports") or []]
+        problems += [f"{v['name']}: “{r['name']}” raised an error: {r['errors'][0][:120]}" for r in c.get("results") or [] if r.get("errors")]
+    label = "Controls do what they show (NOVA activated each one)"
+    if not scanned and not problems:
+        return _check("interaction", label, "warning", "no visible control was found", mandatory=bool(needs.get("interaction")))
+    note = (f"; not pressed (possibly destructive or external): {', '.join(sorted(set(unsafe))[:5])}" if unsafe else "")
+    return _check("interaction", label, "failed" if problems else "passed",
+                  ("; ".join(problems[:10]) if problems else
+                   f"{scanned} activation(s) in {', '.join(where)}: each one changed something observable") + note)
+
+
+def _operability_checks(br: dict, vps: list, op: dict) -> list:
+    """Device operability (docs/intelligence/OPERABILITY.md). Mandatory only where the controller's profile asks for it:
+    an ordinary page gets the baseline, a viewport app (editor, 3D, map) also gets workspace, panels, rotation, touch."""
+    out = []
+    full = op.get("matrix") == "full"
+    mob = next((v for v in vps if v["name"] == "mobile"), None) or {}
+    pct = lambda x: f"{round((x or 0) * 100)}%"
+    hov = vps[0].get("hover_only") if vps else None
+    if hov:
+        out.append(_check("hover", "No control reachable only by hovering", "failed",
+                          "; ".join(f"{h['selector']} reveals {h['controls']} control(s) on :hover only (no touch or keyboard way)" for h in hov[:4]),
+                          mandatory=bool(op)))
+    elif hov is not None and op:
+        out.append(_check("hover", "No control reachable only by hovering", "passed", "no hover-only reveals", mandatory=False))
+    reach = mob.get("reach")
+    if reach is not None:
+        miss = reach.get("missing") or []
+        via = reach.get("revealed_by") or {}
+        out.append(_check("mobile_reach", "Desktop controls are reachable on the phone", "failed" if miss else "passed",
+                          ("not found on the phone (even after opening menus): " + ", ".join(f"“{m}”" for m in miss[:8])) if miss else
+                          f"all {reach.get('desktop', 0)} desktop controls are on the phone" + (f" ({len(via)} behind a menu or panel)" if via else ""),
+                          mandatory=full and bool(miss)))
+    if op.get("workspace"):
+        wss = [(v["name"], v["workspace"], v.get("height") or 0) for v in vps if "workspace" in v]
+        if not wss:
+            out.append(_check("workspace", "Primary workspace visible on every screen", "skipped",
+                              "the agent image predates this check", mandatory=False))
+        else:
+            probs = []
+            for name, w, vh in wss:
+                if not w:
+                    probs.append(f"{name}: no workspace (canvas or viewport) was found")
+                elif w["css"]["w"] < 2 or w["css"]["h"] < 2 or (w.get("backing") and not (w["backing"]["w"] > 1 and w["backing"]["h"] > 1)):
+                    probs.append(f"{name}: the workspace has no size ({w['css']['w']}×{w['css']['h']} px)")
+                elif w["unoccluded"] < 0.2:
+                    why = f" (covered by {', '.join(w['occluded_by'])})" if w.get("occluded_by") else (f" (it starts {w['top']} px down the page)" if w.get("top", 0) > vh * 0.5 else "")
+                    probs.append(f"{name}: only {pct(w['unoccluded'])} of the screen shows the workspace{why}")
+                elif (w.get("aspect_error") or 0) > 0.06:
+                    probs.append(f"{name}: the renderer has the wrong aspect ratio (backing {w['backing']['w']}×{w['backing']['h']} for {w['css']['w']}×{w['css']['h']} px)")
+            out.append(_check("workspace", "Primary workspace visible on every screen", "failed" if probs else "passed",
+                              "; ".join(probs[:6]) if probs else
+                              "visible and unobstructed: " + ", ".join(f"{n} {pct(w['unoccluded'])}" for n, w, _ in wss)))
+        pn = mob.get("panels")
+        if pn is not None:
+            if pn.get("needed") and not pn.get("collapsible"):
+                out.append(_check("panels", "Panels can be collapsed on the phone", "failed",
+                                  "panels cover the workspace on a phone" + (f" ({', '.join(pn['before'].get('occluded_by') or [])})" if pn.get("before") else "")
+                                  + " and no control collapses them" + (f" (tried: {', '.join(pn['tried'][:5])})" if pn.get("tried") else "")))
+            elif pn.get("needed") and pn.get("state_kept") is False:
+                out.append(_check("panels", "Panels can be collapsed on the phone", "failed",
+                                  f"“{pn['via']}” frees the workspace, but hiding and restoring the panel lost the app's state"))
+            else:
+                out.append(_check("panels", "Panels can be collapsed on the phone", "passed",
+                                  f"“{pn['via']}” collapses them and restores them with the state kept" if pn.get("needed")
+                                  else "the panels leave the workspace visible on a phone"))
+    if op.get("orientation"):
+        o = mob.get("orientation")
+        if o is None:
+            out.append(_check("orientation", "Phone rotation (portrait ↔ landscape)", "skipped", "the agent image predates this check", mandatory=False))
+        else:
+            probs = []
+            for st in o.get("steps") or []:
+                w = st.get("workspace")
+                if not w or w["css"]["w"] < 2 or w["css"]["h"] < 2:
+                    probs.append(f"after turning to {st['name']} the workspace has no size")
+                elif w["unoccluded"] < 0.2:
+                    probs.append(f"after turning to {st['name']} only {pct(w['unoccluded'])} of the screen shows the workspace")
+                elif (st.get("aspect_error") or 0) > 0.06:
+                    probs.append(f"after turning to {st['name']} the renderer was not resized (backing {w['backing']['w']}×{w['backing']['h']} for {w['css']['w']}×{w['css']['h']} px)")
+                elif st.get("rendered") is False:
+                    probs.append(f"after turning to {st['name']} the workspace is blank")
+            if o.get("state_kept") is False:
+                probs.append("the app's state (controls) changed after rotating")
+            probs += [f"error: {e[:120]}" for e in o.get("errors") or []]
+            out.append(_check("orientation", "Phone rotation (portrait ↔ landscape)", "failed" if probs else "passed",
+                              "; ".join(probs[:5]) if probs else "portrait → landscape → portrait: workspace resized and visible, state kept (emulated rotation)"))
+    if op.get("touch"):
+        t = mob.get("touch")
+        if t is None:
+            out.append(_check("touch", "Touch works on the workspace", "skipped", "the agent image predates this check", mandatory=False))
+        else:
+            ls = t.get("listeners") or {}
+            drag, pinch = str(t.get("drag", "")), str(t.get("pinch", ""))
+            probs = []
+            if not ls.get("touch") and ls.get("mouse"):
+                probs.append(f"the workspace only listens to mouse events ({', '.join(ls['mouse'])}): no touch equivalent")
+            if drag == "no change":
+                probs.append("a one-finger drag on the workspace changed nothing")
+            if drag.startswith("error") or pinch.startswith("error"):
+                probs.append((drag if drag.startswith("error") else pinch)[:160])
+            if drag == "not run":
+                out.append(_check("touch", "Touch works on the workspace", "skipped", "the workspace is not visible on the phone", mandatory=False))
+            else:
+                out.append(_check("touch", "Touch works on the workspace", "failed" if probs else "passed",
+                                  "; ".join(probs) if probs else f"drag: {drag}; pinch: {pinch}"
+                                  + (" (pinch did not zoom: fine only if zoom is not a feature)" if pinch == "no change" else "")))
+    inv = [dict(r, viewport=v["name"]) for v in vps for r in v.get("inventory") or []]
+    if inv:
+        bad = [r for r in inv if not r.get("ok")]
+        out.append(_check("inventory", "Declared control outcomes (.nova/controls.json)", "failed" if bad else "passed",
+                          "; ".join(f"{r['viewport']}: “{r['name']}” — {r['why']}" for r in bad[:6]) if bad else
+                          f"{len(inv)} declared outcome(s) observed by NOVA"))
+    elif full and br.get("inventory_note"):
+        out.append(_check("inventory", "Declared control outcomes (.nova/controls.json)", "warning", br["inventory_note"], mandatory=False))
+    wk = br.get("webkit")
+    if wk is not None:
+        ok = wk.get("ran") and not (wk.get("viewport") or {}).get("page_errors") and not (wk.get("viewport") or {}).get("blank")
+        out.append(_check("webkit", "Safari engine (WebKit, emulated)", "passed" if ok else ("warning" if wk.get("ran") else "skipped"),
+                          wk.get("reason") or ("loaded without errors" if ok else "; ".join((wk.get("viewport") or {}).get("page_errors") or ["blank page"])),
+                          mandatory=False))
+    return out
 
 
 def _design_check(facts: dict) -> dict:
@@ -345,6 +516,10 @@ def correction_prompt(verdict: dict, attempt: int, limit: int, shots: list[str],
     for c in verdict["criteria"]:
         if c["level"] == "mandatory" and c["status"] in ("failed", "missing"):
             lines.append(f"- {c['id']} ({c['text'][:160]}) — {c['status']}: {c['why']}")
+    ops = {"interaction", "workspace", "panels", "orientation", "touch", "hover", "mobile_reach", "inventory"}
+    if any(c["id"] in ops and c["mandatory"] and c["status"] == "failed" for c in verdict["checks"]):
+        lines.append("Operability: fix the function, never hide or remove a requested control to pass; a control must do its "
+                     "job on desktop and on a phone (tap, portrait). Use the `nova-operability` skill.")
     warn = [c for c in verdict["checks"] if c["id"] in ("design", "accessibility") and c["status"] == "warning"]
     for c in warn:
         lines.append(f"- (advisory) {c['label']}: {c['detail'][:300]} — fix what is a real problem; keep what the brief asks for.")

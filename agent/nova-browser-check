@@ -3,13 +3,22 @@
 // agent). Uses Playwright (the same playwright-core that @playwright/cli brings) and axe-core, both pinned in
 // agent/Dockerfile. Prints one JSON object on stdout.
 //
-// usage: nova-browser-check '<json>'   with {"url", "outdir", "prefix", "exe", "webgl": bool, "interact": bool,
-//                                           "axe": "/path/axe.min.js" | "", "viewports": [{"name","width","height"}]}
+// usage: nova-browser-check '<json>'   with {"url", "outdir", "prefix", "exe", "interact": bool, "axe": path | "",
+//          "viewports": [{"name","width","height","mobile"}], "wait_ms",
+//          "controls": ["desktop","mobile"]   viewports where every visible control is activated and its effect observed,
+//          "workspace": bool                  measure the primary workspace (largest canvas / [data-nova-workspace]),
+//          "orientation": bool, "touch": bool  phone portrait→landscape→portrait; touch drag + pinch on the workspace,
+//          "reach": bool                      controls visible on desktop must be reachable on the phone,
+//          "inventory": [...]                 explicit control outcomes declared in .nova/controls.json (see below),
+//          "webkit": bool                     also load the phone layout in WebKit when it is installed,
+//          "downloads": dir}
 //
-// What it measures, per viewport: page load, uncaught page errors, console errors, failed same-origin requests,
-// horizontal overflow, a screenshot, whether the screenshot (and every <canvas>) is visibly non-blank, which canvas
-// contexts the page created (webgl2/webgl/2d) and, on the first viewport, a click on up to five buttons and axe-core.
-// An HTTP 200 proves nothing here: the page has to render pixels.
+// Per viewport: page load, uncaught page errors, console errors, failed same-origin requests, horizontal overflow, a
+// screenshot, whether the screenshot (and every <canvas>) is visibly non-blank, which canvas contexts were created.
+// Operability (docs/intelligence/OPERABILITY.md): a click proves nothing by itself — each control must cause an
+// observable effect (a DOM change that is not background noise, canvas pixels, a download, navigation, storage, audio,
+// clipboard, a network request…). Exports must produce a valid file. Everything runs in an isolated preview with
+// requests to other origins blocked. These are emulated viewports in Chromium, not physical devices.
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -18,17 +27,63 @@ function load() {
   try { return require('playwright-core'); } catch (e) { return require('playwright'); }
 }
 
-const GL_HOOK = `(() => {
+const HOOKS = `(() => {
   const seen = (window.__novaContexts = []);
   const orig = HTMLCanvasElement.prototype.getContext;
   HTMLCanvasElement.prototype.getContext = function (type, ...rest) {
     const ctx = orig.call(this, type, ...rest);
-    try { seen.push({ type: String(type), ok: !!ctx }); } catch (e) {}
+    try { if (seen.length < 50) seen.push({ type: String(type), ok: !!ctx }); } catch (e) {}
     return ctx;
   };
+  const L = new WeakMap(); window.__novaListeners = L;
+  const add = EventTarget.prototype.addEventListener;
+  EventTarget.prototype.addEventListener = function (type, fn, o) {
+    try { let s = L.get(this); if (!s) { s = new Set(); L.set(this, s); } s.add(String(type)); } catch (e) {}
+    return add.call(this, type, fn, o);
+  };
+  const fx = (window.__novaFx = []);
+  const mark = (k) => { if (fx.length < 2000) fx.push(k); };
+  const wrap = (obj, name, k) => { try { const o = obj && obj[name]; if (typeof o !== 'function') return;
+    obj[name] = function (...a) { mark(k); return o.apply(this, a); }; } catch (e) {} };
+  wrap(window.HTMLMediaElement && HTMLMediaElement.prototype, 'play', 'media');
+  wrap(window.AudioScheduledSourceNode && AudioScheduledSourceNode.prototype, 'start', 'audio');
+  wrap(window.AudioContext && AudioContext.prototype, 'resume', 'audio');
+  wrap(Element.prototype, 'requestFullscreen', 'fullscreen');
+  wrap(window, 'open', 'window');
+  wrap(window.Storage && Storage.prototype, 'setItem', 'storage');
+  wrap(window.Storage && Storage.prototype, 'removeItem', 'storage');
+  wrap(window.IDBObjectStore && IDBObjectStore.prototype, 'put', 'storage');
+  wrap(window, 'fetch', 'network');
+  wrap(XMLHttpRequest.prototype, 'send', 'network');
+  if (navigator.clipboard) { wrap(navigator.clipboard, 'writeText', 'clipboard'); wrap(navigator.clipboard, 'write', 'clipboard'); }
+  wrap(window, 'showSaveFilePicker', 'file');
+  wrap(window, 'print', 'print');
+  wrap(URL, 'createObjectURL', 'blob');
+  wrap(HTMLAnchorElement.prototype, 'click', 'anchor');
+  wrap(history, 'pushState', 'url'); wrap(history, 'replaceState', 'url');
+  window.addEventListener('hashchange', () => mark('url'));
+  document.addEventListener('scroll', () => mark('scroll'), true);
+  const muts = (window.__novaMut = new Map());
+  const keyOf = (n) => { const p = []; let e = n && (n.nodeType === 1 ? n : n.parentElement);
+    for (let i = 0; e && e !== document.documentElement && i < 7; e = e.parentElement, i++) {
+      const par = e.parentElement; p.push(e.tagName + (e.id ? '#' + e.id : '') + ':' + (par ? Array.prototype.indexOf.call(par.children, e) : 0));
+    } return p.join('<'); };
+  new MutationObserver((rs) => { for (const r of rs) {
+    if (r.type === 'attributes' && (r.attributeName === 'data-nova-ctl' || r.attributeName === 'data-nova-ws')) continue;
+    const k = keyOf(r.target) + '|' + r.type + '|' + (r.attributeName || ''); muts.set(k, (muts.get(k) || 0) + 1); } })
+    .observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
 })();`;
 
-// Decode a PNG inside a blank page (no extra npm dependency) and measure how much visual information it holds.
+const CONTROL_SEL = 'button, [role=button], [role=tab], [role=menuitem], [role=menuitemradio], [role=menuitemcheckbox], ' +
+  '[role=switch], [role=checkbox], [role=radio], [role=option], [role=slider], input[type=checkbox], input[type=radio], ' +
+  'input[type=range], input[type=color], input[type=button], input[type=submit], input[type=file], select, summary, a[href]';
+// Never activated during verification (named as destructive or externally consequential); listed as skipped.
+const DANGER_RX = /\b(delete|remove|erase|wipe|destroy|drop|clear all|reset (all|account|everything|data)|log ?out|sign ?out|pay|buy|purchase|checkout|place order|order now|subscribe|unsubscribe|donate|send|publish|deploy|deactivate|close account|transfer)\b/i;
+const EXPORT_RX = /\b(export|download|save (as|image|png|jpe?g|file|snapshot)|snapshot|screenshot)\b/i;
+const TOGGLE_RX = /\b(hide|show|collapse|expand|toggle|close|open|panel|inspector|hud|sidebar|drawer|sheet|menu|more|settings|controls|tools|layers|properties|options)\b|[×✕☰⋮⋯]/i;
+
+// Decode a PNG inside a blank page (no extra npm dependency): visual information, a colour histogram and a coarse
+// luminance grid (to tell "something moved" from "colours changed").
 async function pixelStats(page, png, rects) {
   return page.evaluate(async ({ b64, rects }) => {
     const img = new Image();
@@ -41,116 +96,643 @@ async function pixelStats(page, png, rects) {
     const measure = (x, y, w, h) => {
       x = Math.max(0, Math.floor(x)); y = Math.max(0, Math.floor(y));
       w = Math.min(c.width - x, Math.floor(w)); h = Math.min(c.height - y, Math.floor(h));
-      if (w < 2 || h < 2) return { colors: 0, std: 0, area: 0 };
+      if (w < 2 || h < 2) return { colors: 0, std: 0, area: 0, hist: [], grid: [] };
       const d = g.getImageData(x, y, w, h).data;
       const step = Math.max(1, Math.floor(Math.sqrt((w * h) / 4096)));
-      const colors = new Set();
+      const colors = new Set(), hist = new Array(64).fill(0), grid = new Array(64).fill(0), gn = new Array(64).fill(0);
       let n = 0, sum = 0, sq = 0;
       for (let yy = 0; yy < h; yy += step) for (let xx = 0; xx < w; xx += step) {
         const i = (yy * w + xx) * 4;
         const r = d[i], gg = d[i + 1], b = d[i + 2];
         colors.add((r >> 3) << 10 | (gg >> 3) << 5 | (b >> 3));
+        hist[(r >> 6) << 4 | (gg >> 6) << 2 | (b >> 6)]++;
         const l = 0.2126 * r + 0.7152 * gg + 0.0722 * b;
+        const cell = Math.min(7, Math.floor(yy * 8 / h)) * 8 + Math.min(7, Math.floor(xx * 8 / w));
+        grid[cell] += l; gn[cell]++;
         n++; sum += l; sq += l * l;
       }
       const mean = sum / n;
-      return { colors: colors.size, std: Math.round(Math.sqrt(Math.max(0, sq / n - mean * mean)) * 10) / 10, area: w * h };
+      return { colors: colors.size, std: Math.round(Math.sqrt(Math.max(0, sq / n - mean * mean)) * 10) / 10, area: w * h,
+               hist: hist.map((v) => v / n), grid: grid.map((v, i) => (gn[i] ? v / gn[i] : 0)) };
     };
     return { page: measure(0, 0, c.width, c.height), rects: rects.map((r) => measure(r.x, r.y, r.width, r.height)) };
   }, { b64: png.toString('base64'), rects });
 }
 
 const visible = (s) => s.area > 0 && (s.colors >= 4 || s.std >= 3);
+const histDist = (a, b) => (a && b && a.length && b.length ? a.reduce((s, v, i) => s + Math.abs(v - b[i]), 0) / 2 : 0);
+const gridDist = (a, b) => (a && b && a.length && b.length ? a.reduce((s, v, i) => s + Math.abs(v - b[i]), 0) / a.length : 0);
+const short = (s, n = 60) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, n);
 
-async function checkViewport(browser, opts, vp, first) {
-  const out = { name: vp.name, width: vp.width, height: vp.height, page_errors: [], console_errors: [],
-                failed_requests: [], contexts: [], canvases: [] };
-  const ctx = await browser.newContext({ viewport: { width: vp.width, height: vp.height },
-                                         deviceScaleFactor: 1, hasTouch: !!vp.mobile });
-  await ctx.addInitScript(GL_HOOK);
-  const page = await ctx.newPage();
-  const origin = new URL(opts.url).origin;
-  page.on('pageerror', (e) => out.page_errors.length < 20 && out.page_errors.push(String(e && e.message || e).slice(0, 300)));
-  page.on('console', (m) => {
-    if (m.type() === 'error' && out.console_errors.length < 20) out.console_errors.push(m.text().slice(0, 300));
-  });
-  page.on('requestfailed', (r) => {
-    if (r.url().startsWith(origin) && out.failed_requests.length < 20) out.failed_requests.push(`${r.url().slice(origin.length)} (${(r.failure() || {}).errorText || 'failed'})`);
-  });
-  page.on('response', (r) => {
-    const u = r.url();
-    if (u.startsWith(origin) && r.status() >= 400 && !/\/favicon\.ico$/.test(u) && out.failed_requests.length < 20) out.failed_requests.push(`${u.slice(origin.length)} (HTTP ${r.status()})`);
-  });
-  try {
-    const resp = await page.goto(opts.url, { waitUntil: 'load', timeout: 30000 });
-    out.status = resp ? resp.status() : 0;
-  } catch (e) {
-    out.load_error = String(e.message || e).split('\n')[0].slice(0, 300);
+// ── in-page helpers ─────────────────────────────────────────────────────────────────────────────────
+function pageControls({ sel, origin }) {
+  const vis = (e) => {
+    const r = e.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return false;
+    for (let x = e; x && x.nodeType === 1; x = x.parentElement) {
+      const cs = getComputedStyle(x);
+      if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse' || parseFloat(cs.opacity) < 0.05) return false;
+    }
+    return !e.closest('[hidden],[inert],[aria-hidden=true]');
+  };
+  const name = (e) => {
+    let n = e.getAttribute('aria-label') || '';
+    if (!n && e.getAttribute('aria-labelledby')) n = e.getAttribute('aria-labelledby').split(/\s+/).map((i) => (document.getElementById(i) || {}).textContent || '').join(' ');
+    if (!n && e.labels && e.labels.length) n = e.labels[0].textContent;
+    if (!n) n = e.innerText || e.textContent || '';
+    if (!n.trim()) n = e.getAttribute('title') || e.value || e.getAttribute('placeholder') || '';
+    if (!n.trim()) { const i = e.querySelector('img[alt],svg title'); n = i ? (i.getAttribute('alt') || i.textContent) : ''; }
+    return n.replace(/\s+/g, ' ').trim().slice(0, 60);
+  };
+  const out = [];
+  let i = 0;
+  for (const e of document.querySelectorAll(sel)) {
+    if (e.tagName === 'A') {
+      const href = e.getAttribute('href') || '';
+      if (!href || /^(javascript:|mailto:|tel:)/i.test(href)) continue;
+      try { if (new URL(href, location.href).origin !== origin) continue; } catch (x) { continue; }
+    }
+    if (e.closest('[data-nova-ignore]')) continue;
+    const disabled = e.disabled || e.getAttribute('aria-disabled') === 'true';
+    if (!vis(e)) continue;
+    const id = String(i++);
+    e.setAttribute('data-nova-ctl', id);
+    out.push({ id, name: name(e), tag: e.tagName.toLowerCase(), type: (e.getAttribute('type') || '').toLowerCase(),
+               role: e.getAttribute('role') || '', disabled, popup: !!(e.getAttribute('aria-haspopup') || e.hasAttribute('aria-expanded') || e.getAttribute('aria-controls')),
+               explained: !!(e.getAttribute('title') || e.getAttribute('aria-describedby')) });
   }
-  await page.waitForTimeout(opts.wait_ms || 2500);
+  return out;
+}
+
+function pageState(wsSel) {
+  const keys = {};
+  for (const [k, v] of (window.__novaMut || new Map())) keys[k] = v;
+  const sig = [...document.querySelectorAll('input,select,textarea')].map((e) => (e.type === 'checkbox' || e.type === 'radio' ? e.checked : e.value))
+    .concat([...document.querySelectorAll('[aria-pressed],[aria-selected],[aria-checked]')].map((e) => (e.getAttribute('aria-pressed') || '') + (e.getAttribute('aria-selected') || '') + (e.getAttribute('aria-checked') || '')))
+    .concat([location.hash]);
+  const dialogs = [...document.querySelectorAll('dialog[open],[role=dialog],[role=alertdialog],[aria-modal=true]')].filter((d) => d.getBoundingClientRect().width > 0).length;
+  return { keys, fx: (window.__novaFx || []).length, url: location.href, sig: JSON.stringify(sig), dialogs };
+}
+
+function pageWorkspace({ wsSel }) {
+  const vw = innerWidth, vh = innerHeight;
+  let el = wsSel ? document.querySelector(wsSel) : null;
+  if (!el) el = document.querySelector('[data-nova-workspace]');
+  if (!el) {
+    let best = null, area = -1;
+    for (const e of document.querySelectorAll('canvas, svg, video, iframe, [role=application]')) {
+      if (e.tagName.toLowerCase() === 'svg' && e.closest('button,a,[role=button]')) continue;
+      const r = e.getBoundingClientRect();
+      const a = r.width * r.height;
+      if (a > area) { area = a; best = e; }
+    }
+    if (best && (area >= vw * vh * 0.08 || best.tagName === 'CANVAS')) el = best;
+  }
+  if (!el) return null;
+  el.setAttribute('data-nova-ws', '1');
+  const r = el.getBoundingClientRect();
+  const cs = getComputedStyle(el);
+  const x0 = Math.max(0, r.left), y0 = Math.max(0, r.top), x1 = Math.min(vw, r.right), y1 = Math.min(vh, r.bottom);
+  const iw = Math.max(0, x1 - x0), ih = Math.max(0, y1 - y0);
+  let hits = 0, total = 0, point = null, best = 1e9;
+  const occ = new Map();
+  if (iw > 2 && ih > 2) {
+    for (let a = 0; a < 9; a++) for (let b = 0; b < 9; b++) {
+      const px = x0 + iw * (a + 0.5) / 9, py = y0 + ih * (b + 0.5) / 9;
+      const hit = document.elementFromPoint(px, py);
+      total++;
+      if (hit && (hit === el || el.contains(hit))) {
+        hits++;
+        const dc = Math.hypot(px - (x0 + iw / 2), py - (y0 + ih / 2));
+        if (dc < best) { best = dc; point = [Math.round(px), Math.round(py)]; }
+        continue;
+      }
+      let top = hit;
+      while (top && top.parentElement && top.parentElement !== document.body && top.parentElement.getBoundingClientRect().width * top.parentElement.getBoundingClientRect().height < vw * vh * 0.9) top = top.parentElement;
+      if (top) { const d = top.tagName.toLowerCase() + (top.id ? '#' + top.id : '') + (top.className && typeof top.className === 'string' ? '.' + top.className.trim().split(/\s+/).slice(0, 2).join('.') : ''); occ.set(d, (occ.get(d) || 0) + 1); }
+    }
+  }
+  const share = (iw * ih) / (vw * vh);
+  const path = el.id ? '#' + CSS.escape(el.id) : null;
+  return { selector: path, tag: el.tagName.toLowerCase(), css: { w: Math.round(r.width), h: Math.round(r.height) },
+           backing: el.tagName === 'CANVAS' ? { w: el.width, h: el.height } : null, display: cs.display, visibility: cs.visibility,
+           top: Math.round(r.top), in_view: Math.round(share * 1000) / 1000,
+           unoccluded: total ? Math.round(share * hits / total * 1000) / 1000 : 0,
+           occluded_by: [...occ.entries()].sort((p, q) => q[1] - p[1]).slice(0, 3).map(([d, n]) => `${d} (${Math.round(n / total * 100)}%)`),
+           touch_action: cs.touchAction, point };
+}
+
+function pageListeners() {
+  const ws = document.querySelector('[data-nova-ws]');
+  const types = new Set();
+  const L = window.__novaListeners;
+  const nodes = [window, document];
+  for (let e = ws; e; e = e.parentElement) nodes.push(e);
+  for (const n of nodes) {
+    const s = L && L.get(n);
+    if (s) for (const t of s) types.add(t);
+    for (const t of ['pointerdown', 'pointermove', 'touchstart', 'touchmove', 'mousedown', 'mousemove', 'wheel', 'click', 'contextmenu', 'dblclick'])
+      if (n && typeof n['on' + t] === 'function') types.add(t);
+  }
+  const touch = ['pointerdown', 'pointermove', 'touchstart', 'touchmove', 'gesturestart'].filter((t) => types.has(t));
+  const mouse = ['mousedown', 'mousemove', 'wheel', 'contextmenu', 'dblclick'].filter((t) => types.has(t));
+  return { touch, mouse };
+}
+
+function pageHoverOnly({ sel }) {
+  const found = [];
+  const rules = [];
+  const walk = (list) => { for (const r of list) { if (r.selectorText) rules.push(r); else if (r.cssRules) walk(r.cssRules); } };
+  for (const s of document.styleSheets) { try { walk(s.cssRules); } catch (e) { /* cross-origin sheet */ } }
+  const text = rules.map((r) => r.selectorText).join('\n');
+  for (const r of rules) {
+    if (!r.selectorText.includes(':hover')) continue;
+    const st = r.style;
+    if (!(st.display && st.display !== 'none') && st.visibility !== 'visible' && !(st.opacity && parseFloat(st.opacity) > 0.05)) continue;
+    for (const part of r.selectorText.split(',')) {
+      if (!part.includes(':hover')) continue;
+      const target = part.replace(/:hover/g, '').trim();
+      const host = part.split(':hover')[0].trim();
+      if (text.includes(host + ':focus-within') || text.includes(host + ':focus')) continue;
+      let els = [];
+      try { els = [...document.querySelectorAll(target)]; } catch (e) { continue; }
+      for (const e of els) {
+        const hidden = rules.some((q) => !q.selectorText.includes(':hover') && (() => { try { return e.matches(q.selectorText); } catch (x) { return false; } })() &&
+                                         (q.style.display === 'none' || q.style.visibility === 'hidden' || (q.style.opacity !== '' && parseFloat(q.style.opacity) < 0.05)));
+        const n = e.matches(sel) ? 1 : e.querySelectorAll(sel).length;
+        if (hidden && n) { found.push({ selector: part.trim().slice(0, 120), controls: n }); break; }
+      }
+    }
+  }
+  return found.slice(0, 8);
+}
+
+// ── node-side helpers ───────────────────────────────────────────────────────────────────────────────
+async function canvasShot(page, probe, wsRect) {
+  const rects = await page.$$eval('canvas', (cs) => cs.map((c) => { const r = c.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height }; })).catch(() => []);
+  if (!rects.length && !wsRect) return null;
+  const style = await page.addStyleTag({ content: 'body *{visibility:hidden !important} canvas{visibility:visible !important}' }).catch(() => null);
+  const png = await page.screenshot({ animations: 'allow' }).catch(() => null);
+  if (style) await style.evaluate((n) => n.remove()).catch(() => {});
+  if (!png) return null;
+  const target = wsRect ? [wsRect] : rects.slice(0, 1);
+  const st = await pixelStats(probe, png, target.concat(rects.slice(0, 8))).catch(() => null);
+  return st ? { ws: st.rects[0], all: st.rects.slice(1), rects } : null;
+}
+
+function validateFile(file, name) {
+  const ext = (path.extname(name || file) || '').toLowerCase();
+  let buf;
+  try { buf = fs.readFileSync(file); } catch (e) { return { valid: false, why: 'the file could not be read' }; }
+  if (!buf.length) return { valid: false, why: 'the file is empty', bytes: 0 };
+  const head = buf.subarray(0, 16);
+  const starts = (sig) => head.subarray(0, sig.length).equals(Buffer.from(sig));
+  const text = () => buf.toString('utf8', 0, Math.min(buf.length, 200000));
+  const checks = {
+    '.png': () => starts([0x89, 0x50, 0x4e, 0x47]), '.jpg': () => starts([0xff, 0xd8, 0xff]), '.jpeg': () => starts([0xff, 0xd8, 0xff]),
+    '.gif': () => starts([0x47, 0x49, 0x46, 0x38]), '.webp': () => head.toString('ascii', 0, 4) === 'RIFF' && head.toString('ascii', 8, 12) === 'WEBP',
+    '.pdf': () => head.toString('ascii', 0, 4) === '%PDF', '.glb': () => head.toString('ascii', 0, 4) === 'glTF', '.zip': () => starts([0x50, 0x4b]),
+    '.json': () => { JSON.parse(text()); return true; }, '.gltf': () => { JSON.parse(text()); return true; },
+    '.svg': () => /<svg[\s>]/i.test(text()), '.obj': () => /^v\s+-?\d/m.test(text()), '.stl': () => buf.length >= 84,
+  };
+  let valid = true;
+  try { if (checks[ext]) valid = !!checks[ext](); } catch (e) { valid = false; }
+  return { valid, bytes: buf.length, ext, why: valid ? '' : `not a valid ${ext || 'file'}` };
+}
+
+class Session {
+  constructor(browser, opts, vp, probe) { Object.assign(this, { browser, opts, vp, probe }); this.downloads = []; this.dialogs = 0; this.popups = 0; }
+
+  async open() {
+    const vp = this.vp;
+    this.ctx = await this.browser.newContext({ viewport: { width: vp.width, height: vp.height }, deviceScaleFactor: 1,
+                                               hasTouch: !!vp.mobile, isMobile: !!vp.mobile,
+                                               acceptDownloads: true });
+    await this.ctx.addInitScript(HOOKS);
+    this.origin = new URL(this.opts.url).origin;
+    // Isolation: nothing outside the preview origin is reached during verification.
+    await this.ctx.route('**/*', (route) => {
+      const u = route.request().url();
+      if (u.startsWith(this.origin) || /^(data|blob|about):/.test(u)) return route.continue();
+      return route.abort();
+    });
+    this.page = await this.ctx.newPage();
+    this.out = { name: vp.name, width: vp.width, height: vp.height, mobile: !!vp.mobile, page_errors: [], console_errors: [],
+                 failed_requests: [], contexts: [], canvases: [] };
+    const out = this.out, origin = this.origin;
+    this.page.on('pageerror', (e) => out.page_errors.length < 20 && out.page_errors.push(String(e && e.message || e).slice(0, 300)));
+    this.page.on('console', (m) => { if (m.type() === 'error' && out.console_errors.length < 20) out.console_errors.push(m.text().slice(0, 300)); });
+    this.page.on('requestfailed', (r) => {
+      if (r.url().startsWith(origin) && out.failed_requests.length < 20) out.failed_requests.push(`${r.url().slice(origin.length)} (${(r.failure() || {}).errorText || 'failed'})`);
+    });
+    this.page.on('response', (r) => {
+      const u = r.url();
+      if (u.startsWith(origin) && r.status() >= 400 && !/\/favicon\.ico$/.test(u) && out.failed_requests.length < 20) out.failed_requests.push(`${u.slice(origin.length)} (HTTP ${r.status()})`);
+    });
+    this.page.on('download', (d) => this.downloads.push(d));
+    this.page.on('dialog', (d) => { this.dialogs++; d.dismiss().catch(() => {}); });
+    this.ctx.on('page', (p) => { if (p !== this.page) { this.popups++; p.close().catch(() => {}); } });
+    await this.goto();
+  }
+
+  async goto() {
+    const again = this.loaded;
+    this.loaded = true;
+    try {
+      const resp = await this.page.goto(this.opts.url, { waitUntil: 'load', timeout: 30000 });
+      this.out.status = resp ? resp.status() : 0;
+    } catch (e) {
+      this.out.load_error = String(e.message || e).split('\n')[0].slice(0, 300);
+    }
+    await this.page.waitForTimeout(again ? Math.min(900, this.vp.wait_ms || this.opts.wait_ms || 2500) : (this.vp.wait_ms || this.opts.wait_ms || 2500));
+  }
+
+  async workspace() { return this.page.evaluate(pageWorkspace, { wsSel: this.wsSel || null }).catch(() => null); }
+
+  async canvas(ws) {
+    const rect = ws && ws.css.w > 2 && ws.css.h > 2 ? await this.page.$eval('[data-nova-ws]', (e) => { const r = e.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height }; }).catch(() => null) : null;
+    return canvasShot(this.page, this.probe, rect);
+  }
+
+  async clipStats() {
+    // The workspace (or the largest canvas) only, as rendered: cheap enough to take before and after every action.
+    const r = await this.page.evaluate(() => {
+      const e = document.querySelector('[data-nova-ws]') || [...document.querySelectorAll('canvas')].sort((a, b) => b.width * b.height - a.width * a.height)[0];
+      if (!e) return null;
+      const b = e.getBoundingClientRect();
+      const x = Math.max(0, b.left), y = Math.max(0, b.top), w = Math.min(innerWidth, b.right) - x, h = Math.min(innerHeight, b.bottom) - y;
+      return w > 4 && h > 4 ? { x, y, width: w, height: h } : null;
+    }).catch(() => null);
+    if (!r) return null;
+    const png = await this.page.screenshot({ clip: r, animations: 'allow' }).catch(() => null);
+    if (!png) return null;
+    const st = await pixelStats(this.probe, png, []).catch(() => null);
+    return st ? st.page : null;
+  }
+
+  async state() {
+    const s = await this.page.evaluate(pageState).catch(() => ({ keys: {}, fx: 0, url: '', sig: '', dialogs: 0 }));
+    const c = await this.clipStats();
+    s.hist = c ? c.hist : null;
+    s.grid = c ? c.grid : null;
+    s.downloads = this.downloads.length; s.alerts = this.dialogs; s.popups = this.popups;
+    return s;
+  }
+
+  async noise() {
+    // What changes by itself (an FPS counter, an animated scene) is not an effect of a control.
+    const a = await this.state();
+    await this.page.waitForTimeout(350);
+    const b = await this.state();
+    await this.page.waitForTimeout(350);
+    const c = await this.state();
+    this.noiseKeys = new Set(Object.keys(c.keys).filter((k) => c.keys[k] !== a.keys[k]));
+    this.noiseFx = new Set(await this.fxSince(a.fx));
+    this.canvasNoise = Math.max(histDist(a.hist, b.hist), histDist(b.hist, c.hist));
+    this.gridNoise = Math.max(gridDist(a.grid, b.grid), gridDist(b.grid, c.grid));
+  }
+
+  async fxSince(n) { return this.page.evaluate((k) => (window.__novaFx || []).slice(k), n).catch(() => []); }
+
+  effects(before, after, kinds) {
+    const fx = [];
+    const changed = Object.keys(after.keys).filter((k) => after.keys[k] !== before.keys[k] && !this.noiseKeys.has(k));
+    if (changed.length) fx.push('dom');
+    const real = (kinds || []).filter((k) => !this.noiseFx.has(k));
+    if (kinds ? real.length : after.fx > before.fx) fx.push(...new Set(real.length ? real : ['api']));
+    if (after.url !== before.url) fx.push('url');
+    if (after.downloads > before.downloads) fx.push('download');
+    if (after.alerts > before.alerts) fx.push('alert');
+    if (after.popups > before.popups) fx.push('window');
+    if (after.hist && before.hist && histDist(before.hist, after.hist) > Math.max(0.04, 2.5 * this.canvasNoise)) fx.push('canvas');
+    else if (after.grid && before.grid && this.gridNoise < 6 && gridDist(before.grid, after.grid) > Math.max(3, 2.5 * this.gridNoise)) fx.push('canvas');
+    if (after.sig !== before.sig && !fx.length) fx.push('state');
+    return fx;
+  }
+
+  async activate(c, tap) {
+    const loc = this.page.locator(`[data-nova-ctl="${c.id}"]`).first();
+    if (c.tag === 'input' && c.type === 'range') {
+      await loc.evaluate((e) => { const lo = +e.min || 0, hi = e.max === '' ? 100 : +e.max; const v = +e.value; const nv = Math.abs(v - lo) > Math.abs(hi - v) ? lo + (hi - lo) * 0.25 : lo + (hi - lo) * 0.75;
+        e.value = String(nv); e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); });
+    } else if (c.tag === 'input' && c.type === 'color') {
+      await loc.evaluate((e) => { e.value = e.value === '#ff0066' ? '#00aa55' : '#ff0066'; e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); });
+    } else if (c.tag === 'select') {
+      const vals = await loc.evaluate((e) => [...e.options].map((o) => o.value).filter((v) => v !== e.value));
+      if (!vals.length) return 'nothing to choose';
+      await loc.selectOption(vals[0], { timeout: 2000 });
+    } else if (c.role === 'slider') {
+      await loc.focus({ timeout: 2000 });
+      for (let i = 0; i < 3; i++) await this.page.keyboard.press('ArrowRight');
+    } else if (c.tag === 'input' && c.type === 'file') {
+      return 'file chooser (not exercised)';
+    } else if (tap) {
+      await loc.scrollIntoViewIfNeeded({ timeout: 1500 });
+      await loc.tap({ timeout: 2000, noWaitAfter: true });
+    } else {
+      await loc.click({ timeout: 2000, noWaitAfter: true });
+    }
+    return '';
+  }
+
+  async afterAction(before) {
+    await this.page.waitForTimeout(350);
+    let after = await this.state();
+    if (after.url.split('#')[0] !== this.opts.url.split('#')[0]) return { after, navigated: true };
+    return { after, navigated: false };
+  }
+
+  async saveDownloads(from) {
+    const files = [];
+    for (const d of this.downloads.slice(from)) {
+      const name = short(d.suggestedFilename(), 80);
+      const target = path.join(this.opts.downloads || this.opts.outdir, `${this.vp.name}-${Date.now()}-${path.basename(name) || 'download'}`);
+      try {
+        await d.saveAs(target);
+        files.push({ name, ...validateFile(target, name) });
+      } catch (e) { files.push({ name, valid: false, why: 'the download failed: ' + short(e.message, 120) }); }
+    }
+    return files;
+  }
+
+  // Activate every visible control once and record what it observably did.
+  async scanControls(tap, limit) {
+    const res = { scanned: 0, total: 0, dead: [], covered: [], exports: [], skipped: [], disabled_unexplained: [], results: [] };
+    let controls = await this.page.evaluate(pageControls, { sel: CONTROL_SEL, origin: this.origin }).catch(() => []);
+    res.total = controls.length;
+    for (const c of controls) if (c.disabled && !c.explained) res.disabled_unexplained.push(c.name || c.tag);
+    controls = controls.filter((c) => !c.disabled);
+    await this.noise();
+    const done = new Set();
+    let pass = 0;
+    while (pass < 2) {
+      let hiddenLater = 0;
+      for (const c of controls) {
+        if (done.has(c.name + '|' + c.id) || res.scanned >= limit) continue;
+        const loc = this.page.locator(`[data-nova-ctl="${c.id}"]`).first();
+        if (!(await loc.isVisible().catch(() => false))) { hiddenLater++; continue; }
+        done.add(c.name + '|' + c.id);
+        await loc.scrollIntoViewIfNeeded({ timeout: 1500 }).catch(() => {});
+        await this.page.waitForTimeout(60);
+        const before = await this.state();
+        const errs = this.out.page_errors.length;
+        const dl = this.downloads.length;
+        let note = '';
+        if (DANGER_RX.test(c.name || '')) { res.skipped.push(`${c.name} (not activated: possibly destructive or external)`); continue; }
+        try {
+          note = await this.activate(c, tap);
+        } catch (e) {
+          const msg = String(e.message || e);
+          if (/intercepts pointer events|not receive|outside of the viewport|Timeout/i.test(msg)) {
+            await this.page.keyboard.press('Escape').catch(() => {});
+            res.covered.push(c.name || c.tag);
+            res.results.push({ name: c.name, effects: [], note: 'could not be activated: another element covers it' });
+            continue;
+          }
+          note = 'error: ' + short(msg.split('\n')[0], 120);
+        }
+        if (note) { res.skipped.push(`${c.name || c.tag} (${note})`); continue; }
+        res.scanned++;
+        const { after, navigated } = await this.afterAction(before);
+        await this.page.waitForTimeout(this.downloads.length > dl ? 300 : 0);
+        const kinds = await this.fxSince(before.fx);
+        const fx = this.effects(before, after, kinds);
+        if (navigated) fx.push('navigation');
+        const files = this.downloads.length > dl ? await this.saveDownloads(dl) : [];
+        const newErrors = this.out.page_errors.slice(errs);
+        const row = { name: c.name || c.tag, effects: [...new Set(fx)] };
+        if (newErrors.length) row.errors = newErrors.slice(0, 2);
+        if (files.length) row.files = files;
+        res.results.push(row);
+        const isExport = EXPORT_RX.test(c.name) && !c.popup;
+        if (isExport) {
+          const produced = files.some((f) => f.valid) || kinds.includes('file') || kinds.includes('print');
+          const opened = after.dialogs > before.dialogs;
+          if (!produced && !opened) res.exports.push({ name: row.name, why: files.length ? files.map((f) => f.why).join('; ') : (fx.length ? 'no file was produced (only ' + fx.join(', ') + ')' : 'no file was produced') });
+        } else if (!row.effects.length) {
+          res.dead.push(row.name);
+        }
+        if (navigated) {
+          await this.goto();
+          controls = await this.page.evaluate(pageControls, { sel: CONTROL_SEL, origin: this.origin }).catch(() => []);
+          controls = controls.filter((x) => !x.disabled);
+          await this.noise();
+        } else if (after.dialogs > before.dialogs) {
+          await this.page.keyboard.press('Escape').catch(() => {});
+          await this.page.waitForTimeout(200);
+        }
+      }
+      pass++;
+      // Controls hidden by an earlier control (a closed panel): one reload, then the rest.
+      if (hiddenLater < 2 || res.scanned >= limit) break;
+      await this.goto();
+      controls = (await this.page.evaluate(pageControls, { sel: CONTROL_SEL, origin: this.origin }).catch(() => [])).filter((x) => !x.disabled);
+      await this.noise();
+    }
+    if (res.dead.length) {
+      const still = [];
+      for (const name of res.dead) {
+        const c = controls.find((x) => (x.name || x.tag) === name);
+        const loc = c && this.page.locator(`[data-nova-ctl="${c.id}"]`).first();
+        if (!c || !(await loc.isVisible().catch(() => false))) { still.push(name); continue; }
+        await loc.scrollIntoViewIfNeeded({ timeout: 1500 }).catch(() => {});
+        const before = await this.state();
+        try { await this.activate(c, tap); } catch (e) { still.push(name); continue; }
+        const { after } = await this.afterAction(before);
+        const kinds = await this.fxSince(before.fx);
+        if (!this.effects(before, after, kinds).length) still.push(name);
+        else { const row = res.results.find((r) => r.name === name); if (row) row.note = 'effect only after other controls changed the state'; }
+      }
+      res.dead = still;
+    }
+    res.results = res.results.slice(0, 40);
+    return res;
+  }
+
+  async names() {
+    const cs = await this.page.evaluate(pageControls, { sel: CONTROL_SEL, origin: this.origin }).catch(() => []);
+    return cs;
+  }
+
+  // Panels over the workspace on a phone: is there a control that frees it?
+  async panels(ws) {
+    const res = { needed: false, collapsible: null, via: '', state_kept: null, tried: [] };
+    if (!ws) return res;
+    const covered = ws.in_view > 0 ? 1 - ws.unoccluded / ws.in_view : 1;
+    res.needed = ws.unoccluded < 0.2 || covered > 0.3;
+    res.before = { unoccluded: ws.unoccluded, occluded_by: ws.occluded_by };
+    if (!res.needed) return res;
+    const cands = (await this.names()).filter((c) => !c.disabled && (c.popup || TOGGLE_RX.test(c.name))).slice(0, 8);
+    for (const c of cands) {
+      const sig0 = (await this.page.evaluate(pageState).catch(() => ({}))).sig;
+      try { await this.activate(c, !!this.vp.mobile); } catch (e) { continue; }
+      await this.page.waitForTimeout(450);
+      const w2 = await this.workspace();
+      res.tried.push(c.name);
+      if (w2 && (w2.unoccluded >= Math.max(0.2, ws.unoccluded * 1.5) || (w2.in_view && 1 - w2.unoccluded / w2.in_view <= 0.3 && w2.unoccluded >= 0.2))) {
+        res.collapsible = true; res.via = c.name; res.after = { unoccluded: w2.unoccluded };
+        // restore the panel with the same control and check the app kept its state
+        const again = (await this.names()).find((x) => x.name === c.name) || null;
+        if (again) { try { await this.activate(again, !!this.vp.mobile); await this.page.waitForTimeout(400); } catch (e) {} }
+        res.state_kept = ((await this.page.evaluate(pageState).catch(() => ({}))).sig === sig0);
+        await this.goto();
+        return res;
+      }
+      await this.goto();                           // undo whatever that control changed before trying the next
+      ws = (await this.workspace()) || ws;
+    }
+    res.collapsible = false;
+    return res;
+  }
+
+  async touch(ws) {
+    const res = { listeners: await this.page.evaluate(pageListeners).catch(() => ({ touch: [], mouse: [] })), drag: 'not run', pinch: 'not run' };
+    if (!ws || ws.unoccluded < 0.02 || !this.vp.mobile) return res;
+    if (!ws.point) return res;
+    const [cx, cy] = ws.point;
+    let cdp;
+    try { cdp = await this.ctx.newCDPSession(this.page); } catch (e) { res.drag = res.pinch = 'unavailable (not Chromium)'; return res; }
+    // Gestures are judged on the canvas alone (overlays hidden), so a HUD or a half-open panel cannot dilute the change.
+    const shot = async () => { const c = await this.canvas(ws).catch(() => null); return c && c.ws ? c.ws : { grid: null, hist: null }; };
+    const n1 = await shot(); await this.page.waitForTimeout(350); const n2 = await shot();
+    const gNoise = gridDist(n1.grid, n2.grid), hNoise = histDist(n1.hist, n2.hist);
+    const gesture = async (from, to) => {
+      const before = await shot();
+      const errs = this.out.page_errors.length;
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: from.map(([x, y], id) => ({ x, y, id })) });
+      for (let s = 1; s <= 8; s++) {
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: from.map(([x, y], id) => ({ x: Math.round(x + (to[id][0] - x) * s / 8), y: Math.round(y + (to[id][1] - y) * s / 8), id })) });
+        await this.page.waitForTimeout(16);
+      }
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      await this.page.waitForTimeout(450);
+      const after = await shot();
+      if (this.out.page_errors.length > errs) return 'error: ' + this.out.page_errors[errs];
+      const d = gridDist(before.grid, after.grid), h = histDist(before.hist, after.hist);
+      if (gNoise >= 6) return d > 2.5 * gNoise || h > Math.max(0.04, 2.5 * hNoise) ? 'changed' : 'inconclusive (the scene animates by itself)';
+      return d > Math.max(2, 2.5 * gNoise) || h > Math.max(0.03, 2.5 * hNoise) ? 'changed' : 'no change';
+    };
+    try { res.drag = await gesture([[cx, cy]], [[Math.min(this.vp.width - 2, cx + 90), cy + 25]]); } catch (e) { res.drag = 'error: ' + short(e.message, 100); }
+    try { res.pinch = await gesture([[cx - 30, cy], [cx + 30, cy]], [[Math.max(1, cx - 110), cy], [Math.min(this.vp.width - 2, cx + 110), cy]]); } catch (e) { res.pinch = 'error: ' + short(e.message, 100); }
+    return res;
+  }
+
+  async orientation() {
+    const res = { steps: [], ok: null, state_kept: null, errors: [] };
+    const set = (w, h) => this.page.setViewportSize({ width: w, height: h });   // mobile context: also fires orientationchange
+    const W = this.vp.width, H = this.vp.height;
+    // Change some state first (a slider or a toggle), so "state preserved" means something.
+    await this.page.evaluate(() => {
+      const r = document.querySelector('input[type=range]:not([disabled])');
+      if (r) { const lo = +r.min || 0, hi = r.max === '' ? 100 : +r.max; r.value = String(lo + (hi - lo) * 0.3); r.dispatchEvent(new Event('input', { bubbles: true })); r.dispatchEvent(new Event('change', { bubbles: true })); return; }
+      const c = document.querySelector('input[type=checkbox]:not([disabled])');
+      if (c) c.click();
+    }).catch(() => {});
+    await this.page.waitForTimeout(250);
+    const sig0 = (await this.page.evaluate(pageState).catch(() => ({}))).sig;
+    const errs = this.out.page_errors.length;
+    for (const [name, w, h, land] of [['landscape', H, W, true], ['portrait', W, H, false]]) {
+      await set(w, h);
+      await this.page.waitForTimeout(800);
+      const ws = await this.workspace();
+      const c = await this.canvas(ws).catch(() => null);
+      const aspect = ws && ws.backing && ws.backing.h && ws.css.h ? Math.abs(ws.backing.w / ws.backing.h - ws.css.w / ws.css.h) / (ws.css.w / ws.css.h) : null;
+      res.steps.push({ name, viewport: `${w}×${h}`, workspace: ws ? { css: ws.css, backing: ws.backing, unoccluded: ws.unoccluded } : null,
+                       aspect_error: aspect === null ? null : Math.round(aspect * 1000) / 1000, rendered: c && c.ws ? visible(c.ws) : null });
+    }
+    res.state_kept = (await this.page.evaluate(pageState).catch(() => ({}))).sig === sig0;
+    res.errors = this.out.page_errors.slice(errs, errs + 3);
+    const bad = res.steps.filter((s) => !s.workspace || s.workspace.css.w < 2 || s.workspace.css.h < 2 || s.workspace.unoccluded < 0.2 ||
+                                        (s.aspect_error !== null && s.aspect_error > 0.06) || s.rendered === false);
+    res.ok = !bad.length && res.state_kept && !res.errors.length;
+    res.orientation_event = await this.page.evaluate(() => (screen.orientation || {}).type || '').catch(() => '');
+    return res;
+  }
+
+  async inventory(items) {
+    const out = [];
+    await this.goto();
+    await this.noise();
+    for (const it of items) {
+      const r = { name: short(it.name || 'control', 80), ok: false, why: '', viewport: this.vp.name };
+      try {
+        const before = await this.state();
+        const dl = this.downloads.length;
+        for (const st of (it.steps || []).slice(0, 12)) {
+          const one = (s) => this.page.locator(String(s)).first();
+          if (st.click) await one(st.click).click({ timeout: 3000 });
+          else if (st.tap) await one(st.tap).tap({ timeout: 3000 });
+          else if (st.fill) await one(st.fill[0]).fill(String(st.fill[1]), { timeout: 3000 }).catch(async () => {
+            await one(st.fill[0]).evaluate((e, v) => { e.value = v; e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); }, String(st.fill[1]));
+          });
+          else if (st.select) await one(st.select[0]).selectOption(String(st.select[1]), { timeout: 3000 });
+          else if (st.press) await one(st.press[0]).press(String(st.press[1]), { timeout: 3000 });
+          else if (st.wait) await this.page.waitForTimeout(Math.min(3000, +st.wait || 0));
+          else if (st.reload) { await this.page.reload({ waitUntil: 'load', timeout: 20000 }); await this.page.waitForTimeout(1200); }
+          await this.page.waitForTimeout(200);
+        }
+        await this.page.waitForTimeout(450);
+        const ex = it.expect || {};
+        const loc = (s) => this.page.locator(String(s)).first();
+        if (ex.download !== undefined) {
+          await this.page.waitForTimeout(this.downloads.length > dl ? 300 : 800);
+          const files = await this.saveDownloads(dl);
+          const want = typeof ex.download === 'string' ? ex.download.toLowerCase() : '';
+          const good = files.filter((f) => f.valid && (!want || f.name.toLowerCase().endsWith(want)));
+          r.ok = good.length > 0; r.why = r.ok ? `${good[0].name} (${good[0].bytes} bytes, valid)` : (files.length ? files.map((f) => `${f.name}: ${f.why || 'wrong type'}`).join('; ') : 'no file was downloaded');
+        } else if (ex.canvas) {
+          const after = await this.state();
+          r.ok = this.effects(before, after, []).includes('canvas'); r.why = r.ok ? 'the canvas changed' : 'the canvas did not change';
+        } else if (ex.visible) { r.ok = await loc(ex.visible).isVisible(); r.why = r.ok ? `${ex.visible} is visible` : `${ex.visible} is not visible`;
+        } else if (ex.hidden) { r.ok = !(await loc(ex.hidden).isVisible()); r.why = r.ok ? `${ex.hidden} is hidden` : `${ex.hidden} is still visible`;
+        } else if (ex.value) { const v = await loc(ex.value[0]).inputValue({ timeout: 3000 }); r.ok = String(v) === String(ex.value[1]); r.why = `value is “${short(v, 40)}”, expected “${short(ex.value[1], 40)}”`;
+        } else if (ex.text) { const t = await loc(ex.text[0]).innerText({ timeout: 3000 }); r.ok = t.includes(String(ex.text[1])); r.why = r.ok ? `contains “${short(ex.text[1], 40)}”` : `text is “${short(t, 60)}”`;
+        } else if (ex.attr) { const v = await loc(ex.attr[0]).getAttribute(String(ex.attr[1]), { timeout: 3000 }); r.ok = String(v) === String(ex.attr[2]); r.why = `${ex.attr[1]}=“${short(v, 40)}”`;
+        } else if (ex.url) { r.ok = this.page.url().includes(String(ex.url)); r.why = `url is ${short(this.page.url().slice(this.origin.length), 80)}`;
+        } else if (ex.workspace) { const w = await this.workspace(); r.ok = !!w && w.unoccluded >= 0.2; r.why = w ? `workspace ${Math.round(w.unoccluded * 100)}% of the screen unobstructed` : 'no workspace found';
+        } else { r.why = 'no supported expectation (download, canvas, visible, hidden, value, text, attr, url, workspace)'; }
+      } catch (e) { r.why = 'failed: ' + short(String(e.message || e).split('\n')[0], 160); }
+      out.push(r);
+    }
+    return out;
+  }
+
+  async close() { await this.ctx.close().catch(() => {}); }
+}
+
+async function basics(s, first) {
+  const { page, out, opts } = s;
   out.title = (await page.title().catch(() => '')).slice(0, 200);
   out.contexts = await page.evaluate(() => window.__novaContexts || []).catch(() => []);
   out.overflow_x = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1).catch(() => false);
-  const rects = await page.$$eval('canvas', (cs) => cs.map((c) => { const r = c.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height }; })).catch(() => []);
-  const file = path.join(opts.outdir, `${opts.prefix}-${vp.name}.png`);
+  const file = path.join(opts.outdir, `${opts.prefix}-${s.vp.name}.png`);
   const png = await page.screenshot({ path: file }).catch(() => null);
-  if (png) {
-    out.screenshot = path.basename(file);
-    // Canvases are measured on a second capture where everything except <canvas> is hidden, so text or a HUD drawn
-    // over an empty canvas cannot make it look rendered.
-    let canvasPng = null;
-    if (rects.length) {
-      const style = await page.addStyleTag({ content: 'body *{visibility:hidden !important} canvas{visibility:visible !important}' }).catch(() => null);
-      canvasPng = await page.screenshot().catch(() => null);
-      if (style) await style.evaluate((n) => n.remove()).catch(() => {});
-    }
-    const probe = await ctx.newPage();
-    const stats = await pixelStats(probe, png, []).catch(() => null);
-    const cstats = canvasPng ? await pixelStats(probe, canvasPng, rects.slice(0, 8)).catch(() => null) : null;
-    await probe.close();
-    if (stats) {
-      out.pixels = stats.page;
-      out.blank = !(stats.page.colors >= 3 || stats.page.std >= 2);
-    }
-    if (cstats) {
-      out.canvases = rects.slice(0, 8).map((r, i) => ({ width: Math.round(r.width), height: Math.round(r.height),
-                                                        ...cstats.rects[i], rendered: visible(cstats.rects[i]) }));
-    }
-  }
-  if (first && opts.interact) {
-    out.interactions = { clicked: 0, errors: [] };
-    const before = out.page_errors.length;
-    const buttons = await page.$$('button:visible, [role=button]:visible, input[type=button]:visible');
-    for (const b of buttons.slice(0, 5)) {
-      try {
-        if (await b.isDisabled()) continue;
-        await b.click({ timeout: 2000, noWaitAfter: true });
-        out.interactions.clicked++;
-        await page.waitForTimeout(300);
-        if (page.url().split('#')[0] !== opts.url.split('#')[0]) await page.goto(opts.url, { waitUntil: 'load', timeout: 15000 });
-      } catch (e) { /* a covered or detached button is not a page failure */ }
-    }
-    out.interactions.errors = out.page_errors.slice(before);
-  }
-  if (first && opts.axe && fs.existsSync(opts.axe)) {
-    try {
-      await page.addScriptTag({ path: opts.axe });
-      const res = await page.evaluate(async () => {
-        const r = await window.axe.run(document, { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa'] }, resultTypes: ['violations'] });
-        return r.violations.map((v) => ({ id: v.id, impact: v.impact, nodes: v.nodes.length, help: v.help }));
-      });
-      out.axe = res.slice(0, 15);
-    } catch (e) {
-      out.axe_error = String(e.message || e).slice(0, 200);
-    }
-  }
-  await ctx.close();
-  return out;
+  if (!png) return;
+  out.screenshot = path.basename(file);
+  // Canvases are measured on a second capture where everything except <canvas> is hidden, so text or a HUD drawn over
+  // an empty canvas cannot make it look rendered.
+  const stats = await pixelStats(s.probe, png, []).catch(() => null);
+  const c = await canvasShot(page, s.probe, null).catch(() => null);
+  if (stats) { out.pixels = { colors: stats.page.colors, std: stats.page.std, area: stats.page.area }; out.blank = !(stats.page.colors >= 3 || stats.page.std >= 2); }
+  if (c) out.canvases = c.rects.slice(0, 8).map((r, i) => ({ width: Math.round(r.width), height: Math.round(r.height), colors: c.all[i].colors,
+                                                             std: c.all[i].std, area: c.all[i].area, rendered: visible(c.all[i]) }));
+}
+
+async function axe(s) {
+  if (!s.opts.axe || !fs.existsSync(s.opts.axe)) return;
+  try {
+    await s.page.addScriptTag({ path: s.opts.axe });
+    const res = await s.page.evaluate(async () => {
+      const r = await window.axe.run(document, { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa'] }, resultTypes: ['violations'] });
+      return r.violations.map((v) => ({ id: v.id, impact: v.impact, nodes: v.nodes.length, help: v.help }));
+    });
+    s.out.axe = res.slice(0, 15);
+  } catch (e) { s.out.axe_error = String(e.message || e).slice(0, 200); }
 }
 
 (async () => {
   const opts = JSON.parse(process.argv[2] || '{}');
-  const result = { ok: false, viewports: [] };
+  const result = { ok: false, viewports: [], emulated: true };
   let browser;
   try {
     const pw = load();
@@ -164,9 +746,89 @@ async function checkViewport(browser, opts, vp, first) {
       const ext = g.getExtension('WEBGL_debug_renderer_info');
       return { supported: true, version: g.getParameter(g.VERSION), renderer: ext ? g.getParameter(ext.UNMASKED_RENDERER_WEBGL) : '' };
     });
-    await probe.close();
     const vps = opts.viewports && opts.viewports.length ? opts.viewports : [{ name: 'desktop', width: 1280, height: 800 }];
-    for (let i = 0; i < vps.length; i++) result.viewports.push(await checkViewport(browser, opts, vps[i], i === 0));
+    const scanOn = new Set(opts.controls || []);
+    let wsSel = null, desktopNames = null;
+    for (let i = 0; i < vps.length; i++) {
+      const vp = vps[i];
+      const s = new Session(browser, opts, vp, probe);
+      s.wsSel = wsSel;
+      const timing = {};
+      let t0 = Date.now();
+      const lap = (k) => { const t = Date.now(); timing[k] = (timing[k] || 0) + t - t0; t0 = t; };
+      await s.open();
+      await basics(s, i === 0);
+      lap('load');
+      if (opts.workspace) {
+        const ws = await s.workspace();
+        s.wsInfo = ws;
+        s.out.workspace = ws;
+        if (ws && ws.selector && !wsSel) wsSel = ws.selector;
+        if (ws && ws.backing && ws.css.h > 0 && ws.backing.h > 0) s.out.workspace.aspect_error = Math.round(Math.abs(ws.backing.w / ws.backing.h - ws.css.w / ws.css.h) / (ws.css.w / ws.css.h) * 1000) / 1000;
+      }
+      if (i === 0) s.out.hover_only = await s.page.evaluate(pageHoverOnly, { sel: CONTROL_SEL }).catch(() => []);
+      if (i === 0) await axe(s);
+      const isPhone = vp.name === 'mobile';
+      if (opts.workspace && isPhone) s.out.panels = await s.panels(s.wsInfo);
+      lap('basics');
+      if (opts.reach && isPhone && desktopNames) {
+        const norm = (n) => n.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+        const have = new Set((await s.names()).map((c) => norm(c.name)).filter(Boolean));
+        let missing = desktopNames.filter((n) => !have.has(norm(n)));
+        const revealed = {};
+        if (missing.length) {
+          for (const t of (await s.names()).filter((c) => !c.disabled && (c.popup || TOGGLE_RX.test(c.name))).slice(0, 6)) {
+            try { await s.activate(t, true); } catch (e) { continue; }
+            await s.page.waitForTimeout(400);
+            const now = new Set((await s.names()).map((c) => norm(c.name)));
+            for (const n of missing) if (now.has(norm(n))) revealed[n] = t.name;
+            missing = missing.filter((n) => !now.has(norm(n)));
+            await s.page.keyboard.press('Escape').catch(() => {});
+            await s.goto();
+            if (!missing.length) break;
+          }
+        }
+        s.out.reach = { desktop: desktopNames.length, missing: missing.slice(0, 12), revealed_by: revealed };
+        lap('reach');
+      }
+      if (opts.touch && isPhone) { if (!s.wsInfo) s.wsInfo = await s.workspace(); await s.goto(); s.wsInfo = await s.workspace(); s.out.touch = await s.touch(s.wsInfo); lap('touch'); }
+      if (opts.orientation && isPhone) { await s.goto(); s.wsInfo = await s.workspace(); s.out.orientation = await s.orientation(); lap('orientation'); }
+      if (scanOn.has(vp.name) || (i === 0 && opts.interact && !scanOn.size)) {
+        await s.goto();
+        s.wsInfo = opts.workspace ? await s.workspace() : null;
+        const limit = vp.mobile ? 18 : 28;
+        const scan = await s.scanControls(!!vp.mobile, limit);
+        s.out.controls = scan;
+        s.out.interactions = { clicked: scan.scanned, errors: scan.results.flatMap((r) => r.errors || []).slice(0, 5) };
+        lap('controls');
+        if (vp.name === 'desktop') desktopNames = [...new Set(scan.results.map((r) => r.name).filter((n) => n && n.length > 1))].slice(0, 40);
+      }
+      const inv = (opts.inventory || []).filter((it) => (it.viewport || 'desktop') === vp.name).slice(0, 30);
+      if (inv.length) { s.out.inventory = await s.inventory(inv); lap('inventory'); }
+      await s.close();
+      s.out.ms = timing;
+      result.viewports.push(s.out);
+    }
+    await probe.close();
+    if (opts.webkit) {
+      let wk = null;
+      try { wk = await pw.webkit.launch({ headless: true }); } catch (e) { result.webkit = { ran: false, reason: 'WebKit is not installed in the agent image' }; }
+      if (wk) {
+        try {
+          const wprobe = await browser.newPage();
+          const mob = vps.find((v) => v.name === 'mobile') || { name: 'mobile', width: 390, height: 844, mobile: true };
+          const s = new Session(wk, opts, { ...mob, name: 'webkit-mobile' }, wprobe);
+          s.wsSel = wsSel;
+          await s.open();
+          await basics(s, false);
+          if (opts.workspace) s.out.workspace = await s.workspace();
+          await s.close();
+          await wprobe.close();
+          result.webkit = { ran: true, version: wk.version(), viewport: s.out };
+        } catch (e) { result.webkit = { ran: false, reason: short(e.message, 200) }; }
+        await wk.close().catch(() => {});
+      }
+    }
     result.ok = true;
   } catch (e) {
     result.error = String(e && e.message || e).split('\n')[0].slice(0, 500);

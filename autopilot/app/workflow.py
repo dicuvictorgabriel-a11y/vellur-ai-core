@@ -104,13 +104,40 @@ def classify(prompt: str, criteria: int = 0, design: bool = True, ttype: Optiona
     return {"class": chosen["id"], "title": chosen["title"], "reason": reason, "ticket_type": ttype,
             "visual": visual, "scope": ("full" if full else "small") if visual else "", "large": large,
             "stages": [s for s in STAGE_ORDER if s in stages], "conditional": conditional,
-            "skills": list(dict.fromkeys(skills)), "guidance": chosen["guidance"]}
+            "skills": list(dict.fromkeys(skills)), "guidance": chosen["guidance"],
+            "operability": operability(chosen["id"], low, visual, full)}
+
+
+def operability(cls: str, low: str, visual: bool, full: bool) -> Optional[dict]:
+    """Which device checks NOVA's browser verification runs (docs/intelligence/OPERABILITY.md); None if not visual.
+
+    Every visual task gets the control scan on desktop and phone. Viewport apps (3D, editors, canvases, maps) also
+    get the primary-workspace check; significant ones (scope full) add orientation and touch gestures and the
+    complete viewport matrix."""
+    if not visual:
+        return None
+    op = load()["operability"]
+    hit = next((k for k in op["viewport_keywords"] if _kw(k).search(low)), None)
+    viewport = cls == "visual_3d" or bool(hit)
+    return {"matrix": "full" if full else "baseline", "viewport": viewport, "workspace": viewport,
+            "orientation": viewport and full, "touch": viewport and full,
+            "reason": ("3D task" if cls == "visual_3d" else f"keyword “{hit}”") if viewport else ""}
+
+
+def operability_criteria(w: dict) -> list[dict]:
+    """Acceptance criteria NOVA adds by itself to significant new visual applications (mandatory, owner-visible)."""
+    op = w.get("operability")
+    if not op or w.get("scope") != "full" or w.get("class") not in ("new_app", "visual_3d", "redesign"):
+        return []
+    data = load()["operability"]
+    return [dict(c) for c in data["criteria"] + (data["viewport_criteria"] if op.get("viewport") else [])]
 
 
 RUN_RULES = ("Run rules: nobody answers questions during the run — where a skill says to ask your human partner, the "
              "user or the client, write the assumption in your report and continue. If three fixes for the same "
              "problem fail, stop and report STATUS: BLOCKED with the open question. Plans go to `.nova/plan.md` and you "
-             "carry them out yourself in this session (no subagents, no separate review step).")
+             "carry them out yourself in this session (no subagents, no separate review step). Reuse before writing: "
+             "project code, then mature open-source libraries and platform APIs, then deterministic tools.")
 
 
 def prompt_section(w: dict) -> str:
@@ -129,6 +156,12 @@ def prompt_section(w: dict) -> str:
                      + ("for new work or a redesign write PRODUCT.md and DESIGN.md first (see `nova-design`). "
                         if w["scope"] == "full" else "keep the change consistent with the existing interface. ")
                      + "NOVA runs a design detector on the changed files after your run.")
+        op = w.get("operability") or {}
+        lines.append("Operability: every visible control must really work (no dead buttons or fake success) on "
+                     "desktop and on a phone in portrait with touch"
+                     + ("; the workspace stays usable in portrait and landscape, panels collapse" if op.get("viewport") else "")
+                     + ". NOVA activates each control after your run; declare key outcomes in `.nova/controls.json` "
+                     "(see `nova-operability`).")
     lines.append(RUN_RULES)
     lines.append("Learn: when you verified a reusable project fact (test command, convention, design rule), add one "
                  "line to AGENTS.md or DESIGN.md; it is published with your change for the owner to review.")

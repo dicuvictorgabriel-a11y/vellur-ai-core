@@ -23,6 +23,8 @@ def task(tmp_path, monkeypatch):
     monkeypatch.setattr(runner, "tasks", {1: t})
     monkeypatch.setattr(runner, "git", lambda *a, **k: b"")
     monkeypatch.setattr(runner, "checkpoint", lambda *a: None)
+    # where playwright-cli is installed (agent image, CI) the run also closes its browsers: not what these tests count
+    monkeypatch.setattr(runner, "stop_cli_browsers", lambda *a: None)
     return t
 
 

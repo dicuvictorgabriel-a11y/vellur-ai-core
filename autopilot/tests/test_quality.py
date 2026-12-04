@@ -133,8 +133,10 @@ def test_unavailable_browser_is_unverified_never_complete_and_not_the_agents_fau
     claims = qa.parse_acceptance(CITED)
     cites = [{"id": cid, **cc, "exists": True, "found": True} for cid, cl in claims.items() for cc in cl["cites"]]
     v = qa.judge(c, claims, facts(browser=browser(unavailable=True), cites=cites), "COMPLETE")
-    # C1/C3 depend on the browser check, which could not run: their claims cannot be verified
-    assert v["delivery"] == "failed" and set(v["failed"]) >= {"C1", "C3"}
+    # C1/C3 depend on the browser check, which could not run: their claims cannot be verified (a blocker, not a
+    # correction: the agent cannot install a browser)
+    st = {c["id"]: c["status"] for c in v["criteria"]}
+    assert v["delivery"] == "unverified" and st["C1"] == st["C3"] == "unverified" and not v["correctable"]
     plain = qa.build_checklist("Update the landing page copy\n- Change the headline")
     claims = {"C1": {"status": "done", "cites": [{"path": "index.html", "quote": "New"}], "note": ""}}
     v = qa.judge(plain, claims, facts(browser=browser(unavailable=True), cites=[{"id": "C1", "path": "index.html", "quote": "New",

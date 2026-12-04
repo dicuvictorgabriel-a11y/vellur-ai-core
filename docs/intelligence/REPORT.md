@@ -91,9 +91,24 @@ agent.
 3. DESIGN.md and PRODUCT.md written by the agent are published with the change, so the owner reviews them in the PR.
    There is no separate store.
 
-## 6. Documents
+## 6. Follow-up: universal operability & functional integrity (2026-12-04)
+
+The FORM benchmark showed dead buttons, a 3D viewport unreachable on a phone in portrait, and panels that could not be
+hidden. NOVA now:
+
+- activates every visible control on desktop and phone and checks its effect (a valid file for exports);
+- protects the primary workspace (size, visibility, collapsible panels, rotation, touch gestures) on viewport apps;
+- flags hover-only controls and desktop controls missing on the phone;
+- executes the agent's declared control outcomes (`.nova/controls.json`);
+- adds mandatory operability criteria to significant new visual apps;
+- gives the agent the `nova-operability` skill and a reuse-first run rule.
+
+There is no new dependency and no extra model call. Nine local regression fixtures prove rejection and acceptance with
+the real browser. Details, measurements and limitations: [OPERABILITY.md](OPERABILITY.md).
+
+## 7. Documents
 
 [ARCHITECTURE.md](ARCHITECTURE.md) · [WORKFLOW.md](WORKFLOW.md) · [DESIGN_RULES.md](DESIGN_RULES.md) ·
-[DESIGN_INTELLIGENCE.md](DESIGN_INTELLIGENCE.md) · [INTEGRATION.md](INTEGRATION.md) · [workflow.json](workflow.json) ·
+[DESIGN_INTELLIGENCE.md](DESIGN_INTELLIGENCE.md) · [OPERABILITY.md](OPERABILITY.md) · [INTEGRATION.md](INTEGRATION.md) · [workflow.json](workflow.json) ·
 [skills-registry.json](skills-registry.json) · [BENCHMARKS.md](BENCHMARKS.md) ·
 [IMPLEMENTATION_ROADMAP.md](IMPLEMENTATION_ROADMAP.md) · [evidence/](evidence/)

@@ -781,7 +781,8 @@ class AgentManager:
         claims = qa.parse_acceptance(report.get("final_text", ""))
         tools = bool(self.task_tools(tid).get("tools"))
         design = bool(self.workflow(tid).get("visual"))
-        spec = qa.verify_spec(q["checklist"], claims, tools, q.get("previous"), design=design)
+        operability = self.workflow(tid).get("operability")
+        spec = qa.verify_spec(q["checklist"], claims, tools, q.get("previous"), design=design, operability=operability)
         try:
             facts = (await self._runner("POST", f"/tasks/{tid}/verify", json=spec, timeout=900)).json()
         except AgentError as e:
@@ -794,7 +795,8 @@ class AgentManager:
             for name in facts.get("reused") or []:
                 if (q.get("facts") or {}).get(name):
                     facts[name] = q["facts"][name]
-            verdict = qa.judge(q["checklist"], claims, facts, report.get("claim", ""), tools, design=design)
+            verdict = qa.judge(q["checklist"], claims, facts, report.get("claim", ""), tools, design=design,
+                               operability=operability)
             passed = {c["id"] for c in verdict["checks"] if c["status"] == "passed"}
             q["previous"] = {k: {"fingerprint": fp, "passed": k in passed} for k, fp in (facts.get("fingerprints") or {}).items()}
             q["facts"] = {k: facts[k] for k in ("tests", "browser", "design") if facts.get(k)}
@@ -871,12 +873,13 @@ class AgentManager:
             self.db.kv_set(f"task_tools_{tid}", tool_spec)
         st = self.ctrl.settings.get()
         checklist = qa.build_checklist(prompt)
+        if st.get("agent_workflow_intelligence", True):
+            w = wfi.classify(prompt, len(checklist["criteria"]), bool(st.get("agent_design_intelligence", True)))
+            self.db.kv_set(f"task_workflow_{tid}", w)
+            qa.add_standard_criteria(checklist, wfi.operability_criteria(w))    # docs/intelligence/OPERABILITY.md
         if st.get("agent_quality_gate", True):
             self._save_quality(tid, {"enabled": True, "checklist": checklist, "attempts": 0,
                                      "limit": int(st.get("agent_quality_corrections", 2)), "history": [], "budget_usd": 0})
-        if st.get("agent_workflow_intelligence", True):
-            self.db.kv_set(f"task_workflow_{tid}", wfi.classify(prompt, len(checklist["criteria"]),
-                                                                bool(st.get("agent_design_intelligence", True))))
         self.attachments.select([r["id"] for r in rows], task_id=tid)
         self._ev(tid, 1, "user", text=prompt, attachments=[self.attachments.public(r) for r in rows])
         if vision_note:

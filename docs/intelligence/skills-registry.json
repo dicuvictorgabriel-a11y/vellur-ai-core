@@ -53,6 +53,16 @@
       "notes": "Context → direction (only for new/redesign) → category playbook → floor → verify. Keeps DESIGN.md authoritative."
     },
     {
+      "id": "nova-operability",
+      "category": "operability",
+      "source": {"repo": "this repository", "path": "agent/skills/nova-operability", "license": "same as NOVA"},
+      "integration": "NOVA skill (rules from WCAG 2.2, WAI-ARIA APG, web.dev Learn Design, Playwright emulation docs)",
+      "listing_chars": 233,
+      "activation": "every task that changes a visual interface",
+      "conflicts": [],
+      "notes": "Functional integrity (no dead controls), device operability (portrait, touch, no hover-only), primary workspace protection, and the .nova/controls.json format NOVA executes."
+    },
+    {
       "id": "frontend-design",
       "category": "design",
       "source": {"repo": "https://github.com/anthropics/skills", "path": "skills/frontend-design", "revision": "6e83444", "license": "Apache-2.0"},

@@ -1,0 +1,108 @@
+{
+  "about": "Each defect is good.html with the listed replacements applied (marker → text). `expect` are the NOVA check ids that must fail; `also` are checks the same defect legitimately fails too (e.g. a panel covering the phone also hides the workspace); every other operability check must pass. Used by tests/test_operability.py.",
+  "fixtures": {
+    "1-dead-button": {
+      "what": "A visible button with no implemented action",
+      "replace": {
+        "<!--DEFECT-BUTTONS-->": "<button id=\"share\">Share link</button>"
+      },
+      "expect": [
+        "interaction"
+      ]
+    },
+    "2-click-without-outcome": {
+      "what": "A button that receives clicks but produces no intended outcome",
+      "replace": {
+        "<!--DEFECT-BUTTONS-->": "<button id=\"apply\">Apply filter</button>",
+        "/*DEFECT-JS*/": "document.getElementById('apply').addEventListener('click', () => { window.__filters = (window.__filters || 0) + 1; console.log('filter applied'); });"
+      },
+      "expect": [
+        "interaction"
+      ]
+    },
+    "3-export-without-file": {
+      "what": "An export button that reports success but generates no file",
+      "replace": {
+        "/*DEFECT-EXPORT*/document.getElementById('export')": "document.getElementById('export').addEventListener('click', () => { document.getElementById('toast').textContent = 'Exported model.png'; });\nif (false) document.getElementById('export')"
+      },
+      "expect": [
+        "interaction"
+      ]
+    },
+    "4-viewport-hidden-in-portrait": {
+      "what": "The 3D viewport is hidden on a phone in portrait orientation",
+      "replace": {
+        "/*DEFECT-CSS*/": "@media (max-width:700px) and (orientation:portrait){.stage{display:none}}"
+      },
+      "expect": [
+        "workspace",
+        "orientation"
+      ],
+      "also": [
+        "panels"
+      ]
+    },
+    "5-panels-fill-the-phone": {
+      "what": "Secondary panels consume the entire mobile viewport",
+      "replace": {
+        "/*DEFECT-CSS*/": "@media (max-width:700px){#inspector{position:fixed;inset:0;max-height:none;z-index:5}#sheet-toggle{display:none!important}}"
+      },
+      "expect": [
+        "workspace",
+        "panels"
+      ],
+      "also": [
+        "orientation"
+      ]
+    },
+    "6-mouse-only": {
+      "what": "Essential controls only work with a desktop mouse (drag with mousemove, zoom with the wheel, tools revealed on hover)",
+      "replace": {
+        "/*DEFECT-INPUT-START*/": "let drag = null; c.addEventListener('mousedown', (e) => { drag = e.clientX; }); window.addEventListener('mouseup', () => { drag = null; }); c.addEventListener('mousemove', (e) => { if (drag === null) return; S.yaw += (e.clientX - drag) * 0.8; drag = e.clientX; draw(); });\n/*",
+        "/*DEFECT-INPUT-END*/": "*/",
+        "#view{width:100%;height:100%;display:block;touch-action:none}": "#view{width:100%;height:100%;display:block}",
+        "/*DEFECT-CSS*/": ".tools{display:none;position:absolute;right:12px;top:12px;gap:8px}.stage:hover .tools{display:flex}",
+        "<!--DEFECT-STAGE-->": "<div class=\"tools\"><button id=\"spin\">Spin</button></div>",
+        "/*DEFECT-JS*/": "document.getElementById('spin').addEventListener('click', () => { S.yaw += 45; draw(); });"
+      },
+      "expect": [
+        "touch",
+        "hover"
+      ]
+    },
+    "7-resize-breaks-on-rotation": {
+      "what": "The renderer is sized once at load and is not resized after an orientation change",
+      "replace": {
+        "/*DEFECT-RESIZE*/new ResizeObserver(size).observe(c);": "size();"
+      },
+      "expect": [
+        "orientation"
+      ]
+    },
+    "8-inspector-cannot-collapse": {
+      "what": "On a phone the inspector covers most of the viewport and cannot be collapsed",
+      "replace": {
+        "/*DEFECT-CSS*/": "@media (max-width:700px){.app{display:block;position:relative}.stage{height:100dvh}#inspector{position:absolute;left:0;right:0;bottom:0;height:88dvh;max-height:none}#sheet-toggle{display:none!important}}"
+      },
+      "expect": [
+        "panels"
+      ],
+      "also": [
+        "workspace",
+        "orientation"
+      ]
+    },
+    "9-good": {
+      "what": "A correctly implemented responsive application with functional controls",
+      "replace": {},
+      "expect": []
+    },
+    "10-destructive-control-is-not-pressed": {
+      "what": "Safety: a 'Delete project' control that would wipe the page must never be activated by the verification",
+      "replace": {
+        "<!--DEFECT-BUTTONS-->": "<button id=\"del\" onclick=\"document.body.innerHTML=''\">Delete project</button>"
+      },
+      "expect": []
+    }
+  }
+}

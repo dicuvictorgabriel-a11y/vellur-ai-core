@@ -1,0 +1,110 @@
+<!doctype html>
+<!-- Operability fixture 9: a correctly implemented responsive viewport app (docs/intelligence/OPERABILITY.md).
+     The defective fixtures are this page with exactly one defect applied (tests/fixtures/operability/defects.json). -->
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Fixture studio</title>
+<style>
+:root{--bg:#14161a;--fg:#e8e6e1;--panel:#1f2329;--line:#3a404a}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,sans-serif}
+.app{display:grid;grid-template-columns:1fr 300px;height:100vh;height:100dvh}
+.stage{position:relative;min-height:0;min-width:0}
+#view{width:100%;height:100%;display:block;touch-action:none}
+#hud{position:absolute;left:12px;top:12px;padding:4px 10px;background:#000a;border-radius:6px;font-size:14px;pointer-events:none}
+#inspector{background:var(--panel);padding:12px 16px calc(12px + env(safe-area-inset-bottom));overflow:auto}
+h2{font-size:16px;margin:4px 0}
+button,select,input{font:inherit;min-height:44px}
+button{background:#2b3038;color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:8px 12px;cursor:pointer}
+button:focus-visible{outline:2px solid #e8c36a;outline-offset:2px}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
+label{display:flex;align-items:center;gap:8px}
+#sheet-toggle{display:none;width:100%}
+@media (max-width:700px){
+  .app{grid-template-columns:1fr;grid-template-rows:minmax(0,1fr) auto}
+  #inspector{max-height:48dvh}
+  #inspector.collapsed .body{display:none}
+  #sheet-toggle{display:block}
+}
+@media (max-height:500px) and (orientation:landscape){
+  .app{grid-template-columns:1fr 280px;grid-template-rows:1fr}
+  #inspector{max-height:none}
+}
+/*DEFECT-CSS*/
+</style></head><body>
+<div class="app">
+  <div class="stage">
+    <canvas id="view" aria-label="Model viewport"></canvas>
+    <div id="hud">Yaw <span id="yaw">0</span>° · Zoom <span id="zoom">1.0</span></div>
+    <!--DEFECT-STAGE-->
+  </div>
+  <aside id="inspector" aria-label="Inspector">
+    <button id="sheet-toggle" aria-expanded="true" aria-controls="inspector-body">Hide inspector</button>
+    <div class="body" id="inspector-body">
+      <h2>Material</h2>
+      <div class="row" role="group" aria-label="Material">
+        <button data-material="#d9a441" aria-pressed="true">Gold</button>
+        <button data-material="#9fb4c7" aria-pressed="false">Steel</button>
+        <button data-material="#b5523b" aria-pressed="false">Copper</button>
+      </div>
+      <label>Exposure <input id="exposure" type="range" min="0.5" max="2" step="0.1" value="1"></label>
+      <div class="row">
+        <button id="reset">Reset view</button>
+        <button id="export">Export PNG</button>
+        <button id="save">Save preset</button>
+        <button id="hud-toggle" aria-pressed="true">Toggle HUD</button>
+        <!--DEFECT-BUTTONS-->
+      </div>
+      <p>Preset: <span id="preset">none</span></p>
+      <p id="toast" role="status"></p>
+    </div>
+  </aside>
+</div>
+<script>
+const c = document.getElementById('view'), g = c.getContext('2d');
+const S = { yaw: 0, zoom: 1, color: '#d9a441', exposure: 1 };
+function size() { const r = c.getBoundingClientRect(); c.width = Math.max(1, Math.round(r.width)); c.height = Math.max(1, Math.round(r.height)); draw(); }
+function shade(hex, k) { const v = parseInt(hex.slice(1), 16); const f = (s) => Math.max(0, Math.min(255, Math.round(((v >> s) & 255) * k))); return `rgb(${f(16)},${f(8)},${f(0)})`; }
+function draw() {
+  const w = c.width, h = c.height, R = Math.min(w, h) * 0.3 * S.zoom;
+  g.fillStyle = '#202428'; g.fillRect(0, 0, w, h);
+  for (let i = 0; i < 6; i++) {
+    const a = S.yaw * Math.PI / 180 + i * Math.PI / 3;
+    g.fillStyle = shade(S.color, (0.6 + 0.4 * Math.sin(a)) * S.exposure);
+    g.beginPath(); g.arc(w / 2 + Math.cos(a) * R, h / 2 + Math.sin(a) * R * 0.5, R * 0.35, 0, 7); g.fill();
+  }
+  document.getElementById('yaw').textContent = Math.round(S.yaw);
+  document.getElementById('zoom').textContent = S.zoom.toFixed(1);
+}
+/*DEFECT-RESIZE*/new ResizeObserver(size).observe(c);
+/*DEFECT-INPUT-START*/
+// One pointer orbits, two pointers pinch-zoom: the same code serves mouse, pen and touch.
+const P = new Map(); let pinch0 = 0, zoom0 = 1;
+c.addEventListener('pointerdown', (e) => { c.setPointerCapture(e.pointerId); P.set(e.pointerId, [e.clientX, e.clientY]);
+  if (P.size === 2) { const [a, b] = [...P.values()]; pinch0 = Math.hypot(a[0] - b[0], a[1] - b[1]); zoom0 = S.zoom; } });
+c.addEventListener('pointermove', (e) => { if (!P.has(e.pointerId)) return; const p = P.get(e.pointerId);
+  if (P.size === 1) S.yaw += (e.clientX - p[0]) * 0.8;
+  P.set(e.pointerId, [e.clientX, e.clientY]);
+  if (P.size === 2 && pinch0) { const [a, b] = [...P.values()]; S.zoom = Math.max(0.4, Math.min(2.5, zoom0 * Math.hypot(a[0] - b[0], a[1] - b[1]) / pinch0)); }
+  draw(); });
+const up = (e) => { P.delete(e.pointerId); if (P.size < 2) pinch0 = 0; };
+c.addEventListener('pointerup', up); c.addEventListener('pointercancel', up);
+/*DEFECT-INPUT-END*/
+c.addEventListener('wheel', (e) => { e.preventDefault(); S.zoom = Math.max(0.4, Math.min(2.5, S.zoom * (e.deltaY < 0 ? 1.1 : 0.9))); draw(); }, { passive: false });
+document.querySelectorAll('[data-material]').forEach((b) => b.addEventListener('click', () => {
+  S.color = b.dataset.material; document.querySelectorAll('[data-material]').forEach((x) => x.setAttribute('aria-pressed', String(x === b))); draw(); }));
+const ex = document.getElementById('exposure');
+ex.addEventListener('input', () => { S.exposure = +ex.value; draw(); });
+document.getElementById('reset').addEventListener('click', () => { S.yaw = 0; S.zoom = 1; S.exposure = 1; ex.value = '1'; draw(); });
+/*DEFECT-EXPORT*/document.getElementById('export').addEventListener('click', () => c.toBlob((b) => {
+  const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = 'model.png'; document.body.appendChild(a); a.click(); a.remove(); }, 'image/png'));
+const pr = document.getElementById('preset');
+try { pr.textContent = localStorage.getItem('preset') || 'none'; } catch (e) {}
+document.getElementById('save').addEventListener('click', () => { const name = 'Preset ' + S.color; try { localStorage.setItem('preset', name); } catch (e) {}
+  pr.textContent = name; document.getElementById('toast').textContent = 'Saved ' + name; });
+const hud = document.getElementById('hud');
+document.getElementById('hud-toggle').addEventListener('click', (e) => { const show = hud.hidden; hud.hidden = !show; e.currentTarget.setAttribute('aria-pressed', String(show)); });
+const ins = document.getElementById('inspector'), st = document.getElementById('sheet-toggle');
+st.addEventListener('click', () => { const col = ins.classList.toggle('collapsed'); st.setAttribute('aria-expanded', String(!col)); st.textContent = col ? 'Show inspector' : 'Hide inspector'; });
+/*DEFECT-JS*/
+</script></body></html>

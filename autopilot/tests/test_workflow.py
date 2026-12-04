@@ -34,7 +34,7 @@ def test_type_labels_match_the_ticket_types():
 def test_small_ui_change_gets_only_the_light_design_skills():
     w = wf.classify(req("Make the button on the settings page green instead of blue."))
     assert w["class"] == "simple" and w["visual"] and w["scope"] == "small"
-    assert w["skills"] == ["nova-design", "playwright-cli", "verification-before-completion"]
+    assert w["skills"] == ["nova-design", "nova-operability", "playwright-cli", "verification-before-completion"]
     assert "frontend-design" not in w["skills"] and "ui-ux-pro-max" not in w["skills"]
     assert w["stages"] == ["understand", "implement", "verify", "deliver"]
 
@@ -92,7 +92,7 @@ def test_every_chosen_skill_is_registered_and_vendored():
     for sid in ids - {"playwright-cli"}:                    # playwright-cli is installed by @playwright/cli
         text = (SKILLS / sid / "SKILL.md").read_text()
         assert text.startswith("---\nname: " + sid + "\n"), sid
-        assert any((SKILLS / sid / n).exists() for n in ("LICENSE", "LICENSE.txt")) or sid == "nova-design"
+        assert any((SKILLS / sid / n).exists() for n in ("LICENSE", "LICENSE.txt")) or sid.startswith("nova-")
 
 
 def test_docs_copies_of_the_data_files_are_identical():
@@ -105,7 +105,7 @@ def test_docs_copies_of_the_data_files_are_identical():
 def test_prompt_section_is_short_and_names_skills_and_run_rules():
     w = wf.classify(req("Create a website for a bakery with a menu and contact form."))
     text = wf.prompt_section(w)
-    assert len(text) < 1600
+    assert len(text) < 1900       # +~270 chars for operability and reuse-first (docs/intelligence/BENCHMARKS.md)
     assert "`nova-design`" in text and "`ui-ux-pro-max`" in text and "PRODUCT.md and DESIGN.md" in text
     assert "STATUS: BLOCKED" in text and ".nova/plan.md" in text and "no subagents" in text
     small = wf.prompt_section(wf.classify(req("Fix the crash in the export endpoint")))
@@ -118,7 +118,7 @@ async def test_runner_receives_the_chosen_skills_and_the_workflow_section(agents
     runner.runs = [[oc("step_start"), oc("text", text="Done.\nSTATUS: COMPLETE"), oc("step_finish", reason="stop")]]
     tid = (await mgr.create(req("Make the button on the settings page green instead of blue."), "vellur-coder"))["id"]
     await wait_final(mgr, tid)
-    assert runner.meta["skills"] == ["nova-design", "playwright-cli", "verification-before-completion"]
+    assert runner.meta["skills"] == ["nova-design", "nova-operability", "playwright-cli", "verification-before-completion"]
     assert "## NOVA workflow for this task (Simple change, visual interface)" in runner.meta["prompt"]
     assert mgr.detail(tid)["workflow"]["class"] == "simple"
 

@@ -18,7 +18,7 @@ ARG PLAYWRIGHT_CLI_VERSION=0.1.25
 ARG AXE_VERSION=4.14.1
 # Workflow & design intelligence (docs/intelligence/): Impeccable's deterministic design detector (Apache-2.0; the npm
 # launcher + its pinned platform engine as an optional dependency; no install scripts). Telemetry off below. The
-# vendored skills (agent/skills: Superpowers, Anthropic frontend-design, UI/UX Pro Max, nova-design) are copied below.
+# vendored skills (agent/skills: Superpowers, Anthropic frontend-design, UI/UX Pro Max, nova-design, nova-operability) are copied below.
 ARG IMPECCABLE_VERSION=4.13.2
 # REA (Reverse Engineer Anything, MIT, github.com/morluto/rea), pinned; docs/REA.md. Needs Node >= 22.23.4 (rebuild
 # with `--pull` if the cached node:22 base is older). --ignore-scripts: no install scripts run, so REA's bundled

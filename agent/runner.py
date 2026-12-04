@@ -288,7 +288,7 @@ def browser_tool():
     cli = bool(shutil.which("playwright-cli"))
     check = bool(shutil.which(BROWSER_CHECK)) or os.path.isfile(BROWSER_CHECK)
     caps = [
-        {"id": "verify", "label": "NOVA verification: pages, WebGL2, screenshots, mobile view, buttons",
+        {"id": "verify", "label": "NOVA verification: pages, WebGL2, screenshots, every control on desktop and phone, rotation, touch",
          "status": "available" if exe and check else "unavailable",
          "missing": "" if exe and check else ("no browser in this agent image" if not exe else "nova-browser-check missing"),
          "dynamic": False},
@@ -1403,7 +1403,7 @@ def rea_calls(t, limit=200):
 # them (autopilot/app/quality.py). Nothing here trusts the agent's report; citations from it are only *checked*.
 WEB_EXTS = (".html", ".htm", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".css", ".scss", ".vue", ".svelte", ".json",
             ".glsl", ".vert", ".frag", ".wgsl", ".wasm", ".svg")
-VERIFY_TIMEOUT = {"syntax": 20, "tests": 300, "browser": 150}
+VERIFY_TIMEOUT = {"syntax": 20, "tests": 300, "browser": 240}
 TEST_SKIP = "no test specified"
 
 
@@ -1445,6 +1445,16 @@ def fingerprint(repo, exts=None):
                 h.update(name.encode() + b"\0")
                 with open(full, "rb") as f:
                     h.update(hashlib.sha256(f.read(MAX_FILE)).digest())
+    return h.hexdigest()[:24]
+
+
+def browser_fingerprint(repo, spec):
+    """Web files + the declared controls (.nova/ is outside the workspace hash) + the operability profile asked for."""
+    h = hashlib.sha256(fingerprint(repo, WEB_EXTS).encode())
+    h.update(json.dumps(spec.get("operability") or {}, sort_keys=True).encode())
+    with contextlib.suppress(OSError):
+        with open(os.path.join(repo, CONTROLS_FILE), "rb") as f:
+            h.update(f.read(70000))
     return h.hexdigest()[:24]
 
 
@@ -1514,6 +1524,57 @@ def test_facts(repo, env):
     return {"kind": "", "ran": False, "reason": "the project declares no tests"}
 
 
+# Representative layouts (docs/intelligence/OPERABILITY.md). Baseline for ordinary pages; the full matrix only for
+# significant new visual applications (the controller decides from the request, app/workflow.py).
+VIEWPORTS = {
+    "desktop": {"name": "desktop", "width": 1440, "height": 900},
+    "laptop": {"name": "laptop", "width": 1280, "height": 720, "wait_ms": 1500},
+    "tablet": {"name": "tablet", "width": 768, "height": 1024, "mobile": True, "wait_ms": 1500},
+    "mobile": {"name": "mobile", "width": 390, "height": 844, "mobile": True},
+    "mobile-landscape": {"name": "mobile-landscape", "width": 844, "height": 390, "mobile": True, "wait_ms": 1500},
+    "narrow": {"name": "narrow", "width": 320, "height": 568, "mobile": True, "wait_ms": 1500},
+}
+MATRIX = {"baseline": ["desktop", "mobile"],
+          "full": ["desktop", "mobile", "laptop", "tablet", "mobile-landscape", "narrow"]}
+CONTROLS_FILE = os.path.join(".nova", "controls.json")
+CONTROL_KEYS = {"click", "tap", "fill", "select", "press", "wait", "reload"}
+EXPECT_KEYS = {"download", "canvas", "visible", "hidden", "value", "text", "attr", "url", "workspace"}
+
+
+def browser_matrix(matrix, responsive=True):
+    names = MATRIX.get(matrix, MATRIX["baseline"]) if responsive else ["desktop"]
+    return [dict(VIEWPORTS[n]) for n in names]
+
+
+def read_controls(repo):
+    """The agent's declared control outcomes (.nova/controls.json, never published). NOVA executes them itself: the file
+    is a list of things to check, not evidence. Invalid entries are dropped with a note."""
+    p = os.path.join(repo, CONTROLS_FILE)
+    if not os.path.isfile(p):
+        return [], ""
+    try:
+        if os.path.getsize(p) > 65536:
+            return [], f"{CONTROLS_FILE} is larger than 64 KB and was ignored"
+        data = json.load(open(p, encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        return [], f"{CONTROLS_FILE} is not valid JSON ({type(e).__name__}) and was ignored"
+    items = data.get("controls") if isinstance(data, dict) else data
+    if not isinstance(items, list):
+        return [], f"{CONTROLS_FILE} must be a list of controls"
+    good, dropped = [], 0
+    for it in items[:30]:
+        steps = it.get("steps") if isinstance(it, dict) else None
+        exp = it.get("expect") if isinstance(it, dict) else None
+        if (not isinstance(steps, list) or not all(isinstance(x, dict) and len(x) == 1 and set(x) <= CONTROL_KEYS for x in steps)
+                or not isinstance(exp, dict) or len(exp) != 1 or not set(exp) <= EXPECT_KEYS):
+            dropped += 1
+            continue
+        vp = it.get("viewport", "desktop")
+        good.append({"name": str(it.get("name") or "control")[:80], "steps": steps[:12], "expect": exp,
+                     "viewport": vp if vp in ("desktop", "mobile") else "desktop"})
+    return good, (f"{dropped} entr{'y' if dropped == 1 else 'ies'} of {CONTROLS_FILE} had an unsupported shape and were ignored" if dropped else "")
+
+
 def browser_facts(tid, t, spec, env):
     plan = preview_plan(t)
     if plan["mode"] in ("none", "model"):
@@ -1526,13 +1587,8 @@ def browser_facts(tid, t, spec, env):
         why = ensure_preview(tid, t, plan, wait=60)
         if why:
             return {"ran": False, "preview": "command", "reason": f"the preview did not start: {why}"[:600]}
-    shots = os.path.join(t["dir"], "shots")
-    os.makedirs(shots, exist_ok=True)
-    prefix = f"verify-r{int(t.get('run') or 1)}"
-    opts = {"url": f"http://127.0.0.1:{os.environ.get('AGENT_PORT', '7070')}/tasks/{tid}/preview/", "outdir": shots,
-            "prefix": prefix, "exe": exe, "interact": True, "axe": axe_path(), "wait_ms": 2500,
-            "viewports": [{"name": "desktop", "width": 1280, "height": 800}]
-            + ([{"name": "mobile", "width": 390, "height": 844, "mobile": True}] if spec.get("responsive", True) else [])}
+    opts, inv_note = browser_opts(tid, t, spec, exe)
+    shots = opts["outdir"]
     benv = dict(env, NODE_PATH=node_path(), TMPDIR=task_tmp(t))
     t0 = time.time()
     try:
@@ -1545,7 +1601,10 @@ def browser_facts(tid, t, spec, env):
         data = {"ok": False, "error": f"the browser check timed out after {VERIFY_TIMEOUT['browser']}s"}
     except (OSError, ValueError) as e:
         data = {"ok": False, "error": f"{type(e).__name__}: {str(e)[:300]}"}
-    data.update(ran=bool(data.get("ok")), preview=plan["mode"], seconds=round(time.time() - t0, 1))
+    data.update(ran=bool(data.get("ok")), preview=plan["mode"], seconds=round(time.time() - t0, 1),
+                matrix=[v["name"] for v in opts["viewports"]])
+    if inv_note:
+        data["inventory_note"] = inv_note
     if not data.get("ok"):
         data["unavailable"] = True
         data["reason"] = data.get("error") or "the browser could not run"
@@ -1557,6 +1616,30 @@ def browser_facts(tid, t, spec, env):
             if v.get("screenshot"):
                 shutil.copyfile(os.path.join(shots, v["screenshot"]), os.path.join(own, v["screenshot"]))
     return data
+
+
+def browser_opts(tid, t, spec, exe):
+    """What nova-browser-check is asked to do (docs/intelligence/OPERABILITY.md): the viewport matrix, the control scan
+    on desktop and phone, and the device checks of the task's operability profile."""
+    shots = os.path.join(t["dir"], "shots")
+    os.makedirs(shots, exist_ok=True)
+    prefix = f"verify-r{int(t.get('run') or 1)}"
+    op = spec.get("operability") or {}
+    responsive = spec.get("responsive", True)
+    downloads = os.path.join(task_tmp(t), "downloads")
+    os.makedirs(downloads, exist_ok=True)
+    inventory, inv_note = read_controls(os.path.join(t["dir"], "repo"))
+    if not inventory and not inv_note and op.get("matrix") == "full":
+        inv_note = f"no {CONTROLS_FILE}: the important controls and their outcomes were not declared, only the generic scan ran"
+    opts = {"url": f"http://127.0.0.1:{os.environ.get('AGENT_PORT', '7070')}/tasks/{tid}/preview/", "outdir": shots,
+            "prefix": prefix, "exe": exe, "interact": True, "axe": axe_path(), "wait_ms": 2500,
+            "viewports": browser_matrix(op.get("matrix", "baseline"), responsive),
+            # Functional integrity on every browser check: each visible control is activated and its effect observed.
+            "controls": ["desktop", "mobile"] if responsive else ["desktop"],
+            "reach": responsive, "workspace": bool(op.get("workspace")), "orientation": bool(op.get("orientation")) and responsive,
+            "touch": bool(op.get("touch")) and responsive, "webkit": op.get("matrix") == "full",
+            "inventory": inventory, "downloads": downloads}
+    return opts, inv_note
 
 
 DESIGN_EXTS = (".html", ".htm", ".css", ".scss", ".jsx", ".tsx", ".vue", ".svelte", ".astro")
@@ -1628,7 +1711,7 @@ def verify_task(tid, t, spec):
         out["syntax"] = syntax_facts(repo, env)
     if spec.get("tests", True) and not reusable("tests", fingerprint(repo)):
         out["tests"] = test_facts(repo, env)
-    if spec.get("browser") and not reusable("browser", fingerprint(repo, WEB_EXTS)):
+    if spec.get("browser") and not reusable("browser", browser_fingerprint(repo, spec)):
         out["browser"] = browser_facts(tid, t, spec, env)
     if spec.get("design") and not reusable("design", fingerprint(repo, DESIGN_EXTS)):
         out["design"] = design_facts(repo, env, out["changed"])
