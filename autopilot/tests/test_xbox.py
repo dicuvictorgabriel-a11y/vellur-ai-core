@@ -354,3 +354,19 @@ async def test_non_xbox_tasks_get_no_native_build(agents):
     assert "xbox" not in runner.verify_specs[0]
     r = await admin.post(f"/autopilot/api/xbox/tasks/{tid}/build", headers=WRITE)
     assert r.status_code == 400
+
+
+async def test_console_address_comes_from_the_relay_when_not_saved(agents):
+    """Paired before saving the address in NOVA: the relay's (private) address fills it; a public one never does."""
+    ctrl, router, mgr, runner, gh, admin = agents()
+    auth = await relay_pair(admin)
+    public = {"console": dict(ONLINE["console"], address="8.8.8.8:11443")}
+    assert (await admin.post("/autopilot/api/xbox/relay/poll", json=public, headers=auth)).status_code == 200
+    assert (await admin.get("/autopilot/api/xbox", headers=ADMIN)).json()["console"]["host"] == ""
+    home = {"console": dict(ONLINE["console"], address="192.168.1.134:11443")}
+    assert (await admin.post("/autopilot/api/xbox/relay/poll", json=home, headers=auth)).status_code == 200
+    st = (await admin.get("/autopilot/api/xbox", headers=ADMIN)).json()
+    assert st["console"]["host"] == "192.168.1.134" and st["console"]["port"] == 11443 and st["state"] == "online"
+    other = {"console": dict(ONLINE["console"], address="192.168.1.200:11443")}
+    await admin.post("/autopilot/api/xbox/relay/poll", json=other, headers=auth)
+    assert (await admin.get("/autopilot/api/xbox", headers=ADMIN)).json()["console"]["host"] == "192.168.1.134"   # never overwritten

@@ -60,6 +60,11 @@ if (-not (Test-Path (Join-Path $Home_ "config.json"))) {
     if ($LASTEXITCODE -ne 0) { Write-Host "Pairing did not finish."; exit 1 }
 }
 
+# Stop a relay that is already running (an older copy keeps its settings in memory); only this relay's processes.
+Get-CimInstance Win32_Process -Filter "Name='pythonw.exe' OR Name='python.exe'" |
+    Where-Object { $_.CommandLine -like '*nova_xbox_relay.py*run*' } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+
 $auto = Read-Host "Start the relay automatically when you sign in to Windows? [y/N]"
 if ($auto -match '^[yY]') {
     $pyw = Join-Path $Venv "Scripts\pythonw.exe"

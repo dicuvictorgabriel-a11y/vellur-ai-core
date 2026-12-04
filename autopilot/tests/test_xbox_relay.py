@@ -204,3 +204,34 @@ def test_repin_trusts_the_current_certificate_only_when_confirmed(relay, portal,
     assert cfg["console"]["pin_sha256"] == relay.device_fingerprint("127.0.0.1", portal.port)
     assert cfg["console"]["identity"] == {"machine_name": "XBOX"}
     assert relay.Console(cfg).diagnose()["pin_ok"] is True
+
+
+def test_only_one_relay_runs_and_it_reloads_changed_settings(relay, portal, monkeypatch):
+    first = relay.single_instance()
+    assert first is not None
+    assert relay.cmd_run(SimpleNamespace(once=True)) == 0          # a second copy stops at once
+    first.close()
+    config(relay, portal, "t", pin="0" * 64)
+    seen = []
+    monkeypatch.setattr(relay.time, "sleep", lambda s: None)
+    calls = {"n": 0}
+    real_stat = relay.CONFIG.stat
+
+    class Stop(Exception):
+        pass
+
+    def fake_cycle(nova, cfg):
+        seen.append(cfg["console"]["pin_sha256"])
+        calls["n"] += 1
+        if calls["n"] == 1:   # `repin` writes the file while the relay runs
+            c = relay.load_config()
+            c["console"]["pin_sha256"] = "1" * 64
+            relay.save_config(c)
+            import os
+            os.utime(relay.CONFIG, (real_stat().st_atime, real_stat().st_mtime + 5))
+            return 5, []
+        raise Stop
+    monkeypatch.setattr(relay, "cycle", fake_cycle)
+    with pytest.raises(Stop):
+        relay.cmd_run(SimpleNamespace(once=False))
+    assert seen == ["0" * 64, "1" * 64]

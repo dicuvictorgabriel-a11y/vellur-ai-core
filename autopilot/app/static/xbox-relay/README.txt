@@ -14,5 +14,6 @@ If NOVA says the console certificate changed (e.g. after you changed Remote Acce
 PowerShell: & "$env:LOCALAPPDATA\NOVA\xbox-relay\venv\Scripts\python.exe" "$env:LOCALAPPDATA\NOVA\xbox-relay\nova_xbox_relay.py" repin
 
 The relay never uninstalls apps, never deletes saved data and never changes console settings or modes.
+Restart it after changes: run xbox-relay.ps1 again (it stops the old relay first).
 Stop it: close its window, or Unregister-ScheduledTask -TaskName 'NOVA Xbox relay'. Remove it: delete
 %LOCALAPPDATA%\NOVA\xbox-relay and revoke the relay in NOVA (Settings -> Xbox console).

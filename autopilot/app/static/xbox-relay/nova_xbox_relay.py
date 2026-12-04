@@ -33,7 +33,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 CONFIG_DIR = Path(os.environ.get("NOVA_RELAY_HOME")
                   or (Path(os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA") or Path.home()) / "NOVA" / "xbox-relay"))
 CONFIG = CONFIG_DIR / "config.json"
@@ -352,7 +352,7 @@ def cmd_repin(a) -> int:
         c["identity"] = {"machine_name": diag["machine_name"]}
     save_config(cfg)
     print(f"Saved. Console: {diag.get('machine_name') or '?'} — {diag.get('detail') or 'Device Portal answered'}")
-    print("Restart the relay so it uses it (Stop-ScheduledTask / Start-ScheduledTask -TaskName 'NOVA Xbox relay').")
+    print("The running relay uses it within a minute (no restart needed).")
     return 0
 
 
@@ -361,13 +361,40 @@ def cmd_check(a) -> int:
     return 0
 
 
+def single_instance():
+    """Hold a lock for as long as this relay runs, so a second copy (e.g. started twice) stops instead of competing."""
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    f = open(CONFIG_DIR / "relay.lock", "a+")
+    try:
+        if os.name == "nt":
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        return None
+    return f
+
+
 def cmd_run(a) -> int:
+    lock = single_instance()
+    if lock is None:
+        log("another NOVA Xbox relay is already running on this PC; this copy stops")
+        return 0
     cfg = load_config()
+    seen = CONFIG.stat().st_mtime
     nova = Nova(cfg["nova"], unseal(cfg["token"]))
     backoff = 10
     log(f"NOVA Xbox relay {VERSION} → {cfg['nova']} (console {cfg['console']['host']})")
     while True:
         try:
+            if CONFIG.stat().st_mtime != seen:   # `repin` or a manual change: use it without a restart
+                cfg, seen = load_config(), CONFIG.stat().st_mtime
+                nova = Nova(cfg["nova"], unseal(cfg["token"]))
+                log(f"settings reloaded (console {cfg['console']['host']})")
             interval, _ = cycle(nova, cfg)
             backoff = 10
             time.sleep(max(5, interval))
