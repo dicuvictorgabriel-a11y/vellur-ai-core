@@ -10,6 +10,9 @@ It runs on a Windows PC that is on the same home network as the Xbox and only co
 3. On the PC: right-click xbox-relay.ps1 -> Run with PowerShell (or: powershell -ExecutionPolicy Bypass -File .\xbox-relay.ps1).
    Enter NOVA's address, the code, and the Device Portal username/password. The password stays on this PC (Windows DPAPI).
 
+If NOVA says the console certificate changed (e.g. after you changed Remote Access settings in Dev Home), run in
+PowerShell: & "$env:LOCALAPPDATA\NOVA\xbox-relay\venv\Scripts\python.exe" "$env:LOCALAPPDATA\NOVA\xbox-relay\nova_xbox_relay.py" repin
+
 The relay never uninstalls apps, never deletes saved data and never changes console settings or modes.
 Stop it: close its window, or Unregister-ScheduledTask -TaskName 'NOVA Xbox relay'. Remove it: delete
 %LOCALAPPDATA%\NOVA\xbox-relay and revoke the relay in NOVA (Settings -> Xbox console).

@@ -1,4 +1,4 @@
-# NOVA Xbox home relay — setup for a Windows PC in the same home network as the Xbox (docs/XBOX.md).
+# NOVA Xbox home relay - setup for a Windows PC in the same home network as the Xbox (docs/XBOX.md).
 #
 # Run from the folder you unzipped (PowerShell, as your normal user, NOT as administrator):
 #     powershell -ExecutionPolicy Bypass -File .\xbox-relay.ps1
@@ -11,7 +11,14 @@
 #   4. optionally starts the relay automatically when you sign in (a per-user scheduled task, no admin rights)
 # It opens no port on this PC or the router; it only connects out to NOVA over HTTPS and to the console on your LAN.
 $ErrorActionPreference = "Stop"
-$Here = Split-Path -Parent $MyInvocation.MyCommand.Path
+# The folder that holds nova_xbox_relay.py: this script's folder, or the current folder (if the text was pasted).
+$Here = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
+if (-not (Test-Path (Join-Path $Here "nova_xbox_relay.py"))) {
+    Write-Host "nova_xbox_relay.py was not found next to this script."
+    Write-Host "Unzip nova-xbox-relay.zip, open the nova-xbox-relay folder and run, from that folder:"
+    Write-Host "    powershell -ExecutionPolicy Bypass -File .\xbox-relay.ps1"
+    return
+}
 $Home_ = Join-Path $env:LOCALAPPDATA "NOVA\xbox-relay"
 $Venv = Join-Path $Home_ "venv"
 $Py = Join-Path $Venv "Scripts\python.exe"
