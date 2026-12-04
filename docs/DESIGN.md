@@ -28,3 +28,26 @@ ring.
 ## Deviations from Carbon defaults (intentional)
 Rounded geometry and soft shadows replace Carbon's square, flat surfaces; Carbon keeps focus rings (2 px focus token),
 contrast, component behaviour and tokens. Operational screens keep Carbon density.
+
+## Renaissance — "Atelier" (2026-12-04)
+
+The product now reads as a professional creative instrument: warm graphite surfaces, editorial
+composition, a single signal accent, and information carried by hierarchy rather than decoration.
+This section supersedes the earlier composition notes; the theme/material tokens still apply.
+
+- **Type.** Display headings use a fluid clamp (1.9–2.6 rem), weight 600, tracking −0.03 em.
+  Micro-labels (`.n-eyebrow`, table heads, section marks) are IBM Plex Mono, uppercase, 0.14 em
+  tracking, 0.68 rem. Numbers use `font-variant-numeric: tabular-nums`. Body is 0.92–0.98 rem with
+  1.55 line-height; secondary copy uses `--n-ink-2`.
+- **Space.** A 4 px base rhythm; section gaps 1.25–2 rem; page gutters clamp(1.1 rem, 3vw, 2.6 rem);
+  content max-width 90 rem. Panels use 16–22 px padding, never less than 14 px.
+- **Composition.** Page head = mono kicker with a 2.4 rem accent rule, large title, one-sentence
+  description, actions pinned right. Screens are grids of calm panels with a clear first panel.
+- **Material.** Hairline `--n-line` borders, an inset top highlight, a long low shadow; radii 12/16/22.
+  The accent appears only on primary action, active state, focus ring and one data point.
+- **Motion.** 120–220 ms, `--n-ease`; view enter = 6 px rise + fade; lists stagger 30 ms; hover lifts
+  1 px; press scales 0.99. `prefers-reduced-motion` removes transform and stagger.
+- **States.** Loading = skeleton shimmer with a label; empty = icon, one line, one action; error =
+  what failed, retry, and no blame; success = quiet accent check plus the fact that changed.
+- **Rules.** No new top-level destinations. Keep test ids, nav labels, `#/desk` H1 "Requests", and
+  the frozen auth files. New UI uses `.n-*` roles and `renaissance.css`; never hard-code colours.

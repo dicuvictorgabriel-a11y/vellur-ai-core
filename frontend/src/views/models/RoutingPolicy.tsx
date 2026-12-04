@@ -160,6 +160,7 @@ export function RoutingPolicy({
               </p>
             ) : null}
             {decision.ranked?.length ? (
+              <div className="nova-table-wrap">
               <table className="nova-table">
                 <thead>
                   <tr>
@@ -180,6 +181,7 @@ export function RoutingPolicy({
                   ))}
                 </tbody>
               </table>
+              </div>
             ) : null}
           </div>
         ) : (

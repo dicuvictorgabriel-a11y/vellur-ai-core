@@ -1,8 +1,17 @@
 /* ══ NOVA shell: floating rail (desktop), compact rail (tablet), tab bar + sheets (phone) ═══════ */
 .n-shell { --rail-w: 15.5rem; --rail-gap: 0.75rem; min-block-size: 100dvh; }
 .n-shell.is-collapsed { --rail-w: 4.5rem; }
-.n-skip { position: absolute; inset-inline-start: -999px; }
-.n-skip:focus { inset-inline-start: 1rem; inset-block-start: 1rem; z-index: 9999; padding: 0.5rem 1rem; background: var(--n-base); border-radius: var(--n-r-sm); }
+.n-skip {
+  position: fixed; inset-block-start: 1rem; inset-inline-start: 1rem; z-index: 2147483000;
+  inline-size: 1px; block-size: 1px; padding: 0; border: 0; overflow: hidden;
+  background: transparent; color: transparent; white-space: nowrap;
+}
+.n-skip:focus, .n-skip:focus-visible {
+  inline-size: auto; block-size: auto; padding: 0.5rem 1rem; overflow: visible;
+  background: var(--n-base); color: var(--n-ink); border: 1px solid var(--n-line-2);
+  border-radius: var(--n-r-sm); outline: 2px solid var(--n-accent); outline-offset: 2px;
+}
+.n-show-phone { display: none; }
 
 .n-shell-rail {
   position: fixed;
@@ -118,7 +127,23 @@
 /* ── Phone ─────────────────────────────────────────────────────────────────────────────────── */
 .n-tabbar { display: none; }
 @media (max-width: 671px) {
-  .n-shell-rail { display: none; }
+  .n-show-phone { display: inline-flex; }
+  .n-shell-rail {
+    display: flex;
+    inset-block: calc(0.5rem + env(safe-area-inset-top)) calc(0.5rem + env(safe-area-inset-bottom));
+    inset-inline: 0.5rem auto;
+    inline-size: min(19rem, calc(100vw - 1rem));
+    z-index: 90;
+    transform: translateX(calc(-100% - 1rem));
+    transition: transform 240ms var(--n-ease), visibility 240ms;
+    visibility: hidden;
+    box-shadow: 0 30px 80px -24px rgb(var(--n-shade) / 0.85);
+  }
+  .n-shell.is-rail-open .n-shell-rail { transform: none; visibility: visible; }
+  .n-rail-backdrop {
+    position: fixed; inset: 0; z-index: 80; border: 0; padding: 0;
+    background: rgb(var(--n-shade) / 0.55); -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px);
+  }
   .n-stage { padding-inline-start: 0; }
   .n-hide-phone { display: none !important; }
   .n-topbar {

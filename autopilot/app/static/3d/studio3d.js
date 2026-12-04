@@ -797,7 +797,12 @@ async function init() {
       if (opened) return;
     }
     if (list.length) {
-      await sceneStudio.openScene(list[0].id);
+      const first = sceneStudio.initialRecord();
+      if (first) {
+        await sceneStudio.openScene(first.id, first);
+        return;
+      }
+      setSub('Select a scene to open');
       return;
     }
     setEmpty('NOVA 3D Studio', 'Generate a persistent 3D scene from a prompt below, start from the Futuristic Room demo, or open a GLB, glTF, OBJ or STL file from your device.');

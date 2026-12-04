@@ -29,12 +29,20 @@ const THEME_BY_ID = Object.fromEntries(THEMES.map((theme) => [theme.id, theme]))
 const COOKIE = "nova_theme";
 
 function readCookie(name: string): string {
-  const match = document.cookie.match(new RegExp("(?:^|; )" + name + "=([^;]*)"));
-  return match ? decodeURIComponent(match[1]) : "";
+  try {
+    const match = document.cookie.match(new RegExp("(?:^|; )" + name + "=([^;]*)"));
+    return match ? decodeURIComponent(match[1]) : "";
+  } catch {
+    return "";
+  }
 }
 
 function writeCookie(name: string, value: string): void {
-  document.cookie = `${name}=${encodeURIComponent(value)}; path=/; max-age=31536000; samesite=lax`;
+  try {
+    document.cookie = `${name}=${encodeURIComponent(value)}; path=/; max-age=31536000; samesite=lax`;
+  } catch {
+    /* sandboxed previews have no cookie access */
+  }
 }
 
 function systemPrefersLight(): boolean {

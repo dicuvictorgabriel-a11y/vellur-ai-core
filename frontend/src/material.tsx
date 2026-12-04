@@ -136,8 +136,12 @@ export function applyMaterial(p: MaterialPrefs): void {
 }
 
 function readCookie(): string {
-  const match = document.cookie.match(/(?:^|; )nova_material=([^;]*)/);
-  return match ? decodeURIComponent(match[1]) : "";
+  try {
+    const match = document.cookie.match(/(?:^|; )nova_material=([^;]*)/);
+    return match ? decodeURIComponent(match[1]) : "";
+  } catch {
+    return "";
+  }
 }
 
 interface MaterialContextValue {
@@ -156,7 +160,11 @@ export function MaterialProvider({ children }: { children: ReactNode }) {
 
   const persist = useCallback((p: MaterialPrefs) => {
     const value = formatMaterial(p);
-    document.cookie = `${COOKIE}=${encodeURIComponent(value)}; path=/; max-age=31536000; samesite=lax`;
+    try {
+      document.cookie = `${COOKIE}=${encodeURIComponent(value)}; path=/; max-age=31536000; samesite=lax`;
+    } catch {
+      /* sandboxed previews have no cookie access */
+    }
     void api.updateSettings({ ui_material: value }).catch(() => undefined);
   }, []);
 

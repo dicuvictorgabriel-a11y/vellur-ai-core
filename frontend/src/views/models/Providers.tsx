@@ -61,6 +61,7 @@ export function Providers({
       </header>
       {notice ? <InlineNotification kind={notice.kind} title={notice.text} onCloseButtonClick={() => setNotice(null)} lowContrast /> : null}
       {rows.length ? (
+        <div className="nova-table-wrap">
         <table className="nova-table">
           <thead>
             <tr>
@@ -149,6 +150,7 @@ export function Providers({
             ))}
           </tbody>
         </table>
+        </div>
       ) : (
         <p className="nova-note">No providers configured yet.</p>
       )}

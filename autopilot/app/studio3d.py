@@ -744,8 +744,10 @@ def register(app: FastAPI, ctrl, router, agent, admin, admin_write) -> Studio3DS
 
     @app.get("/autopilot/api/studio3d/scenes", dependencies=[Depends(admin)])
     async def list_scenes():
+        scenes = store.list_scenes()
         return {
-            "scenes": store.list_scenes(),
+            "scenes": scenes,
+            "first_scene": store.get_scene(scenes[0]["id"]) if scenes else None,
             "presets": {k: {"name": v["name"], "color": v["color"], "metalness": v["metalness"],
                             "roughness": v["roughness"], "opacity": v["opacity"], "transmission": v["transmission"]}
                         for k, v in MATERIAL_PRESETS.items()},

@@ -97,12 +97,19 @@ function DeskList() {
     const needle = q.trim().toLowerCase();
     return !needle || `${t.number} ${t.title} ${t.description} ${t.repo}`.toLowerCase().includes(needle);
   });
+  const needsMe = tickets.filter(VIEWS[0][2]).length;
+  const activeCount = tickets.filter(VIEWS[1][2]).length;
+  const resolvedCount = tickets.filter(VIEWS[2][2]).length;
+  const spend = tickets.reduce((sum, t) => sum + (t.cost_usd || 0), 0);
+  const hour = new Date().getHours();
+  const greeting = hour < 5 ? "Working late" : hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
+  const runningCount = tickets.filter((t) => ["new", "queued", "in_progress", "revision_requested"].includes(t.status)).length;
 
   return (
     <div className="nova-view">
       <header className="ag-head">
         <div>
-          <span className="n-eyebrow"><span className="mc-rule" />Service Desk</span>
+          <span className="n-eyebrow"><span className="mc-rule" />Home · Service Desk</span>
           <h1 className="n-title">Requests</h1>
           <p className="n-sub">Every objective you give NOVA lives here with its revisions, results and delivery.</p>
         </div>
@@ -110,6 +117,47 @@ function DeskList() {
           <Add size={16} /> New request
         </button>
       </header>
+      <section className="desk-home" aria-label="Overview">
+        <div className="desk-hero">
+          <span className="n-eyebrow">The studio is {needsMe ? "waiting on you" : runningCount ? "in flight" : "ready"}</span>
+          <h2>{greeting}. {needsMe ? `${needsMe} ${needsMe === 1 ? "request needs" : "requests need"} your review.` : "Nothing needs you right now."}</h2>
+          <p>
+            {runningCount
+              ? `${runningCount} ${runningCount === 1 ? "execution is" : "executions are"} moving. You can keep working; NOVA will leave the result and the evidence here.`
+              : "Give NOVA one clear objective and it will plan, build and verify the result before asking for your approval."}
+          </p>
+          <div className="desk-hero-actions">
+            <button type="button" className="n-btn is-primary" onClick={() => navigate("desk/new")}>
+              <Add size={16} /> Start a request
+            </button>
+            <button type="button" className="n-btn" onClick={() => navigate("chat")}>
+              <Chat size={16} /> Talk it through
+            </button>
+          </div>
+        </div>
+        <div className="desk-kpis">
+          <button type="button" className="desk-kpi is-needs" onClick={() => setView("mine")} aria-label={`Show ${needsMe} requests that need you`}>
+            <span className="n-eyebrow">Needs you</span>
+            <strong>{needsMe}</strong>
+            <small>{needsMe ? "Review or answer" : "All clear"}</small>
+          </button>
+          <button type="button" className="desk-kpi" onClick={() => setView("active")} aria-label={`Show ${activeCount} active requests`}>
+            <span className="n-eyebrow">Active</span>
+            <strong>{activeCount}</strong>
+            <small>{runningCount ? `${runningCount} running` : "None running"}</small>
+          </button>
+          <button type="button" className="desk-kpi" onClick={() => setView("resolved")} aria-label={`Show ${resolvedCount} resolved requests`}>
+            <span className="n-eyebrow">Resolved</span>
+            <strong>{resolvedCount}</strong>
+            <small>Ready to close</small>
+          </button>
+          <button type="button" className="desk-kpi" onClick={() => navigate("wallet")} aria-label="Open wallet and usage">
+            <span className="n-eyebrow">Spend</span>
+            <strong>{money(spend)}</strong>
+            <small>Lifetime, all requests</small>
+          </button>
+        </div>
+      </section>
       <div className="ag-toolbar">
         <div className="n-seg" role="tablist" aria-label="Request views">
           {VIEWS.map(([id, label, p]) => (
