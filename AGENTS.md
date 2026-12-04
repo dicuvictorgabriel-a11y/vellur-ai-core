@@ -252,3 +252,19 @@ what works and what is broken, and the acceptance checklist. Precision Studio wa
 - Missing evidence is never a pass: a check that could not run makes criteria `unverified` (no correction).
 - Emulated devices only (Chromium); never claim real-device or WebKit verification. Tests:
   `autopilot/tests/test_operability.py` (9 fixtures in `tests/fixtures/operability/`, real browser).
+
+## NOVA Project Console: native Xbox games (2026-12-04, docs/XBOX.md — read it first)
+
+- Request type **Xbox game** (ticket type `xbox`, workflow class `xbox_game`, skill `agent/skills/nova-xbox-game`).
+  Games are native UWP/D3D11 executables for an Xbox in Developer Mode: never a browser, WebView, streaming or PC build.
+- Build: `agent/nova-xbox` (init/test/build/audit/doctor) with llvm-mingw (pinned + SHA-256 in `agent/Dockerfile` and CI),
+  the shared kit `agent/xbox/kit/` and templates in `agent/xbox/games/` (FIRST CONTACT). Packaging/validation/signing:
+  openappx 0.7.0. Do not introduce a custom engine beyond the kit, and never accept the Microsoft SDK licence for the owner.
+- Controller `app/xbox.py`: builds, signing certificate (private key only in `data/xbox/signing`, mode 600), home relay
+  pairing (one-time code, hashed bearer token), deploy/launch/stop/screenshot/diagnose jobs. The console is reached only
+  through the relay on a PC in the owner's home (`static/xbox-relay/`); Device Portal credentials stay on that PC (DPAPI)
+  and never reach NOVA, prompts, logs or the browser. Never expose the Device Portal publicly or switch console modes.
+- Eight separate states; never infer one from another. `launched` needs the relay's process check. `hardware_verified`
+  and `owner_accepted` are set only by the owner. A build or package validation never proves it runs on the console.
+- Never uninstall apps or delete saved data on the console. Tests: `autopilot/tests/test_xbox.py`,
+  `test_xbox_relay.py` (mock Device Portal); the real native build runs in CI (`NOVA_XBOX_REQUIRED=1`).

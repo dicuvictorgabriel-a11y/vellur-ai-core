@@ -33,6 +33,7 @@ import { RUNNING_STATES as RUNNING, useLive } from "../live";
 import { navigate, type Route } from "../router";
 import { dateTime, errorMessage, FILE_ACCEPT, money, timeAgo } from "../utils";
 import { CheckpointsCard, DeliveryCard } from "./agent/parts";
+import { XboxCard } from "./agent/XboxParts";
 
 interface PendingAttachment extends AttachmentInfo {
   localName?: string;
@@ -51,6 +52,7 @@ const REQUEST_TYPES: Array<[string, string]> = [
   ["creative", "Creative"],
   ["infrastructure", "Infrastructure"],
   ["analysis", "App analysis"],
+  ["xbox", "Xbox game"],
 ];
 
 export const MODEL_ROLES = [
@@ -785,6 +787,8 @@ export function Overview({
   const passed = tests.filter(okStatus).length;
   const failed = tests.length - passed;
   const latest = events.filter((e) => e.kind !== "tool" || (e.data as Record<string, unknown> | undefined)?.title).slice(-3);
+  // Native Xbox games run on the console, not in a browser preview (docs/XBOX.md).
+  const isXbox = !!task.workflow && "class" in task.workflow && (task.workflow as TaskWorkflow).class === "xbox_game";
   return (
     <div className="ws-overview">
       <section className={`n-panel ws-card ws-result is-${stateTone(task.state, task.outcome) || "muted"}`}>
@@ -807,12 +811,14 @@ export function Overview({
         ) : null}
         <div className="ws-quick">
           {task.files_changed ? <button type="button" className="n-btn is-sm" onClick={() => onTab("changes")}><Code size={16} /> Review {task.files_changed} changed files</button> : null}
-          <button type="button" className="n-btn is-sm" onClick={() => onTab("preview")}><Devices size={16} /> Open preview</button>
+          {isXbox ? null : <button type="button" className="n-btn is-sm" onClick={() => onTab("preview")}><Devices size={16} /> Open preview</button>}
           {task.can_publish ? <button type="button" className="n-btn is-sm is-primary" onClick={() => onTab("delivery")}><Launch size={16} /> Publish…</button> : null}
         </div>
       </section>
 
       {task.workflow && "class" in task.workflow ? <WorkflowCard w={task.workflow as TaskWorkflow} /> : null}
+
+      {isXbox ? <XboxCard taskId={task.id} running={RUNNING.has(s)} /> : null}
 
       {task.quality && "delivery" in task.quality ? (
         <Verification q={task.quality as TaskQuality} running={RUNNING.has(s)} shotSrc={shotSrc} onZoom={onZoom} />

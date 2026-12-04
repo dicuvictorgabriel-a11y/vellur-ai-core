@@ -111,7 +111,9 @@ def task_env(t, tid):
                 "PLAYWRIGHT_CLI_SESSION": f"task{int(tid)}", "PLAYWRIGHT_MCP_SANDBOX": "false",
                 "NO_UPDATE_NOTIFIER": "1",
                 # Skills run their own scripts from here (ui-ux-pro-max search); the design detector never phones home.
-                "NOVA_SKILLS": SKILLS_DIR, "IMPECCABLE_NO_TELEMETRY": "1", "DO_NOT_TRACK": "1"})
+                "NOVA_SKILLS": SKILLS_DIR, "IMPECCABLE_NO_TELEMETRY": "1", "DO_NOT_TRACK": "1",
+                # nova-xbox (docs/XBOX.md): compiled objects are shared between the agent's own builds of all tasks.
+                "NOVA_XBOX_CACHE": os.path.join(WORK, ".cache", "nova-xbox")})
     exe = browser_exe()
     if exe:
         env["PLAYWRIGHT_MCP_EXECUTABLE_PATH"] = exe
@@ -1715,6 +1717,8 @@ def verify_task(tid, t, spec):
         out["browser"] = browser_facts(tid, t, spec, env)
     if spec.get("design") and not reusable("design", fingerprint(repo, DESIGN_EXTS)):
         out["design"] = design_facts(repo, env, out["changed"])
+    if spec.get("xbox"):
+        out["xbox"] = xbox_facts(t, repo, env, spec["xbox"])
     if spec.get("tools"):
         calls = rea_calls(t)
         ev = read_evidence(t)
@@ -1722,6 +1726,67 @@ def verify_task(tid, t, spec):
                         "evidence": bool(ev.get("evidence")), "evidence_problems": ev.get("problems", [])[:10]}
     out["seconds"] = round(time.time() - t0, 1)
     return out
+
+
+XBOX_TOOL = os.environ.get("NOVA_XBOX", "nova-xbox")
+MAX_XBOX_PACKAGE = 512 * 1024 * 1024
+
+
+def xbox_project(repo):
+    """The game project in the repository: the shallowest folder (depth <= 3) holding nova-xbox.json."""
+    best = None
+    for root, dirs, names in os.walk(repo):
+        rel = os.path.relpath(root, repo)
+        depth = 0 if rel == "." else rel.count(os.sep) + 1
+        dirs[:] = [d for d in dirs if not d.startswith(".") and d not in ("node_modules", "build", "dist")] if depth < 3 else []
+        if "nova-xbox.json" in names and (best is None or depth < best[0]):
+            best = (depth, root)
+    return best[1] if best else None
+
+
+def xbox_facts(t, repo, env, spec):
+    """NOVA's own native Xbox build of the game (docs/XBOX.md): headless gameplay tests, then the x64 UWP compile,
+    link, PE audit and package (unsigned). The package stays in the task folder (never in the repository) until the
+    controller fetches it to sign. Proves compilation and package structure only — never execution on the console."""
+    tool = shutil.which(XBOX_TOOL) or (XBOX_TOOL if os.path.isfile(XBOX_TOOL) else "")
+    if not tool:
+        return {"ran": False, "unavailable": True, "reason": "nova-xbox is not installed in this agent image (AGENT_XBOX=1)"}
+    proj = xbox_project(repo)
+    if not proj:
+        return {"ran": False, "missing_project": True, "reason": "no nova-xbox.json found in the repository (depth <= 3)"}
+    outdir = os.path.join(t["dir"], "xbox")
+    shutil.rmtree(outdir, ignore_errors=True)
+    os.makedirs(outdir, exist_ok=True)
+    res = {"ran": True, "project": os.path.relpath(proj, repo)}
+
+    # A fresh object cache: the agent's own cache (/work/.cache/nova-xbox) is writable by the agent, so the trusted
+    # build never reuses objects from it.
+    benv = dict(env, NOVA_XBOX_CACHE=os.path.join(outdir, "cache"))
+
+    def call(args, timeout):
+        try:
+            p = subprocess.run([tool, "--json", *args], capture_output=True, text=True, timeout=timeout, env=benv, cwd=repo)
+            try:
+                return json.loads(p.stdout[p.stdout.index("{"):])
+            except ValueError:
+                return {"ok": False, "error": (p.stdout + p.stderr)[-1500:] or f"exit {p.returncode}"}
+        except subprocess.TimeoutExpired:
+            return {"ok": False, "error": f"timed out after {timeout}s"}
+
+    doc = call(["doctor"], 60)
+    if not doc.get("ok"):
+        res.update(ran=False, unavailable=True, reason="Xbox toolchain incomplete: " + ", ".join(doc.get("missing") or [doc.get("error", "?")]))
+        return res
+    res["toolchain"] = {k: doc.get(k) for k in ("uwp_compiler", "glslang", "openappx")}
+    res["tests"] = call(["test", proj], 300)
+    build = call(["build", proj, "--build-number", str(int(spec.get("build_number") or 0)), "--out", outdir], 900)
+    res["build"] = {k: v for k, v in build.items() if k != "package"}
+    pkg = build.get("package") or ""
+    if build.get("ok") and os.path.isfile(pkg) and os.path.realpath(pkg).startswith(os.path.realpath(outdir) + os.sep):
+        res["package"] = os.path.basename(pkg)
+        t["xbox_package"] = os.path.realpath(pkg)
+        save_state(t)
+    return res
 
 
 BROWSER_FIXTURE = b"""<!doctype html><html lang="en"><meta charset="utf-8"><title>NOVA browser check</title>
@@ -1969,6 +2034,14 @@ class H(BaseHTTPRequestHandler):
                 return self.send(404, {"error": "no such screenshot"})
             with open(os.path.join(sd, name), "rb") as f:
                 return self.send(200, raw=f.read(), ctype="image/png")
+        if method == "GET" and action == "xbox-package":
+            pkg = t.get("xbox_package") or ""
+            base = os.path.realpath(os.path.join(t["dir"], "xbox")) + os.sep
+            if not pkg or not os.path.realpath(pkg).startswith(base) or not os.path.isfile(pkg) \
+                    or os.path.getsize(pkg) > MAX_XBOX_PACKAGE:
+                return self.send(404, {"error": "no Xbox package for this task (run the verification first)"})
+            with open(pkg, "rb") as f:
+                return self.send(200, raw=f.read(), ctype="application/msix")
         if method == "GET" and action == "checkpoints":
             return self.send(200, {"checkpoints": checkpoints(repo)})
         if method == "POST" and action in ("checkpoints", "restore"):

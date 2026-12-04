@@ -63,6 +63,16 @@
       "notes": "Functional integrity (no dead controls), device operability (portrait, touch, no hover-only), primary workspace protection, and the .nova/controls.json format NOVA executes."
     },
     {
+      "id": "nova-xbox-game",
+      "category": "game development",
+      "source": {"repo": "this repository", "path": "agent/skills/nova-xbox-game", "license": "same as NOVA"},
+      "integration": "NOVA skill (rules from the Xbox UWP docs: TV safe area, controller-first navigation, app vs game resources; the NOVA Xbox kit API)",
+      "listing_chars": 230,
+      "activation": "native Xbox game requests (workflow class xbox_game)",
+      "conflicts": [],
+      "notes": "Game loop as a nova::Game, deterministic headless tests (nova/sim.h), TV readability, controller-only UI, performance budget, nova-xbox commands, and what a build does and does not prove."
+    },
+    {
       "id": "frontend-design",
       "category": "design",
       "source": {"repo": "https://github.com/anthropics/skills", "path": "skills/frontend-design", "revision": "6e83444", "license": "Apache-2.0"},

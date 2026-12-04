@@ -1,0 +1,185 @@
+"""The home relay (xbox/relay/nova_xbox_relay.py) against NOVA's real Xbox service and a local mock Device Portal.
+
+Proves: certificate pinning before credentials, diagnostics (unreachable / awaiting auth / wrong device), deploy with
+the certificate trusted once, SHA-256 checks of what NOVA serves, launch evidence (process + screenshot), credentials
+never sent to NOVA or logged, no uninstall ever, and jobs reported once. It does not prove anything about a real Xbox."""
+import asyncio
+import importlib.util
+import json
+import urllib.error
+import urllib.request
+from io import BytesIO
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from test_agent import ADMIN, WRITE, agents, wait_final  # noqa: F401
+from test_xbox import run_xbox_task
+from xbox_portal_mock import Portal
+
+RELAY = Path(__file__).resolve().parents[1] / "app" / "static" / "xbox-relay" / "nova_xbox_relay.py"
+
+
+@pytest.fixture
+def relay(tmp_path, monkeypatch):
+    monkeypatch.setenv("NOVA_RELAY_HOME", str(tmp_path / "relay-home"))
+    monkeypatch.setenv("NOVA_RELAY_LAUNCH_WAIT", "0")
+    spec = importlib.util.spec_from_file_location("nova_xbox_relay", RELAY)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.fixture
+def portal(tmp_path):
+    p = Portal(tmp_path)
+    yield p
+    p.close()
+
+
+class AsgiOpener:
+    """urllib-style opener that sends the relay's requests to NOVA's ASGI app (in the test's event loop)."""
+
+    def __init__(self, admin, loop):
+        self.admin, self.loop, self.sent = admin, loop, []
+
+    def __call__(self, req, timeout=60):
+        path = req.full_url.split("://", 1)[1].split("/", 1)[1]
+        headers = {k: v for k, v in req.header_items()}
+        self.sent.append((req.get_method(), "/" + path, headers, req.data or b""))
+        fut = asyncio.run_coroutine_threadsafe(
+            self.admin.request(req.get_method(), "/" + path, content=req.data, headers=headers), self.loop)
+        r = fut.result(30)
+        if r.status_code >= 400:
+            raise urllib.error.HTTPError(req.full_url, r.status_code, r.text, {}, BytesIO(r.content))
+        return _Resp(r.content)
+
+
+class _Resp:
+    def __init__(self, data):
+        self.data = data
+
+    def read(self):
+        return self.data
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def config(relay, portal, token, pin=None, password=None):
+    fp = relay.device_fingerprint("127.0.0.1", portal.port)
+    cfg = {"nova": "https://ai.example", "token": relay.seal(token),
+           "console": {"host": "127.0.0.1", "port": portal.port, "pin_sha256": pin or fp, "user": portal.user,
+                       "password": relay.seal(password or portal.password), "identity": {"machine_name": "XBOX"}}}
+    relay.save_config(cfg)
+    return cfg
+
+
+def test_diagnosis_pins_the_certificate_and_reports_states(relay, portal, tmp_path):
+    cfg = config(relay, portal, "t")
+    d = relay.Console(cfg).diagnose()
+    assert d["reachable"] and d["auth"] == "ok" and d["pin_ok"] and d["identity_ok"] and d["os_version"] == "10.0.26100.9662"
+    # wrong pin: nothing (no credentials) is sent to the device
+    before = len(portal.requests)
+    d = relay.Console(config(relay, portal, "t", pin="0" * 64)).diagnose()
+    assert d["pin_ok"] is False and "certificate changed" in d["detail"] and len(portal.requests) == before
+    d = relay.Console(config(relay, portal, "t", password="wrong")).diagnose()
+    assert d["auth"] == "required"
+    portal.machine = "SOMEONE-ELSES-PC"
+    d = relay.Console(config(relay, portal, "t")).diagnose()
+    assert d["identity_ok"] is False and "different device" in d["detail"]
+    off = dict(cfg, console=dict(cfg["console"], port=1))
+    d = relay.Console(off).diagnose()
+    assert d["reachable"] is False and "Retail Mode" in d["detail"]
+    # the config on disk never holds the password in clear on Windows; elsewhere the file is private
+    import os
+    if os.name != "nt":
+        assert (relay.CONFIG.stat().st_mode & 0o077) == 0
+
+
+async def test_relay_deploys_and_launches_through_nova(agents, relay, portal, tmp_path):
+    ctrl, router, mgr, runner, gh, admin = agents(quality=True, workflow=True)
+    tid = await run_xbox_task(mgr, runner, tmp_path)
+    bid = (await admin.get(f"/autopilot/api/xbox/tasks/{tid}", headers=ADMIN)).json()["builds"][0]["id"]
+    await admin.post("/autopilot/api/xbox/console", headers=WRITE, json={"host": "192.168.1.134"})
+    code = (await admin.post("/autopilot/api/xbox/pairing", headers=WRITE)).json()["code"]
+    token = (await admin.post("/autopilot/api/xbox/relay/pair", json={"code": code})).json()["token"]
+    cfg = config(relay, portal, token)
+    opener = AsgiOpener(admin, asyncio.get_running_loop())
+    nova = relay.Nova("https://ai.example", token, opener=opener)
+
+    async def cycle():
+        return await asyncio.to_thread(relay.cycle, nova, cfg)
+
+    _, res = await cycle()
+    assert res == []
+    assert (await admin.get("/autopilot/api/xbox", headers=ADMIN)).json()["state"] == "online"
+    await admin.post(f"/autopilot/api/xbox/builds/{bid}/actions", headers=WRITE, json={"action": "deploy"})
+    _, res = await cycle()
+    assert res[0]["ok"], res
+    assert len(portal.certs) == 1 and res[0]["package_full_name"] == "Nova.G_1.0.0.1_x64__abc123xyz"
+    b = (await admin.get(f"/autopilot/api/xbox/builds/{bid}", headers=ADMIN)).json()
+    assert {s["key"]: s["status"] for s in b["stages"]}["deployed"] == "done"
+    # updating (same build again) trusts the certificate only once and never uninstalls anything
+    await admin.post(f"/autopilot/api/xbox/builds/{bid}/actions", headers=WRITE, json={"action": "deploy"})
+    await cycle()
+    assert len(portal.certs) == 1
+    assert not any(m == "DELETE" and p == "/api/app/packagemanager/package" for m, p in portal.requests)
+    assert any(p["PackageFullName"].startswith("Microsoft.SomeoneElsesGame") for p in portal.packages)
+
+    await admin.post(f"/autopilot/api/xbox/builds/{bid}/actions", headers=WRITE, json={"action": "launch"})
+    _, res = await cycle()
+    assert res[0]["running"] is True
+    b = (await admin.get(f"/autopilot/api/xbox/builds/{bid}", headers=ADMIN)).json()
+    st = {s["key"]: s["status"] for s in b["stages"]}
+    assert st["launched"] == "done" and st["hardware_verified"] == "unknown"
+    assert b["jobs"][0]["screenshot"]
+
+    # the Device Portal password never travels to NOVA (only this PC knows it)
+    for _, _, headers, body in opener.sent:
+        assert portal.password not in body.decode("latin-1") and portal.password not in json.dumps(headers)
+
+    # a refused install is reported once, with the console's reason, and the build stays
+    portal.refuse_install = True
+    await admin.post(f"/autopilot/api/xbox/builds/{bid}/actions", headers=WRITE, json={"action": "deploy"})
+    _, res = await cycle()
+    assert not res[0]["ok"] and "0x80073CFF" in res[0]["detail"]
+    _, res = await cycle()
+    assert res == []          # not retried
+
+
+async def test_relay_refuses_a_package_that_does_not_match_nova(agents, relay, portal, tmp_path):
+    ctrl, router, mgr, runner, gh, admin = agents(quality=True, workflow=True)
+    tid = await run_xbox_task(mgr, runner, tmp_path)
+    bid = (await admin.get(f"/autopilot/api/xbox/tasks/{tid}", headers=ADMIN)).json()["builds"][0]["id"]
+    await admin.post("/autopilot/api/xbox/console", headers=WRITE, json={"host": "192.168.1.134"})
+    code = (await admin.post("/autopilot/api/xbox/pairing", headers=WRITE)).json()["code"]
+    token = (await admin.post("/autopilot/api/xbox/relay/pair", json={"code": code})).json()["token"]
+    cfg = config(relay, portal, token)
+    ctrl.db.x("UPDATE xbox_builds SET sha256=? WHERE id=?", ("f" * 64, bid))
+    await admin.post(f"/autopilot/api/xbox/builds/{bid}/actions", headers=WRITE, json={"action": "deploy"})
+    nova = relay.Nova("https://ai.example", token, opener=AsgiOpener(admin, asyncio.get_running_loop()))
+    _, res = await asyncio.to_thread(relay.cycle, nova, cfg)
+    assert not res[0]["ok"] and "SHA-256" in res[0]["detail"]
+    assert not any(p == "/api/app/packagemanager/package" for _, p in portal.requests)
+
+
+def test_relay_has_no_uninstall_or_mode_switch_code():
+    src = RELAY.read_text()
+    assert ".uninstall(" not in src and "DELETE" not in src.replace('"DELETE"', "")
+    assert "devmode" not in src.lower() and "retail" not in src.lower().replace("retail mode", "")
+
+
+async def test_relay_kit_download_is_owner_only_and_has_no_secrets(agents):
+    ctrl, router, mgr, runner, gh, admin = agents()
+    assert (await admin.get("/autopilot/api/xbox/relay-kit.zip")).status_code == 401
+    r = await admin.get("/autopilot/api/xbox/relay-kit.zip", headers=ADMIN)
+    import io
+    import zipfile
+    names = zipfile.ZipFile(io.BytesIO(r.content)).namelist()
+    assert sorted(names) == ["nova-xbox-relay/README.txt", "nova-xbox-relay/nova_xbox_relay.py",
+                             "nova-xbox-relay/xbox-relay.ps1"]

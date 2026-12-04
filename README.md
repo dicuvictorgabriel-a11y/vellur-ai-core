@@ -50,6 +50,12 @@ pui o cheie). Detalii, limite și ce e testat: [`docs/AUTOPILOT.md`](docs/AUTOPI
 |---|---|---|---|---|
 | GPU Autopilot | `vellur-ai-autopilot` | 127.0.0.1:3312 (+ intern `gpu-backend:8000`) | 256 MB | ~51 MB, ~0,2 % CPU |
 
+## Jocuri pentru Xbox (NOVA Project Console)
+
+Cerere nouă de tip **Xbox game**: NOVA scrie jocul, îl compilează nativ pentru Xbox (Developer Mode), îl împachetează
+și semnează. Instalarea pe consolă trece printr-un mic program („relay”) pe un PC Windows din casă, care se conectează
+doar spre NOVA; consola nu e expusă pe internet, parola Device Portal rămâne pe PC. Detalii și pașii tăi: `docs/XBOX.md`.
+
 ## Domenii
 
 - `ai.vellurdigital.com` — un singur nume pentru tot: pagina (sau Open WebUI) la `/`, gateway-ul la `/v1`.

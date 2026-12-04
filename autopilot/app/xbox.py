@@ -1,0 +1,658 @@
+"""NOVA Project Console: native Xbox builds, signing, the home relay and deployments (docs/XBOX.md).
+
+Flow: an Xbox request runs like any request; NOVA's verification asks the runner for a native build (`nova-xbox`), then
+this module fetches the unsigned package, signs it with the installation's own development certificate and keeps it in
+the build store. Deployment goes through the owner's **home relay** (xbox/relay/): a small program on a PC in the same
+home network that polls NOVA over HTTPS, downloads the signed package and installs/launches it with the console's
+Device Portal. The console is never exposed to the internet and its Device Portal credentials never reach NOVA: they
+stay on the owner's PC (Windows DPAPI).
+
+Delivery states are tracked separately and never inferred from one another (compilation is not execution):
+  implementation → native_build → package_validated → ready → deployed → launched → hardware_verified → owner_accepted
+`hardware_verified` and `owner_accepted` are set only by the owner. Jobs are claimed once and never retried
+automatically; a job nobody picks up expires and the build stays available.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import shutil
+import time
+from pathlib import Path
+from typing import Any, Optional
+
+from fastapi import Depends, FastAPI, Request
+from fastapi.responses import FileResponse, JSONResponse, Response
+from pydantic import BaseModel
+
+PUBLISHER = os.environ.get("NOVA_XBOX_PUBLISHER", "CN=NOVA-Xbox-Developer")
+STAGES = ("implementation", "native_build", "package_validated", "ready", "deployed", "launched",
+          "hardware_verified", "owner_accepted")
+STAGE_LABELS = {"implementation": "Implementation complete", "native_build": "Native build complete",
+                "package_validated": "Package validated", "ready": "Ready for deployment", "deployed": "Deployed",
+                "launched": "Launched", "hardware_verified": "Hardware verified", "owner_accepted": "Owner accepted"}
+OWNER_STAGES = ("hardware_verified", "owner_accepted")
+ACTIONS = ("deploy", "launch", "stop", "screenshot", "diagnose")
+RELAY_ACTIONS = ACTIONS + ("install_cert",)
+JOB_CLAIM_TTL = 15 * 60          # a claimed job without a result expires (no automatic retry)
+JOB_QUEUE_TTL = 24 * 3600        # a queued job nobody picked up expires (console or relay offline)
+RELAY_ONLINE_S = 90              # heartbeat age after which the relay counts as offline
+PAIRING_TTL = 15 * 60
+POLL_INTERVAL = 10
+MAX_PACKAGE = 512 * 1024 * 1024
+MAX_SHOT = 4 * 1024 * 1024
+KEEP_BUILDS = 30                 # per identity; older packages are deleted (records stay)
+HOST_RE = re.compile(r"^(?:\d{1,3}\.){3}\d{1,3}$|^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$")
+SHA_RE = re.compile(r"^[0-9a-f]{64}$")
+RELAY_KIT = Path(__file__).resolve().parent / "static" / "xbox-relay"
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS xbox_builds (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER NOT NULL, run INTEGER NOT NULL DEFAULT 1,
+  created REAL NOT NULL, identity TEXT NOT NULL, name TEXT NOT NULL, version TEXT NOT NULL,
+  stages TEXT NOT NULL DEFAULT '{}', facts TEXT NOT NULL DEFAULT '{}', package TEXT NOT NULL DEFAULT '',
+  sha256 TEXT NOT NULL DEFAULT '', size INTEGER NOT NULL DEFAULT 0, purged INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS xbox_builds_task ON xbox_builds(task_id, id DESC);
+CREATE TABLE IF NOT EXISTS xbox_jobs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, build_id INTEGER, action TEXT NOT NULL, status TEXT NOT NULL,
+  created REAL NOT NULL, claimed REAL, finished REAL, relay_id INTEGER, result TEXT NOT NULL DEFAULT '{}');
+CREATE INDEX IF NOT EXISTS xbox_jobs_status ON xbox_jobs(status, id);
+CREATE TABLE IF NOT EXISTS xbox_relays (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, created REAL NOT NULL,
+  last_seen REAL, info TEXT NOT NULL DEFAULT '{}', revoked INTEGER NOT NULL DEFAULT 0);
+"""
+
+
+class XboxError(Exception):
+    def __init__(self, code: str, message: str, status: int = 400):
+        super().__init__(message)
+        self.code, self.message, self.status = code, message, status
+
+
+def _h(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _loads(s: Any, default: Any) -> Any:
+    try:
+        return json.loads(s) if isinstance(s, str) and s else default
+    except ValueError:
+        return default
+
+
+class Xbox:
+    def __init__(self, ctrl, agent):
+        self.ctrl, self.agent, self.db = ctrl, agent, ctrl.db
+        self.root = Path(ctrl.env.data_dir) / "xbox"
+        self.db._c.executescript(SCHEMA)   # additive tables, same pattern as tickets/selfdev
+
+    # ── signing certificate (per installation; the private key never leaves the controller's data volume) ─────────
+    @property
+    def _signing(self) -> Path:
+        return self.root / "signing"
+
+    def certificate(self, create: bool = False) -> Optional[dict]:
+        pfx, cer = self._signing / "nova-xbox.pfx", self._signing / "nova-xbox.cer"
+        if not pfx.is_file():
+            if not create:
+                return None
+            try:
+                from openappx.sign.signer import make_test_certificate
+            except ImportError:
+                raise XboxError("unavailable", "signing is not installed on this server (openappx[sign])", 503)
+            self._signing.mkdir(parents=True, exist_ok=True)
+            os.chmod(self._signing, 0o700)
+            old = os.umask(0o077)
+            try:
+                make_test_certificate(PUBLISHER, pfx, cer)
+            finally:
+                os.umask(old)
+            os.chmod(cer, 0o644)
+            self.db.event("info", "xbox", "Xbox signing certificate created", subject=PUBLISHER)
+        raw = cer.read_bytes()
+        info = {"subject": PUBLISHER, "thumbprint": hashlib.sha1(raw).hexdigest().upper(),
+                "sha256": hashlib.sha256(raw).hexdigest(), "not_after": None, "expired": None}
+        try:
+            from cryptography import x509
+            c = x509.load_der_x509_certificate(raw) if raw[:1] == b"\x30" else x509.load_pem_x509_certificate(raw)
+            na = c.not_valid_after_utc.timestamp()
+            info.update(not_after=na, expired=na < time.time(), subject=c.subject.rfc4514_string())
+        except Exception:  # noqa: BLE001 — details are informational
+            pass
+        return info
+
+    def _sign(self, src: Path, dst: Path) -> dict:
+        from openappx.sign.signer import load_pfx, sign_package
+        cert = self.certificate(create=True)
+        if cert.get("expired"):
+            raise XboxError("certificate_expired", "the Xbox signing certificate expired: create a new one in "
+                            "Settings → Xbox console, then trust it on the console again", 409)
+        sign_package(src, load_pfx(self._signing / "nova-xbox.pfx"), dst)
+        return self._inspect(dst)
+
+    @staticmethod
+    def _inspect(pkg: Path) -> dict:
+        from openappx.inspect import inspect_package
+        r = inspect_package(pkg)
+        sig = r.get("signature") or {}
+        return {"ok": not r.get("problems"), "problems": [str(p) for p in (r.get("problems") or [])][:10],
+                "identity": r.get("identity") or {}, "signed": bool(r.get("signed")),
+                "verified": sig.get("verified") or [], "signer": ((sig.get("certificate") or {}).get("subject"))}
+
+    # ── builds ────────────────────────────────────────────────────────────────────────────────────────────────────
+    def next_build_number(self) -> int:
+        n = int(self.db.kv_get("xbox_build_counter", 0) or 0) + 1
+        self.db.kv_set("xbox_build_counter", n)
+        return n
+
+    def task_enabled(self, tid: int) -> bool:
+        return bool((self.db.kv_get(f"task_xbox_{tid}", {}) or {}).get("enabled"))
+
+    async def ingest(self, tid: int, run: int, xf: Optional[dict], verdict: Optional[dict] = None) -> Optional[dict]:
+        """Record the native build from verification facts; fetch, sign and validate the package when there is one."""
+        if not xf or not xf.get("ran"):
+            return None
+        b = xf.get("build") or {}
+        stages: dict = {}
+        now = time.time()
+        compiled = bool(b.get("ok")) or b.get("stage") in ("audit", "package")
+        delivery = (verdict or {}).get("delivery")
+        stages["implementation"] = {"status": "done" if delivery == "verified" else ("failed" if delivery == "failed" else "pending"),
+                                    "at": now, "detail": f"NOVA verification: {delivery or 'not judged'}"}
+        stages["native_build"] = {"status": "done" if compiled else "failed", "at": now,
+                                  "detail": b.get("compiler", "") if compiled else f"{b.get('stage')}: {b.get('error', '')}"}
+        cur = self.db.x("INSERT INTO xbox_builds(task_id,run,created,identity,name,version,stages,facts) VALUES(?,?,?,?,?,?,?,?)",
+                        (tid, run, now, str(b.get("identity") or ""), str(b.get("name") or ""), str(b.get("version") or ""),
+                         json.dumps(stages), json.dumps({"tests": {k: (xf.get("tests") or {}).get(k) for k in ("ok", "passed", "total")},
+                                                         "build": {k: v for k, v in b.items() if k not in ("log",)},
+                                                         "project": xf.get("project"), "toolchain": xf.get("toolchain")})))
+        bid = cur.lastrowid
+        if not (b.get("ok") and xf.get("package")):
+            self._stage(bid, "package_validated", "failed" if compiled else "pending", "no package was produced")
+            return self.build(bid)
+        d = self.root / "builds" / str(bid)
+        d.mkdir(parents=True, exist_ok=True)
+        unsigned, signed = d / "unsigned.msix", d / f"{b.get('name', 'Game')}_{b.get('version', '0')}_x64.msix"
+        try:
+            r = await self.agent._runner("GET", f"/tasks/{tid}/xbox-package", timeout=300)
+            if len(r.content) > MAX_PACKAGE:
+                raise XboxError("too_large", "the package is larger than 512 MB")
+            unsigned.write_bytes(r.content)
+            if b.get("package_sha256") and hashlib.sha256(r.content).hexdigest() != b["package_sha256"]:
+                raise XboxError("mismatch", "the fetched package differs from the one NOVA built")
+            res = self._sign(unsigned, signed)
+        except XboxError as e:
+            self._stage(bid, "package_validated", "failed", e.message)
+            return self.build(bid)
+        except Exception as e:  # noqa: BLE001 — recorded on the build, never raised into the agent loop
+            self._stage(bid, "package_validated", "failed", f"{e.__class__.__name__}: {str(e)[:300]}")
+            return self.build(bid)
+        finally:
+            unsigned.unlink(missing_ok=True)
+        ok = res["ok"] and res["signed"] and res["identity"].get("Publisher") == PUBLISHER
+        data = signed.read_bytes()
+        self.db.x("UPDATE xbox_builds SET package=?, sha256=?, size=? WHERE id=?",
+                  (str(signed), hashlib.sha256(data).hexdigest(), len(data), bid))
+        self._stage(bid, "package_validated", "done" if ok else "failed",
+                    (f"signed by {res['signer']}; digests verified: {', '.join(res['verified'])}" if ok
+                     else "; ".join(res["problems"]) or "signature or publisher check failed"))
+        if ok:
+            self._stage(bid, "ready", "done", "signed package ready; the console must trust NOVA's certificate once")
+        self._purge(str(b.get("identity") or ""))
+        return self.build(bid)
+
+    def _stage(self, bid: int, key: str, status: str, detail: str = "", **extra: Any) -> None:
+        row = self.db.one("SELECT stages FROM xbox_builds WHERE id=?", (bid,))
+        if not row:
+            return
+        st = _loads(row["stages"], {})
+        st[key] = {"status": status, "at": time.time(), "detail": detail[:600], **extra}
+        self.db.x("UPDATE xbox_builds SET stages=? WHERE id=?", (json.dumps(st), bid))
+
+    def _purge(self, identity: str) -> None:
+        rows = self.db.all("SELECT id, package FROM xbox_builds WHERE identity=? AND purged=0 AND package!='' "
+                           "ORDER BY id DESC", (identity,))
+        for r in rows[KEEP_BUILDS:]:
+            shutil.rmtree(self.root / "builds" / str(r["id"]), ignore_errors=True)
+            self.db.x("UPDATE xbox_builds SET purged=1 WHERE id=?", (r["id"],))
+
+    def build(self, bid: int) -> dict:
+        r = self.db.one("SELECT * FROM xbox_builds WHERE id=?", (bid,))
+        if not r:
+            raise XboxError("not_found", "no such Xbox build", 404)
+        st = _loads(r.pop("stages"), {})
+        r["facts"] = _loads(r["facts"], {})
+        r["stages"] = [{"key": k, "label": STAGE_LABELS[k], **(st.get(k) or {"status": "unknown"})} for k in STAGES]
+        r["downloadable"] = bool(r["package"]) and not r["purged"] and Path(r["package"]).is_file()
+        r["file"] = Path(r.pop("package")).name if r["downloadable"] else ""
+        r["jobs"] = [self._job_public(j) for j in self.db.all("SELECT * FROM xbox_jobs WHERE build_id=? ORDER BY id DESC LIMIT 30", (bid,))]
+        return r
+
+    def builds(self, task_id: Optional[int] = None, limit: int = 30) -> list:
+        rows = self.db.all("SELECT id FROM xbox_builds " + ("WHERE task_id=? " if task_id else "") + "ORDER BY id DESC LIMIT ?",
+                           ((task_id, limit) if task_id else (limit,)))
+        return [self.build(r["id"]) for r in rows]
+
+    def package_path(self, bid: int) -> Path:
+        r = self.db.one("SELECT package, purged FROM xbox_builds WHERE id=?", (bid,))
+        if not r or not r["package"] or r["purged"] or not Path(r["package"]).is_file():
+            raise XboxError("not_found", "the package of this build is not available", 404)
+        return Path(r["package"])
+
+    def confirm(self, bid: int, stage: str, ok: bool, note: str = "") -> dict:
+        """Owner-only stages: the owner saw the game run on the console (or accepts the build)."""
+        if stage not in OWNER_STAGES:
+            raise XboxError("invalid", "only hardware_verified and owner_accepted are confirmed by the owner")
+        b = self.build(bid)
+        launched = next(s for s in b["stages"] if s["key"] == "launched")
+        if ok and stage == "hardware_verified" and launched.get("status") != "done":
+            raise XboxError("not_launched", "launch the build on the console first, then confirm what you saw", 409)
+        self._stage(bid, stage, "done" if ok else "failed", (note or ("confirmed by the owner" if ok else "rejected by the owner"))[:500],
+                    by="owner")
+        self.db.event("info", "xbox", f"build {bid}: {stage} {'confirmed' if ok else 'rejected'} by the owner")
+        return self.build(bid)
+
+    # ── console settings & diagnostics ─────────────────────────────────────────────────────────────────────────────
+    def console(self) -> dict:
+        c = self.db.kv_get("xbox_console", {}) or {}
+        return {"host": c.get("host", ""), "port": int(c.get("port") or 11443), "name": c.get("name", ""),
+                "pin_sha256": c.get("pin_sha256", "")}
+
+    def set_console(self, host: str, port: int = 11443, name: str = "", pin: str = "") -> dict:
+        host, pin = host.strip(), pin.strip().lower().replace(":", "")
+        if not HOST_RE.match(host) or not 1 <= int(port) <= 65535:
+            raise XboxError("invalid", "enter the console's local address, e.g. 192.168.1.134, and port 11443")
+        if host.count(".") == 3 and not _private_ip(host):
+            raise XboxError("invalid", "the console address must be a private (home network) address; the Device "
+                            "Portal must never be exposed to the internet")
+        if pin and not SHA_RE.match(pin):
+            raise XboxError("invalid", "the certificate fingerprint must be 64 hex characters (SHA-256)")
+        c = {"host": host, "port": int(port), "name": name.strip()[:40], "pin_sha256": pin}
+        self.db.kv_set("xbox_console", c)
+        return self.console()
+
+    def status(self) -> dict:
+        """What the owner sees: relay, console reachability/mode/auth as last reported, never guessed."""
+        relays = [self._relay_public(r) for r in self.db.all("SELECT * FROM xbox_relays WHERE revoked=0 ORDER BY id")]
+        online = [r for r in relays if r["online"]]
+        diag = (online[0]["info"].get("console") if online else None) or {}
+        if not relays:
+            state, why = "no_relay", "No home relay is paired yet: NOVA cannot reach the console from the internet by design."
+        elif not online:
+            state, why = "relay_offline", "The home relay has not reported recently (PC off or relay stopped). Builds are kept."
+        elif not diag.get("reachable"):
+            state, why = "unreachable", diag.get("detail") or ("The relay cannot reach the console's Device Portal: the console may be "
+                                                                 "off, in Retail Mode, or its address changed (DHCP).")
+        elif diag.get("auth") == "required":
+            state, why = "awaiting_auth", "The Device Portal asks for credentials: enter them on the relay PC (never in NOVA)."
+        elif diag.get("pin_ok") is False:
+            state, why = "certificate_changed", "The console's Device Portal certificate changed: verify it before continuing."
+        elif diag.get("identity_ok") is False:
+            state, why = "wrong_device", "The device at this address is not the paired console (address changed?)."
+        else:
+            state, why = "online", "The console's Device Portal answered through the relay (Developer Mode)."
+        self._expire()
+        return {"state": state, "why": why, "console": self.console(), "diagnostics": diag, "relays": relays,
+                "certificate": self.certificate(), "publisher": PUBLISHER,
+                "queue": self.db.one("SELECT COUNT(*) n FROM xbox_jobs WHERE status IN ('queued','claimed')")["n"]}
+
+    # ── jobs ──────────────────────────────────────────────────────────────────────────────────────────────────────
+    def queue(self, bid: Optional[int], action: str) -> dict:
+        if action not in ACTIONS:
+            raise XboxError("invalid", "unknown action")
+        if bid is not None:
+            b = self.build(bid)
+            ready = next(s for s in b["stages"] if s["key"] == "ready")
+            if action == "deploy" and ready.get("status") != "done":
+                raise XboxError("not_ready", "this build has no validated, signed package to deploy", 409)
+            if action in ("launch", "stop") and next(s for s in b["stages"] if s["key"] == "deployed").get("status") != "done":
+                raise XboxError("not_deployed", "deploy this build first", 409)
+        if not self.console()["host"]:
+            raise XboxError("no_console", "set the console address in Settings → Xbox console first", 409)
+        dup = self.db.one("SELECT id FROM xbox_jobs WHERE status IN ('queued','claimed') AND action=? AND build_id IS ?",
+                          (action, bid))
+        if dup:
+            raise XboxError("busy", "the same action is already waiting for the relay", 409)
+        jid = self.db.x("INSERT INTO xbox_jobs(build_id,action,status,created) VALUES(?,?,?,?)",
+                        (bid, action, "queued", time.time())).lastrowid
+        if bid and action in ("deploy", "launch"):
+            self._stage(bid, "deployed" if action == "deploy" else "launched", "pending", f"{action} queued for the home relay")
+        return self._job_public(self.db.one("SELECT * FROM xbox_jobs WHERE id=?", (jid,)))
+
+    def _expire(self) -> None:
+        now = time.time()
+        for j in self.db.all("SELECT * FROM xbox_jobs WHERE (status='claimed' AND claimed<?) OR (status='queued' AND created<?)",
+                             (now - JOB_CLAIM_TTL, now - JOB_QUEUE_TTL)):
+            why = ("the relay took the job but never reported a result" if j["status"] == "claimed"
+                   else "no relay picked the job up within 24 hours (PC or relay offline)")
+            self.db.x("UPDATE xbox_jobs SET status='expired', finished=?, result=? WHERE id=?",
+                      (now, json.dumps({"ok": False, "detail": why + "; not retried automatically"}), j["id"]))
+            if j["build_id"] and j["action"] in ("deploy", "launch"):
+                self._stage(j["build_id"], "deployed" if j["action"] == "deploy" else "launched", "failed", why)
+
+    def _job_public(self, j: dict) -> dict:
+        res = _loads(j.get("result"), {})
+        return {"id": j["id"], "build_id": j["build_id"], "action": j["action"], "status": j["status"],
+                "created": j["created"], "claimed": j["claimed"], "finished": j["finished"],
+                "ok": res.get("ok"), "detail": str(res.get("detail") or "")[:600], "log": str(res.get("log") or "")[-3000:],
+                "screenshot": bool(res.get("screenshot"))}
+
+    def screenshot(self, jid: int) -> bytes:
+        p = self.root / "shots" / f"{int(jid)}.png"
+        if not p.is_file():
+            raise XboxError("not_found", "no screenshot for this job", 404)
+        return p.read_bytes()
+
+    # ── relay (authenticated by its own token; no cookie, so no CSRF surface) ─────────────────────────────────────
+    def pairing_code(self) -> dict:
+        code = "-".join(secrets.token_hex(2).upper() for _ in range(3))
+        self.db.kv_set("xbox_pairing", {"hash": _h(code), "expires": time.time() + PAIRING_TTL})
+        return {"code": code, "expires": time.time() + PAIRING_TTL}
+
+    def pair(self, code: str, name: str) -> dict:
+        p = self.db.kv_get("xbox_pairing", {}) or {}
+        if p and not hmac.compare_digest(p.get("hash", ""), _h(code.strip().upper())):
+            p["fails"] = int(p.get("fails") or 0) + 1
+            self.db.kv_set("xbox_pairing", p if p["fails"] < 10 else {})    # ten wrong codes burn the code
+            p = {}
+        if not p or p.get("expires", 0) < time.time():
+            raise XboxError("invalid_code", "the pairing code is wrong or expired: create a new one in Settings → Xbox console", 403)
+        self.db.kv_set("xbox_pairing", {})      # one use
+        token = "nxr_" + secrets.token_urlsafe(32)
+        rid = self.db.x("INSERT INTO xbox_relays(name,token_hash,created) VALUES(?,?,?)",
+                        (re.sub(r"[^\w .-]", "", name)[:40] or "Home relay", _h(token), time.time())).lastrowid
+        self.db.event("info", "xbox", f"home relay {rid} paired")
+        return {"token": token, "relay_id": rid, "console": self.console(), "poll_interval": POLL_INTERVAL}
+
+    def relay_auth(self, request: Request) -> dict:
+        auth = request.headers.get("authorization", "")
+        token = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+        r = self.db.one("SELECT * FROM xbox_relays WHERE token_hash=? AND revoked=0", (_h(token),)) if token else None
+        if not r:
+            raise XboxError("unauthorized", "unknown or revoked relay", 401)
+        return r
+
+    def revoke(self, rid: int) -> None:
+        self.db.x("UPDATE xbox_relays SET revoked=1 WHERE id=?", (rid,))
+        self.db.x("UPDATE xbox_jobs SET status='queued', claimed=NULL, relay_id=NULL WHERE status='claimed' AND relay_id=?", (rid,))
+
+    def _relay_public(self, r: dict) -> dict:
+        info = _loads(r.get("info"), {})
+        return {"id": r["id"], "name": r["name"], "created": r["created"], "last_seen": r["last_seen"],
+                "online": bool(r["last_seen"] and time.time() - r["last_seen"] < RELAY_ONLINE_S),
+                "info": {k: info.get(k) for k in ("version", "platform", "openappx", "console", "cert_installed")}}
+
+    def poll(self, relay: dict, body: dict) -> dict:
+        info = {k: body.get(k) for k in ("version", "platform", "openappx", "cert_installed")}
+        c = body.get("console") if isinstance(body.get("console"), dict) else {}
+        info["console"] = {k: c.get(k) for k in ("reachable", "auth", "pin_ok", "identity_ok", "dev_mode", "os_version",
+                                                 "device_family", "machine_name", "address", "detail", "checked_at")}
+        info["console"]["detail"] = str(info["console"].get("detail") or "")[:300]
+        self.db.x("UPDATE xbox_relays SET last_seen=?, info=? WHERE id=?", (time.time(), json.dumps(info), relay["id"]))
+        self._expire()
+        jobs = []
+        for j in self.db.all("SELECT * FROM xbox_jobs WHERE status='queued' ORDER BY id LIMIT 3"):
+            if self.db.x("UPDATE xbox_jobs SET status='claimed', claimed=?, relay_id=? WHERE id=? AND status='queued'",
+                         (time.time(), relay["id"], j["id"])).rowcount != 1:
+                continue
+            job = {"id": j["id"], "action": j["action"], "console": self.console()}
+            if j["build_id"]:
+                b = self.db.one("SELECT * FROM xbox_builds WHERE id=?", (j["build_id"],))
+                facts = _loads(b["facts"], {})
+                job["build"] = {"id": b["id"], "identity": b["identity"], "version": b["version"], "sha256": b["sha256"],
+                                "size": b["size"], "app_id": (facts.get("build") or {}).get("app_id", "Game"),
+                                "package_url": f"/autopilot/api/xbox/relay/builds/{b['id']}/package"}
+            cert = self.certificate()
+            if cert:
+                job["certificate"] = {"thumbprint": cert["thumbprint"], "url": "/autopilot/api/xbox/relay/certificate"}
+            jobs.append(job)
+        return {"jobs": jobs, "poll_interval": POLL_INTERVAL, "console": self.console()}
+
+    def result(self, relay: dict, jid: int, body: dict) -> dict:
+        j = self.db.one("SELECT * FROM xbox_jobs WHERE id=? AND relay_id=? AND status='claimed'", (jid, relay["id"]))
+        if not j:
+            raise XboxError("not_found", "no such claimed job for this relay", 404)
+        ok = body.get("ok") is True
+        res = {"ok": ok, "detail": str(body.get("detail") or "")[:1000], "log": _redact(str(body.get("log") or ""))[-6000:],
+               "package_full_name": str(body.get("package_full_name") or "")[:200], "running": body.get("running")}
+        shot = body.get("screenshot")
+        if isinstance(shot, str) and shot:
+            try:
+                png = base64.b64decode(shot, validate=True)
+                if png[:8] == b"\x89PNG\r\n\x1a\n" and len(png) <= MAX_SHOT:
+                    (self.root / "shots").mkdir(parents=True, exist_ok=True)
+                    (self.root / "shots" / f"{jid}.png").write_bytes(png)
+                    res["screenshot"] = True
+            except (ValueError, TypeError):
+                pass
+        self.db.x("UPDATE xbox_jobs SET status=?, finished=?, result=? WHERE id=?",
+                  ("done" if ok else "failed", time.time(), json.dumps(res), jid))
+        bid = j["build_id"]
+        if bid and j["action"] == "deploy":
+            self._stage(bid, "deployed", "done" if ok else "failed", res["detail"] or ("installed" if ok else "install failed"),
+                        package_full_name=res["package_full_name"])
+        elif bid and j["action"] == "launch":
+            # launched = Device Portal accepted the start AND the relay saw the process running afterwards
+            really = ok and body.get("running") is True
+            self._stage(bid, "launched", "done" if really else "failed",
+                        res["detail"] or ("started; process seen running" if really else "start failed or the process was not seen running"))
+        self.db.event("info" if ok else "warning", "xbox", f"relay job {jid} {j['action']}: {'ok' if ok else 'failed'}",
+                      detail=res["detail"][:200])
+        return self._job_public(self.db.one("SELECT * FROM xbox_jobs WHERE id=?", (jid,)))
+
+
+def _private_ip(ip: str) -> bool:
+    import ipaddress
+    try:
+        a = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    return a.is_private and not a.is_loopback
+
+
+SECRET_RE = re.compile(r"(?i)(password|passwd|pwd|authorization|cookie|csrf[-_]?token|token)\s*[:=]\s*\S+")
+
+
+def _redact(text: str) -> str:
+    """Relay logs are shown to the owner: strip anything that looks like a credential."""
+    return SECRET_RE.sub(lambda m: m.group(1) + "=[redacted]", text)
+
+
+# ── HTTP ──────────────────────────────────────────────────────────────────────────────────────────────────────────
+class ConsoleBody(BaseModel):
+    host: str
+    port: int = 11443
+    name: str = ""
+    pin_sha256: str = ""
+
+
+class ActionBody(BaseModel):
+    action: str
+
+
+class ConfirmBody(BaseModel):
+    stage: str
+    ok: bool = True
+    note: str = ""
+
+
+class PairBody(BaseModel):
+    code: str
+    name: str = "Home relay"
+
+
+def register(app: FastAPI, ctrl, agent, admin, admin_write) -> Xbox:
+    svc = Xbox(ctrl, agent)
+    agent.xbox = svc
+
+    def err(e: XboxError) -> JSONResponse:
+        return JSONResponse(status_code=e.status, content={"error": e.code, "message": e.message})
+
+    @app.get("/autopilot/api/xbox", dependencies=[Depends(admin)])
+    async def xbox_status():
+        return {**svc.status(), "builds": svc.builds(limit=15), "stages": STAGE_LABELS}
+
+    @app.post("/autopilot/api/xbox/console", dependencies=[Depends(admin_write)])
+    async def xbox_console(body: ConsoleBody):
+        try:
+            return svc.set_console(body.host, body.port, body.name, body.pin_sha256)
+        except XboxError as e:
+            return err(e)
+
+    @app.post("/autopilot/api/xbox/certificate", dependencies=[Depends(admin_write)])
+    async def xbox_cert_create():
+        try:
+            return svc.certificate(create=True)
+        except XboxError as e:
+            return err(e)
+
+    @app.get("/autopilot/api/xbox/certificate.cer", dependencies=[Depends(admin)])
+    async def xbox_cert_download():
+        p = svc._signing / "nova-xbox.cer"
+        if not p.is_file():
+            return err(XboxError("not_found", "no certificate yet", 404))
+        return FileResponse(p, media_type="application/pkix-cert", filename="nova-xbox.cer")
+
+    @app.get("/autopilot/api/xbox/relay-kit.zip", dependencies=[Depends(admin)])
+    async def xbox_relay_kit():
+        """The home relay for the owner's PC (script, PowerShell setup, README). No secrets inside."""
+        import io
+        import zipfile
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            for f in sorted(RELAY_KIT.iterdir()):
+                if f.is_file() and f.suffix in (".py", ".ps1", ".txt"):
+                    z.write(f, f"nova-xbox-relay/{f.name}")
+        return Response(buf.getvalue(), media_type="application/zip",
+                        headers={"content-disposition": 'attachment; filename="nova-xbox-relay.zip"'})
+
+    @app.post("/autopilot/api/xbox/pairing", dependencies=[Depends(admin_write)])
+    async def xbox_pairing():
+        return svc.pairing_code()
+
+    @app.delete("/autopilot/api/xbox/relays/{rid}", dependencies=[Depends(admin_write)])
+    async def xbox_revoke(rid: int):
+        svc.revoke(rid)
+        return {"ok": True}
+
+    @app.get("/autopilot/api/xbox/tasks/{tid}", dependencies=[Depends(admin)])
+    async def xbox_task(tid: int):
+        return {"enabled": svc.task_enabled(tid), "builds": svc.builds(task_id=tid, limit=20), "status": svc.status(),
+                "stages": STAGE_LABELS}
+
+    @app.post("/autopilot/api/xbox/tasks/{tid}/build", dependencies=[Depends(admin_write)])
+    async def xbox_task_build(tid: int, deploy: bool = False):
+        try:
+            b = await agent.xbox_build(tid)
+            if deploy and b and next(s for s in b["stages"] if s["key"] == "ready").get("status") == "done":
+                svc.queue(b["id"], "deploy")
+                b = svc.build(b["id"])
+            return b or err(XboxError("no_build", "the native build could not run; see the task's activity", 409))
+        except XboxError as e:
+            return err(e)
+        except Exception as e:  # noqa: BLE001 — AgentError (busy, expired workspace) is shown as is
+            return JSONResponse(status_code=getattr(e, "status", 409),
+                                content={"error": getattr(e, "code", "error"), "message": getattr(e, "message", str(e))})
+
+    @app.get("/autopilot/api/xbox/builds/{bid}", dependencies=[Depends(admin)])
+    async def xbox_build(bid: int):
+        try:
+            return svc.build(bid)
+        except XboxError as e:
+            return err(e)
+
+    @app.get("/autopilot/api/xbox/builds/{bid}/package", dependencies=[Depends(admin)])
+    async def xbox_download(bid: int):
+        try:
+            p = svc.package_path(bid)
+        except XboxError as e:
+            return err(e)
+        return FileResponse(p, media_type="application/msix", filename=p.name)
+
+    @app.post("/autopilot/api/xbox/builds/{bid}/actions", dependencies=[Depends(admin_write)])
+    async def xbox_action(bid: int, body: ActionBody):
+        try:
+            return svc.queue(bid, body.action)
+        except XboxError as e:
+            return err(e)
+
+    @app.post("/autopilot/api/xbox/diagnose", dependencies=[Depends(admin_write)])
+    async def xbox_diagnose():
+        try:
+            return svc.queue(None, "diagnose")
+        except XboxError as e:
+            return err(e)
+
+    @app.post("/autopilot/api/xbox/builds/{bid}/confirm", dependencies=[Depends(admin_write)])
+    async def xbox_confirm(bid: int, body: ConfirmBody):
+        try:
+            return svc.confirm(bid, body.stage, body.ok, body.note)
+        except XboxError as e:
+            return err(e)
+
+    @app.get("/autopilot/api/xbox/jobs/{jid}/screenshot", dependencies=[Depends(admin)])
+    async def xbox_shot(jid: int):
+        try:
+            return Response(svc.screenshot(jid), media_type="image/png")
+        except XboxError as e:
+            return err(e)
+
+    # relay endpoints: bearer token of a paired relay (pairing itself uses the one-time code)
+    @app.post("/autopilot/api/xbox/relay/pair")
+    async def relay_pair(body: PairBody):
+        try:
+            return svc.pair(body.code, body.name)
+        except XboxError as e:
+            return err(e)
+
+    @app.post("/autopilot/api/xbox/relay/poll")
+    async def relay_poll(request: Request):
+        try:
+            relay = svc.relay_auth(request)
+            body = await request.json() if int(request.headers.get("content-length") or 0) <= 64_000 else {}
+            return svc.poll(relay, body if isinstance(body, dict) else {})
+        except XboxError as e:
+            return err(e)
+        except ValueError:
+            return err(XboxError("invalid", "body must be JSON"))
+
+    @app.get("/autopilot/api/xbox/relay/builds/{bid}/package")
+    async def relay_package(bid: int, request: Request):
+        try:
+            relay = svc.relay_auth(request)
+            if not ctrl.db.one("SELECT id FROM xbox_jobs WHERE build_id=? AND relay_id=? AND status='claimed'", (bid, relay["id"])):
+                raise XboxError("forbidden", "this relay has no claimed job for that build", 403)
+            p = svc.package_path(bid)
+        except XboxError as e:
+            return err(e)
+        return FileResponse(p, media_type="application/msix", filename=p.name)
+
+    @app.get("/autopilot/api/xbox/relay/certificate")
+    async def relay_cert(request: Request):
+        try:
+            svc.relay_auth(request)
+        except XboxError as e:
+            return err(e)
+        p = svc._signing / "nova-xbox.cer"
+        return FileResponse(p, media_type="application/pkix-cert", filename="nova-xbox.cer") if p.is_file() \
+            else err(XboxError("not_found", "no certificate yet", 404))
+
+    @app.post("/autopilot/api/xbox/relay/jobs/{jid}/result")
+    async def relay_result(jid: int, request: Request):
+        try:
+            relay = svc.relay_auth(request)
+            if int(request.headers.get("content-length") or 0) > 8 * 1024 * 1024:
+                raise XboxError("too_large", "result too large")
+            body = await request.json()
+            return svc.result(relay, jid, body if isinstance(body, dict) else {})
+        except XboxError as e:
+            return err(e)
+        except ValueError:
+            return err(XboxError("invalid", "body must be JSON"))
+
+    return svc

@@ -16,6 +16,36 @@
   },
   "classes": [
     {
+      "id": "xbox_game",
+      "title": "Native Xbox game",
+      "match": {
+        "ticket_types": [
+          "xbox"
+        ],
+        "keywords": [
+          "xbox",
+          "series x",
+          "series s",
+          "nova-xbox"
+        ]
+      },
+      "stages": [
+        "understand",
+        "plan",
+        "implement",
+        "verify",
+        "deliver"
+      ],
+      "conditional": {
+        "research": "the request needs a technique the kit does not show yet"
+      },
+      "skills": [
+        "nova-xbox-game",
+        "verification-before-completion"
+      ],
+      "guidance": "Native Xbox game (UWP, Direct3D 11, controller) built with `nova-xbox`, never a browser game. Write gameplay as a nova::Game with headless tests; `nova-xbox test` and `nova-xbox build` must pass. A build proves compilation only, never console execution."
+    },
+    {
       "id": "analysis",
       "title": "Application analysis",
       "match": {

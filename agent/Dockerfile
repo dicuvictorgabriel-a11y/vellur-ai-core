@@ -26,6 +26,15 @@ ARG IMPECCABLE_VERSION=4.13.2
 # reading its release notes, then `python3 dev/rea_e2e.py` and the tests. AGENT_REA=0 builds the image without it.
 ARG AGENT_REA=1
 ARG REA_VERSION=6.9.0
+# Native Xbox games (docs/XBOX.md): llvm-mingw (Apache-2.0 WITH LLVM-exception / mingw-w64 licences; open source, so
+# no Microsoft SDK licence is accepted on the owner's behalf), pinned by release and SHA-256 and trimmed to the x64
+# target (~380 MB on disk, nothing in memory until a game compiles); glslang (HLSL validation); openappx (MIT; pack,
+# inspect) in its own venv. AGENT_XBOX=0 builds the image without them: Xbox requests then end as unverified.
+# Upgrade: change the release + SHA-256, rebuild, run `nova-xbox doctor` and `python3 dev/xbox_e2e.py`.
+ARG AGENT_XBOX=1
+ARG LLVM_MINGW_RELEASE=20261117
+ARG LLVM_MINGW_SHA256=e7a15a49a2ea95e9f3d8a9d0cfabe5052a4b10fb4777cc54de5a8c27b64bb701
+ARG OPENAPPX_VERSION=0.7.0
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers
 # The browser download is retried; if it still fails the image builds, NOVA's browser check reports "no browser" and
 # every request that needs a page ends as unverified (never as done). Nothing here is exposed outside the container.
@@ -48,7 +57,18 @@ RUN npm install -g --no-audit --no-fund --ignore-scripts @playwright/cli@${PLAYW
       rm -rf /var/lib/apt/lists/* /root/.npm; fi \
  && { chmod -R a+rX /opt/pw-browsers 2>/dev/null || true; }
 RUN ( apt-get update && apt-get install -y --no-install-recommends python3-venv python3-pip \
-      || echo "WARNING: python venv tools not installed" ) && rm -rf /var/lib/apt/lists/* \
+      || echo "WARNING: python venv tools not installed" ) \
+ && if [ "$AGENT_XBOX" = "1" ]; then ( set -e; \
+      apt-get install -y --no-install-recommends glslang-tools xz-utils; \
+      f=llvm-mingw-${LLVM_MINGW_RELEASE}-ucrt-ubuntu-22.04-x86_64; \
+      curl -fsSL --retry 3 -o /tmp/lm.tar.xz https://github.com/mstorsjo/llvm-mingw/releases/download/${LLVM_MINGW_RELEASE}/$f.tar.xz; \
+      echo "${LLVM_MINGW_SHA256}  /tmp/lm.tar.xz" | sha256sum -c -; \
+      tar -xJf /tmp/lm.tar.xz -C /opt && mv /opt/$f /opt/llvm-mingw && rm /tmp/lm.tar.xz; \
+      cd /opt/llvm-mingw && rm -rf aarch64-w64-mingw32 armv7-w64-mingw32 i686-w64-mingw32 lib/liblldb* bin/lldb*; \
+      python3 -m venv /opt/nova-xbox && /opt/nova-xbox/bin/pip install --no-cache-dir openappx==${OPENAPPX_VERSION}; \
+      /opt/llvm-mingw/bin/x86_64-w64-mingw32uwp-clang++ --version | head -1 ) \
+      || echo "WARNING: Xbox toolchain not installed; native Xbox builds will be unavailable"; fi \
+ && rm -rf /var/lib/apt/lists/* \
  && npm install -g --no-audit --no-fund opencode-ai@${OPENCODE_VERSION} \
  && if [ "$AGENT_REA" = "1" ]; then \
       ( node -e 'const [a,b,c]=process.versions.node.split(".").map(Number);process.exit(a>22||(a===22&&(b>23||(b===23&&c>=4)))?0:1)' \
@@ -63,6 +83,8 @@ COPY vellur-screenshot /usr/local/bin/vellur-screenshot
 COPY vellur-image /usr/local/bin/vellur-image
 COPY nova-rea-mcp /usr/local/bin/nova-rea-mcp
 COPY nova-browser-check /usr/local/bin/nova-browser-check
+COPY nova-xbox /usr/local/bin/nova-xbox
+COPY xbox /usr/local/share/nova/xbox
 COPY skills /usr/local/share/nova/skills
 USER 10002
 WORKDIR /work

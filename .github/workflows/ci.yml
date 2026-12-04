@@ -51,9 +51,21 @@ jobs:
           node "$(npm root -g)/playwright-core/cli.js" install --with-deps --only-shell chromium
         env:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/pw-browsers
+      - name: Native Xbox toolchain (same pins as the agent image; docs/XBOX.md)
+        # tests/test_xbox.py compiles FIRST CONTACT for Xbox (x64 UWP), audits the executable and packages it.
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends glslang-tools >/dev/null
+          f=llvm-mingw-20261117-ucrt-ubuntu-22.04-x86_64
+          curl -fsSL --retry 3 -o /tmp/lm.tar.xz https://github.com/mstorsjo/llvm-mingw/releases/download/20261117/$f.tar.xz
+          echo "e7a15a49a2ea95e9f3d8a9d0cfabe5052a4b10fb4777cc54de5a8c27b64bb701  /tmp/lm.tar.xz" | sha256sum -c -
+          tar -xJf /tmp/lm.tar.xz -C "$RUNNER_TEMP" && mv "$RUNNER_TEMP/$f" "$RUNNER_TEMP/llvm-mingw" && rm /tmp/lm.tar.xz
+          "$RUNNER_TEMP/llvm-mingw/bin/x86_64-w64-mingw32uwp-clang++" --version | head -1
       - name: Controller, agent and dashboard tests
         run: cd autopilot && python -m pytest -q
         env:
+          NOVA_XBOX_TOOLCHAIN: ${{ runner.temp }}/llvm-mingw
+          NOVA_XBOX_REQUIRED: "1"
           DO_NOT_TRACK: "1"
           IMPECCABLE_NO_TELEMETRY: "1"
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/pw-browsers
@@ -61,7 +73,7 @@ jobs:
         run: |
           bash -n install.sh bin/vac bin/vac-autoupdate dev/preview.sh dev/test.sh dev/env.sh
           sh -n agent/nova-rea-mcp
-          python -m py_compile agent/runner.py agent/vellur-screenshot agent/vellur-image dev/preview_server.py dev/rea_e2e.py dev/workflow_e2e.py
+          python -m py_compile agent/runner.py agent/vellur-screenshot agent/vellur-image agent/nova-xbox dev/preview_server.py dev/rea_e2e.py dev/workflow_e2e.py autopilot/app/static/xbox-relay/nova_xbox_relay.py
       - name: Publish installable React build
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:

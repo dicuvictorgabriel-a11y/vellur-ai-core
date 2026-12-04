@@ -164,14 +164,53 @@ def parse_acceptance(text: str) -> dict:
 
 
 def verify_spec(checklist: dict, claims: dict, tools: bool, previous: Optional[dict] = None,
-                design: bool = False, operability: Optional[dict] = None) -> dict:
+                design: bool = False, operability: Optional[dict] = None, xbox: Optional[dict] = None) -> dict:
     cites = [{"id": cid, **c} for cid, cl in claims.items() for c in cl["cites"]]
     needs = checklist.get("needs", {})
-    spec = {"browser": bool(needs.get("browser")) or bool(operability), "responsive": True, "tests": True, "syntax": True,
-            "tools": tools, "design": design, "cites": cites[:120], "previous": previous or {}}
+    spec = {"browser": (bool(needs.get("browser")) or bool(operability)) and not xbox, "responsive": True,
+            "tests": True, "syntax": True, "tools": tools, "design": design, "cites": cites[:120],
+            "previous": previous or {}}
     if operability:
         spec["operability"] = operability
+    if xbox:            # native Xbox game (docs/XBOX.md): NOVA's own build instead of a browser page
+        spec["xbox"] = {"build_number": int(xbox.get("build_number") or 0)}
     return spec
+
+
+def _xbox_checks(xf: Optional[dict]) -> list:
+    """Native build facts → checks. They prove tests, compilation, PE rules and package structure; never execution on
+    the console (that is the deployment's and the owner's part, tracked separately in app/xbox.py)."""
+    if xf is None:
+        return [_check("xbox_build", "Native Xbox build (run by NOVA)", "missing", "the native build was not run")]
+    if not xf.get("ran"):
+        status = "unavailable" if xf.get("unavailable") else "failed"
+        return [_check("xbox_build", "Native Xbox build (run by NOVA)", status, xf.get("reason", ""))]
+    out = []
+    t = xf.get("tests") or {}
+    if t.get("ran"):
+        out.append(_check("xbox_tests", "Headless gameplay tests (run by NOVA)", "passed" if t.get("ok") else "failed",
+                          f"{t.get('passed')}/{t.get('total')} checks passed" if t.get("ok")
+                          else (t.get("log") or t.get("error") or "")[-500:]))
+    elif t.get("ok") is False:
+        out.append(_check("xbox_tests", "Headless gameplay tests (run by NOVA)", "failed",
+                          f"{t.get('stage', 'tests')}: " + (t.get("log") or t.get("error") or "")[-500:]))
+    else:
+        out.append(_check("xbox_tests", "Headless gameplay tests (run by NOVA)", "missing",
+                          t.get("detail") or "the game has no headless tests (tests/*.cpp using nova/sim.h)"))
+    b = xf.get("build") or {}
+    stage = b.get("stage", "")
+    compiled = b.get("ok") or stage in ("audit", "package")
+    out.append(_check("xbox_build", "Native x64 UWP compile and link", "passed" if compiled else "failed",
+                      b.get("compiler", "") if compiled else f"{stage}: {b.get('error', '')} {b.get('log', '')[-400:]}"))
+    if compiled:
+        a = b.get("audit") or {}
+        out.append(_check("xbox_audit", "Executable rules (x64, AppContainer, UWP imports)",
+                          "passed" if a.get("ok") else "failed",
+                          f"{len(a.get('dlls') or [])} allowed DLLs" if a.get("ok") else "; ".join(a.get("problems") or [])))
+        out.append(_check("xbox_package", "Package structure (openappx inspect)", "passed" if b.get("ok") else "failed",
+                          f"{xf.get('package')} · {b.get('version')} · {b.get('package_bytes', 0) // 1024} KiB (unsigned)"
+                          if b.get("ok") else f"{b.get('error', '')}"))
+    return out
 
 
 def _check(cid: str, label: str, status: str, detail: str = "", mandatory: bool = True) -> dict:
@@ -179,7 +218,7 @@ def _check(cid: str, label: str, status: str, detail: str = "", mandatory: bool 
 
 
 def judge(checklist: dict, claims: dict, facts: dict, claim: str, tools: bool = False, design: bool = False,
-          operability: Optional[dict] = None) -> dict:
+          operability: Optional[dict] = None, xbox: bool = False) -> dict:
     """Delivery verdict from trusted facts. statuses: passed | failed | missing | unavailable | skipped | warning."""
     checks: list[dict] = []
     needs = checklist.get("needs", {})
@@ -211,7 +250,9 @@ def judge(checklist: dict, claims: dict, facts: dict, claim: str, tools: bool = 
         else:
             checks.append(_check("tests", "Project tests (run by NOVA)", "skipped", tests.get("reason", ""), mandatory=False))
 
-    browser_needed = bool(needs.get("browser")) or web_changed
+    browser_needed = (bool(needs.get("browser")) and not xbox) or web_changed
+    if xbox:
+        checks.extend(_xbox_checks(facts.get("xbox")))
     br = facts.get("browser")
     if browser_needed:
         if br is None and "browser" in (facts.get("reused") or []):
