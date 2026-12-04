@@ -231,6 +231,7 @@ export function NewRequest() {
   const [base, setBase] = useState("");
   const [branchManual, setBranchManual] = useState(false);
   const [branches, setBranches] = useState<AgentBranches | null>(null);
+  const [branchAsked, setBranchAsked] = useState(false);
   const [branchLoading, setBranchLoading] = useState(false);
   const [model, setModel] = useState("vellur-coder");
   const [modelTouched, setModelTouched] = useState(false);
@@ -280,6 +281,7 @@ export function NewRequest() {
   }, [agent, projects.data, repoTouched, repo]);
 
   useEffect(() => {
+    if (!branchAsked) return;
     if (!/^[^/\s]+\/[^/\s]+$/.test(repo)) {
       setBranches(null);
       return;
@@ -297,7 +299,7 @@ export function NewRequest() {
       active = false;
       window.clearTimeout(timer);
     };
-  }, [repo]);
+  }, [repo, branchAsked]);
 
   // REA's availability is asked for only when the owner picks an analysis request.
   const analysis = rtype === "analysis";
@@ -524,6 +526,7 @@ export function NewRequest() {
               <Select
                 id="task-base"
                 labelText="Base branch"
+                onFocus={() => setBranchAsked(true)}
                 value={branchManual ? "__manual__" : base}
                 onChange={(e) => {
                   if (e.target.value === "__manual__") {
@@ -1100,12 +1103,12 @@ export function PreviewPane({ id, shots, shotSrc, onZoom }: { id: number; shots:
   const [error, setError] = useState("");
   const [key, setKey] = useState(0);
   const [device, setDevice] = useState<"desktop" | "tablet" | "phone">("desktop");
-  const load = async () => {
+  const load = async (fresh = false) => {
     setLoading(true);
     setError("");
     try {
       setPreview(await api.taskPreview(id));
-      setKey((k) => k + 1);
+      if (fresh) setKey((k) => k + 1);
     } catch (reason) {
       setPreview(null);
       setError(errorMessage(reason));
@@ -1120,6 +1123,9 @@ export function PreviewPane({ id, shots, shotSrc, onZoom }: { id: number; shots:
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
   const web = Boolean(preview && WEB_PREVIEW.has(String(preview.mode)) && preview.url);
+  const previewUrl = preview?.url
+    ? (String(preview.url).startsWith("/autopilot/") ? String(preview.url).slice("/autopilot/".length) : String(preview.url))
+    : "";
   const root = String(preview?.root || "");
   const command = String(preview?.command || "");
   const log = String(preview?.log || "").trim();
@@ -1131,10 +1137,10 @@ export function PreviewPane({ id, shots, shotSrc, onZoom }: { id: number; shots:
       <section className="n-panel ws-card" data-testid="preview-pane">
         <div className="nova-sectiontitle">
           <h2>Live preview</h2>
-          {web ? <span><a href={preview!.url} target="_blank" rel="noreferrer">Open in new tab ↗</a></span> : null}
+          {web ? <span><a href={previewUrl} target="_blank" rel="noreferrer">Open in new tab ↗</a></span> : null}
         </div>
         <div className="ws-preview-bar">
-          <button type="button" className="n-btn is-sm" disabled={loading} onClick={() => void load()}>
+          <button type="button" className="n-btn is-sm" disabled={loading} onClick={() => void load(true)}>
             {preview ? <Renew size={16} /> : <Play size={16} />} {loading ? "Checking…" : preview ? "Reload preview" : "Start preview"}
           </button>
           {web ? (
@@ -1149,7 +1155,7 @@ export function PreviewPane({ id, shots, shotSrc, onZoom }: { id: number; shots:
         {error ? <InlineNotification kind="error" lowContrast title="Preview could not start" subtitle={error} hideCloseButton /> : null}
         {web ? (
           <div className="ws-frame-wrap">
-            <iframe key={`w${key}`} className="nova-preview-frame ws-frame" style={width ? { maxInlineSize: `${width}px` } : undefined} src={preview!.url} title="Task preview" sandbox="allow-scripts allow-forms allow-popups allow-modals allow-pointer-lock" />
+            <iframe key={`w${key}`} className="nova-preview-frame ws-frame" style={width ? { maxInlineSize: `${width}px` } : undefined} src={previewUrl} title="Task preview" sandbox="allow-scripts allow-forms allow-popups allow-modals allow-pointer-lock" />
           </div>
         ) : null}
         {web && preview?.mode === "command" ? (
@@ -1159,7 +1165,7 @@ export function PreviewPane({ id, shots, shotSrc, onZoom }: { id: number; shots:
           <details className="ws-preview-log"><summary>Preview server log</summary><pre>{log}</pre></details>
         ) : null}
         {preview?.mode === "model" ? (
-          <iframe key={`m${key}`} className="nova-preview-frame nova-preview-3d ws-frame" src={`/autopilot/3d/?task=${id}&embed=1`} title="3D Studio preview" sandbox="allow-scripts allow-same-origin allow-downloads allow-popups allow-modals" />
+          <iframe key={`m${key}`} className="nova-preview-frame nova-preview-3d ws-frame" src={`3d/?task=${id}&embed=1`} title="3D Studio preview" sandbox="allow-scripts allow-same-origin allow-downloads allow-popups allow-modals" />
         ) : null}
         {preview?.mode === "none" ? <p className="n-empty-line">There is no web page to show ({preview.why || "nothing found"}). Ask the agent for a page or a preview HTML file.</p> : null}
         {preview && !web && !["model", "none"].includes(String(preview.mode)) ? (

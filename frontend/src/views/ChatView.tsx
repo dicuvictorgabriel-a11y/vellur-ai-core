@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { InlineNotification } from "@carbon/react";
-import { Add, Attachment, Bot, Close, Copy, Edit, Menu, Save, Send, StopFilled, TrashCan } from "@carbon/icons-react";
+import { Add, Attachment, Bot, Chat, Close, Copy, Edit, Menu, Save, Send, StopFilled, TrashCan } from "@carbon/icons-react";
 import { api, streamChat, uploadAttachment } from "../api/client";
 import type { Attachment as AttachmentInfo, ChatMessage, ConversationSummary } from "../api/types";
 import { Lightbox } from "../components/Lightbox";
@@ -125,11 +125,12 @@ export function ChatView({ route }: { route: Route }) {
     return q ? list.filter((item) => item.title.toLowerCase().includes(q)) : list;
   }, [list, filter]);
 
-  const createConversation = async () => {
+  const createConversation = async (seed = "") => {
     try {
       const created = await api.newConversation({ model: "vellur-chat" });
       conversations.reload();
       setSelected(created.id);
+      if (seed) setDraft(seed);
       navigate(`chat/${created.id}`);
       window.setTimeout(() => inputRef.current?.focus(), 50);
     } catch (reason) {
@@ -270,9 +271,22 @@ export function ChatView({ route }: { route: Route }) {
         {selected == null && route.param !== "new" ? (
           <div className="ch-welcome">
             {identity.seed ? <Pearl seed={identity.seed} className="ch-welcome-orb" /> : null}
+            <span className="n-eyebrow">NOVA Chat</span>
             <h2>What are we working on?</h2>
-            <p>Think an idea through here. When it is ready, turn the conversation into a request in one step.</p>
+            <p>Think an idea through here. When the shape is clear, turn the conversation into a request and NOVA builds it.</p>
             <button type="button" className="n-btn is-primary" onClick={() => void createConversation()}><Add size={16} /> New conversation</button>
+            <div className="ch-suggest" aria-label="Conversation starters">
+              {[
+                "Review the last change and tell me what could break.",
+                "Turn this rough idea into a clear build request.",
+                "Explain how NOVA verifies a completed task.",
+              ].map((seed) => (
+                <button key={seed} type="button" className="ch-suggest-item" onClick={() => void createConversation(seed)}>
+                  <span>{seed}</span>
+                  <Chat size={15} aria-hidden="true" />
+                </button>
+              ))}
+            </div>
           </div>
         ) : detailLoading && !detail ? (
           <Loading label="Loading messages" />

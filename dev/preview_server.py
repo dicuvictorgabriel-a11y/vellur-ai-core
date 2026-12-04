@@ -236,6 +236,17 @@ class AsOwner:
         await self.app(dict(scope, headers=headers), receive, marked_send)
 
 
+def demo_github(req: httpx.Request) -> httpx.Response:
+    """The preview has no GitHub token; answer the read-only repo/branch lookups its demo project needs."""
+    path = req.url.path.rstrip("/")
+    if path == "/repos/demo/project/branches":
+        return httpx.Response(200, json=[{"name": "main"}, {"name": "nova/demo-preview"}])
+    if path == "/repos/demo/project":
+        return httpx.Response(200, json={"full_name": "demo/project", "default_branch": "main", "private": True,
+                                         "permissions": {"pull": True, "push": True, "admin": False, "maintain": True}})
+    return httpx.Response(403)
+
+
 async def main() -> None:
     ctrl = build()
     ctrl.env = replace(ctrl.env, agent_runner_url="http://demo.invalid", agent_runner_secret="preview-only-runner-secret-000")
@@ -245,7 +256,7 @@ async def main() -> None:
     configure_demo(ctrl, router)
     runner = DemoRunner()
     manager = AgentManager(ctrl, router, runner_transport=httpx.MockTransport(runner.handler),
-                           github_transport=httpx.MockTransport(lambda req: httpx.Response(403)), poll_seconds=0.5)
+                           github_transport=httpx.MockTransport(demo_github), poll_seconds=0.5)
     real_auth = os.environ.get("PREVIEW_REAL_AUTH") == "1"
     if real_auth:
         Auth(ctrl.db).set_password(os.environ.get("PREVIEW_AUTH_PASSWORD") or "preview-temporary-password", True)

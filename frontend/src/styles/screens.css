@@ -427,7 +427,7 @@
   .ch-del { opacity: 1; }
 }
 @media (max-width: 671px) {
-  .ch { block-size: calc(100dvh - 4rem - env(safe-area-inset-top)); margin: -1rem -1rem 0; }
+  .ch { block-size: calc(100dvh - 4rem - env(safe-area-inset-top)); margin: -1rem -0.9rem 0; }
   .ch-main { padding-inline: 0.75rem; }
   .ch-head { padding-block: 0.5rem; }
   .ch-totask span { display: none; }

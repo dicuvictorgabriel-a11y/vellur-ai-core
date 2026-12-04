@@ -8,6 +8,7 @@ export function createSceneStudio(ctx) {
   const studio = {
     scenes: [],
     presets: {},
+    initialRecord: null,
     activeRecord: null,
     dirty: false,
     lightsGroup: null,
@@ -254,6 +255,7 @@ export function createSceneStudio(ctx) {
     try {
       const data = await api('studio3d/scenes');
       studio.scenes = Array.isArray(data.scenes) ? data.scenes : [];
+      studio.initialRecord = data.first_scene || null;
       studio.presets = data.presets || {};
       renderSceneList();
       return studio.scenes;
@@ -262,9 +264,9 @@ export function createSceneStudio(ctx) {
     }
   }
 
-  async function openScene(sceneId) {
+  async function openScene(sceneId, knownRecord = null) {
     try {
-      const rec = await api(`studio3d/scenes/${encodeURIComponent(sceneId)}`);
+      const rec = knownRecord || await api(`studio3d/scenes/${encodeURIComponent(sceneId)}`);
       renderRecord(rec, false);
       setStatusNote(`Loaded "${rec.title}" (v${rec.version}).`);
       return rec;
@@ -541,6 +543,7 @@ export function createSceneStudio(ctx) {
     switchTab,
     refreshScenes,
     openScene,
+    initialRecord: () => studio.initialRecord,
     createFromPrompt,
     populateInspector,
     saveSnapshotAndDownload,

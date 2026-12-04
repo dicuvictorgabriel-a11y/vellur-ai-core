@@ -110,6 +110,7 @@ export function Catalog({
           <div key={group.key} className="nova-catalog-group">
             <h3 className="nova-subhead">{group.title}</h3>
             <p className="nova-note">{group.note}</p>
+            <div className="nova-table-wrap">
             <table className="nova-table">
               <thead>
                 <tr>
@@ -149,6 +150,7 @@ export function Catalog({
                 ))}
               </tbody>
             </table>
+            </div>
           </div>
         );
       })}

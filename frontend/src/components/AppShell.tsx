@@ -7,6 +7,7 @@ import {
   ColorPalette,
   Cube,
   Logout,
+  Menu,
   Meter,
   ModelAlt,
   Task,
@@ -65,7 +66,11 @@ export function routeLabel(name: string): string {
 }
 
 function readRailCookie(): boolean {
-  return /(?:^|; )nova_rail=collapsed/.test(document.cookie);
+  try {
+    return /(?:^|; )nova_rail=collapsed/.test(document.cookie);
+  } catch {
+    return false;
+  }
 }
 
 export function BrandMark({ size = 28 }: { size?: number }) {
@@ -97,6 +102,7 @@ export function AppShell({ route, children }: { route: Route; children: ReactNod
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(readRailCookie);
   const [sheet, setSheet] = useState<"" | "new">("");
+  const [railOpen, setRailOpen] = useState(false);
 
   const savedMaterial = live.status?.settings?.ui_material;
   useEffect(() => {
@@ -116,11 +122,16 @@ export function AppShell({ route, children }: { route: Route; children: ReactNod
   }, []);
 
   useEffect(() => setSheet(""), [route.path]);
+  useEffect(() => setRailOpen(false), [route.path]);
 
   const toggleRail = () => {
     const next = !collapsed;
     setCollapsed(next);
-    document.cookie = `nova_rail=${next ? "collapsed" : "open"}; path=/; max-age=31536000; samesite=lax`;
+    try {
+      document.cookie = `nova_rail=${next ? "collapsed" : "open"}; path=/; max-age=31536000; samesite=lax`;
+    } catch {
+      /* sandboxed previews have no cookie access */
+    }
   };
 
   const tasks = live.agent?.tasks ?? [];
@@ -151,8 +162,8 @@ export function AppShell({ route, children }: { route: Route; children: ReactNod
   );
 
   return (
-    <div className={`n-shell${collapsed ? " is-collapsed" : ""}`}>
-      <a className="n-skip" href="#main-content" onClick={(e) => { e.preventDefault(); document.getElementById("main-content")?.focus(); }}>
+    <div className={`n-shell${collapsed ? " is-collapsed" : ""}${railOpen ? " is-rail-open" : ""}`}>
+      <a className="n-skip" href="#main-content" onClick={(e) => { e.preventDefault(); const main = document.getElementById("main-content"); if (main) requestAnimationFrame(() => main.focus()); }}>
         Skip to content
       </a>
       <aside className="n-rail n-shell-rail" aria-label="NOVA navigation">
@@ -163,7 +174,32 @@ export function AppShell({ route, children }: { route: Route; children: ReactNod
         <nav className="n-nav">
           <div className="n-nav-group">{NAV.map(navLink)}</div>
         </nav>
+        {(live.tickets?.tickets ?? []).length > 0 ? (
+          <div className="n-rail-recent">
+            <span className="n-eyebrow">Recent</span>
+            <nav aria-label="Recent requests">
+              {(live.tickets?.tickets ?? []).slice(0, 3).map((t) => (
+                <a key={t.id} href={`#/desk/${t.id}`} className="n-rail-recent-item">
+                  <span className="n-rail-recent-num">{t.number}</span>
+                  <span className="n-rail-recent-title">{t.title || t.description || "Untitled request"}</span>
+                  <span className={`n-rail-recent-dot is-${t.status}`} aria-hidden="true" />
+                </a>
+              ))}
+            </nav>
+          </div>
+        ) : null}
+        {running > 0 ? (
+          <a className="n-rail-now" href="#/desk" title="Open the running executions">
+            <span className="n-eyebrow">In flight</span>
+            <strong>{tasks.find((t) => RUNNING_STATES.has(String(t.state)))?.title || `${running} execution${running === 1 ? "" : "s"}`}</strong>
+            <small>{running} running now</small>
+          </a>
+        ) : null}
         <div className="n-rail-foot">
+          <a href="#/themes" className="n-nav-item" aria-label="Open Theme Studio" title="Theme Studio">
+            <span className="n-nav-icon"><ColorPalette /></span>
+            <span className="n-nav-label">Theme Studio</span>
+          </a>
           <a
             href="#/settings"
             className={`n-nav-item${inAdmin ? " is-active" : ""}`}
@@ -173,19 +209,20 @@ export function AppShell({ route, children }: { route: Route; children: ReactNod
             <span className="n-nav-icon"><SettingsAdjust /></span>
             <span className="n-nav-label">Settings</span>
           </a>
-          <a href="#/infra" className="n-system" title={systemText}>
+          <a href="#/infra" className="n-system" title={systemText} aria-label={`System ${systemText.toUpperCase()}`}>
             <span className={`n-dot ${systemTone}`} />
             <span className="n-system-text">
               <strong>System</strong>
               <small>{systemText}</small>
             </span>
           </a>
-          <button type="button" className="n-rail-toggle" onClick={toggleRail} aria-label={collapsed ? "Expand navigation" : "Collapse navigation"}>
+          <button type="button" className="n-rail-toggle" onClick={() => { if (railOpen) setRailOpen(false); else toggleRail(); }} aria-label={railOpen || !collapsed ? "Collapse navigation" : "Expand navigation"}>
             {collapsed ? <ChevronRight size={16} /> : <ChevronLeft size={16} />}
             <span className="n-nav-label">Collapse</span>
           </button>
         </div>
       </aside>
+      {railOpen ? <button type="button" className="n-rail-backdrop" aria-label="Close navigation" onClick={() => setRailOpen(false)} /> : null}
 
       <div className="n-stage">
         <header className="n-topbar">
@@ -193,10 +230,24 @@ export function AppShell({ route, children }: { route: Route; children: ReactNod
             <BrandMark size={24} />
           </a>
           <span className="n-topbar-title">{routeLabel(route.name)}</span>
+          <div className="n-topbar-context">
+            <span className="n-context-mark">NOVA</span>
+            <span className="n-context-sep" />
+            <strong>{routeLabel(route.name)}</strong>
+          </div>
           <button type="button" className="n-search" onClick={() => setPaletteOpen(true)} aria-label="Search and commands (Ctrl K)">
             <Search size={16} />
             <span>Search requests, conversations, settings…</span>
             <kbd>⌘K</kbd>
+          </button>
+          <button
+            type="button"
+            className="n-btn is-ghost is-icon n-show-phone"
+            onClick={() => setRailOpen(true)}
+            aria-label="Open navigation"
+            aria-expanded={railOpen}
+          >
+            <Menu size={18} />
           </button>
           <div className="n-topbar-actions">
             <button type="button" className="n-btn is-ghost is-icon n-hide-phone" onClick={() => navigate("themes")} aria-label="Open Theme Studio">

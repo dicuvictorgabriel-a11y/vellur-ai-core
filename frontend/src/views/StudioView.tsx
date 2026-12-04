@@ -10,13 +10,13 @@ export function StudioView() {
         title="Scenes"
         description="The existing 3D Studio runs unchanged inside NOVA. It keeps its own scene API, editor and GLB export."
         actions={
-          <Button kind="ghost" renderIcon={Launch} onClick={() => window.open("/autopilot/3d/", "_blank", "noopener")}>
+          <Button kind="ghost" renderIcon={Launch} onClick={() => window.open("3d/", "_blank", "noopener")}>
             Open standalone
           </Button>
         }
       />
       <section className="nova-card nova-studio-frame">
-        <iframe src="/autopilot/3d/" title="NOVA 3D Studio" />
+        <iframe src="3d/" title="NOVA 3D Studio" />
       </section>
       <p className="nova-note">
         Embedded same-origin preview. The React shell supplies navigation, themes and login; the 3D editor itself remains the

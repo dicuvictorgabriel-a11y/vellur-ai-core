@@ -7,6 +7,7 @@ import "./styles/app.css";
 import "./styles/nova.css";
 import "./styles/shell.css";
 import "./styles/screens.css";
+import "./styles/renaissance.css";
 import { App } from "./App";
 import { AuthProvider } from "./auth";
 import { ThemeProvider } from "./theme";
