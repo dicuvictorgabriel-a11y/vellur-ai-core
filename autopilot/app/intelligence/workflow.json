@@ -364,7 +364,7 @@
   },
   "matching": "A specific ticket type (analysis, research, infrastructure, bug, 3d, creative) decides the class. Otherwise the first class whose keyword appears in the description or criteria wins, in the order below (simple also needs a short description); otherwise default_class.",
   "operability": {
-    "about": "Universal operability (docs/intelligence/OPERABILITY.md). Every browser check activates each visible control and observes its effect. The profile below adds device checks; the criteria become mandatory acceptance criteria of significant new visual applications.",
+    "about": "Universal operability (docs/intelligence/OPERABILITY.md). Every browser check activates each visible control and observes its effect. `profiles` documents the device checks app/workflow.py: operability() adds by scope; the criteria become mandatory acceptance criteria of significant new visual applications.",
     "viewport_keywords": [
       "3d",
       "three.js",

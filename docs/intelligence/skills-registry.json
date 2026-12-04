@@ -5,12 +5,7 @@
     {
       "id": "verification-before-completion",
       "category": "verification",
-      "source": {
-        "repo": "https://github.com/obra/superpowers",
-        "path": "skills/verification-before-completion",
-        "revision": "22f0b46",
-        "license": "MIT"
-      },
+      "source": {"repo": "https://github.com/obra/superpowers", "path": "skills/verification-before-completion", "revision": "22f0b46", "license": "MIT"},
       "integration": "direct reuse (vendored unchanged)",
       "listing_chars": 225,
       "activation": "every code-changing task",
@@ -20,12 +15,7 @@
     {
       "id": "systematic-debugging",
       "category": "debugging",
-      "source": {
-        "repo": "https://github.com/obra/superpowers",
-        "path": "skills/systematic-debugging",
-        "revision": "22f0b46",
-        "license": "MIT"
-      },
+      "source": {"repo": "https://github.com/obra/superpowers", "path": "skills/systematic-debugging", "revision": "22f0b46", "license": "MIT"},
       "integration": "direct reuse (vendored unchanged)",
       "listing_chars": 91,
       "activation": "bug fixes, failing tests, infrastructure problems",
@@ -35,12 +25,7 @@
     {
       "id": "test-driven-development",
       "category": "testing",
-      "source": {
-        "repo": "https://github.com/obra/superpowers",
-        "path": "skills/test-driven-development",
-        "revision": "22f0b46",
-        "license": "MIT"
-      },
+      "source": {"repo": "https://github.com/obra/superpowers", "path": "skills/test-driven-development", "revision": "22f0b46", "license": "MIT"},
       "integration": "direct reuse (vendored unchanged)",
       "listing_chars": 79,
       "activation": "bug fixes and features in projects that have a test runner",
@@ -50,12 +35,7 @@
     {
       "id": "writing-plans",
       "category": "planning",
-      "source": {
-        "repo": "https://github.com/obra/superpowers",
-        "path": "skills/writing-plans",
-        "revision": "22f0b46",
-        "license": "MIT"
-      },
+      "source": {"repo": "https://github.com/obra/superpowers", "path": "skills/writing-plans", "revision": "22f0b46", "license": "MIT"},
       "integration": "reuse with NOVA run rules (plan file .nova/plan.md, executed inline, no subagents)",
       "listing_chars": 84,
       "activation": "large tasks only (new applications, large features)",
@@ -65,11 +45,7 @@
     {
       "id": "nova-design",
       "category": "design",
-      "source": {
-        "repo": "this repository",
-        "path": "agent/skills/nova-design",
-        "license": "same as NOVA"
-      },
+      "source": {"repo": "this repository", "path": "agent/skills/nova-design", "license": "same as NOVA"},
       "integration": "NOVA skill (short synthesis of the sources below)",
       "listing_chars": 262,
       "activation": "every task that changes a visual interface",
@@ -79,11 +55,7 @@
     {
       "id": "nova-operability",
       "category": "operability",
-      "source": {
-        "repo": "this repository",
-        "path": "agent/skills/nova-operability",
-        "license": "same as NOVA"
-      },
+      "source": {"repo": "this repository", "path": "agent/skills/nova-operability", "license": "same as NOVA"},
       "integration": "NOVA skill (rules from WCAG 2.2, WAI-ARIA APG, web.dev Learn Design, Playwright emulation docs)",
       "listing_chars": 233,
       "activation": "every task that changes a visual interface",
@@ -93,12 +65,7 @@
     {
       "id": "frontend-design",
       "category": "design",
-      "source": {
-        "repo": "https://github.com/anthropics/skills",
-        "path": "skills/frontend-design",
-        "revision": "6e83444",
-        "license": "Apache-2.0"
-      },
+      "source": {"repo": "https://github.com/anthropics/skills", "path": "skills/frontend-design", "revision": "6e83444", "license": "Apache-2.0"},
       "integration": "direct reuse (vendored unchanged)",
       "listing_chars": 204,
       "activation": "new visual products and redesigns (not small UI changes)",
@@ -108,12 +75,7 @@
     {
       "id": "ui-ux-pro-max",
       "category": "design-knowledge",
-      "source": {
-        "repo": "https://github.com/nextlevelbuilder/ui-ux-pro-max-skill",
-        "path": ".claude/skills/ui-ux-pro-max",
-        "revision": "b37ebc7",
-        "license": "MIT"
-      },
+      "source": {"repo": "https://github.com/nextlevelbuilder/ui-ux-pro-max-skill", "path": ".claude/skills/ui-ux-pro-max", "revision": "b37ebc7", "license": "MIT"},
       "integration": "direct reuse (vendored; local CSV database + BM25 search script, Python stdlib only)",
       "listing_chars": 497,
       "activation": "new visual products and redesigns; targeted --domain queries for specific UX questions",
@@ -123,11 +85,7 @@
     {
       "id": "playwright-cli",
       "category": "browser",
-      "source": {
-        "repo": "https://github.com/microsoft/playwright-cli",
-        "package": "@playwright/cli@0.1.25",
-        "license": "Apache-2.0"
-      },
+      "source": {"repo": "https://github.com/microsoft/playwright-cli", "package": "@playwright/cli@0.1.25", "license": "Apache-2.0"},
       "integration": "direct reuse (installed by the CLI at image build)",
       "listing_chars": 83,
       "activation": "every visual task",
@@ -138,36 +96,17 @@
   "tools": [
     {
       "id": "impeccable-detect",
-      "source": {
-        "repo": "https://github.com/pbakaus/impeccable",
-        "package": "impeccable@4.13.2 (+ @impeccable/cli-linux-x64 engine)",
-        "license": "Apache-2.0"
-      },
+      "source": {"repo": "https://github.com/pbakaus/impeccable", "package": "impeccable@4.13.2 (+ @impeccable/cli-linux-x64 engine)", "license": "Apache-2.0"},
       "integration": "direct reuse: deterministic detector run by NOVA's quality gate and available to the agent as `impeccable detect --json`",
       "model_calls": 0,
       "notes": "Telemetry disabled with DO_NOT_TRACK=1 and IMPECCABLE_NO_TELEMETRY=1. The full Impeccable skill is not auto-loaded: its interview/subagent flow conflicts with unattended runs."
     }
   ],
   "rejected": [
-    {
-      "id": "using-superpowers",
-      "reason": "bootstrap that forces skill invocation on every message ('1% chance → must invoke'): costs a skill load per turn; NOVA selects skills per task instead"
-    },
-    {
-      "id": "brainstorming",
-      "reason": "asks the human one question at a time; NOVA has no human in the loop during a run. Replaced by the deterministic checklist + written assumptions"
-    },
-    {
-      "id": "subagent-driven-development / dispatching-parallel-agents",
-      "reason": "multiplies model calls; NOVA runs one session"
-    },
-    {
-      "id": "impeccable (full skill)",
-      "reason": "interview, decision page and subagents by design (AUTONOMY_DIRECTIVE_CHECK); its detector and craft floor are reused instead"
-    },
-    {
-      "id": "OpenSpec CLI",
-      "reason": "a second change-tracking system next to Service Desk tickets; methodology reused (persistent PRODUCT.md/DESIGN.md/AGENTS.md)"
-    }
+    {"id": "using-superpowers", "reason": "bootstrap that forces skill invocation on every message ('1% chance → must invoke'): costs a skill load per turn; NOVA selects skills per task instead"},
+    {"id": "brainstorming", "reason": "asks the human one question at a time; NOVA has no human in the loop during a run. Replaced by the deterministic checklist + written assumptions"},
+    {"id": "subagent-driven-development / dispatching-parallel-agents", "reason": "multiplies model calls; NOVA runs one session"},
+    {"id": "impeccable (full skill)", "reason": "interview, decision page and subagents by design (AUTONOMY_DIRECTIVE_CHECK); its detector and craft floor are reused instead"},
+    {"id": "OpenSpec CLI", "reason": "a second change-tracking system next to Service Desk tickets; methodology reused (persistent PRODUCT.md/DESIGN.md/AGENTS.md)"}
   ]
 }
