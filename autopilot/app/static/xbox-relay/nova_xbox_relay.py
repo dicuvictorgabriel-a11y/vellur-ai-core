@@ -160,7 +160,8 @@ class Console:
         out["reachable"] = True
         out["pin_ok"] = (fp == self.pin) if self.pin else None
         if self.pin and fp != self.pin:
-            out["detail"] = "the Device Portal certificate changed; nothing was sent to it (re-pair if this is expected)"
+            out["detail"] = (f"the Device Portal certificate changed (saved {self.pin[:12]}…, now {fp[:12]}…); nothing was "
+                             "sent to it. If you changed the console's Remote Access settings, run: nova_xbox_relay.py repin")
             return out
         try:
             info = self.get_json("/api/os/info")
@@ -331,6 +332,30 @@ def cmd_pair(a) -> int:
     return 0
 
 
+def cmd_repin(a) -> int:
+    """Trust the console's current Device Portal certificate after the owner confirms it (e.g. after Dev Home changes)."""
+    cfg = load_config()
+    c = cfg["console"]
+    fp = device_fingerprint(c["host"], int(c.get("port") or 11443))
+    print(f"Saved:   {c.get('pin_sha256') or '(none)'}")
+    print(f"Console: {fp}")
+    if fp == c.get("pin_sha256"):
+        print("Nothing to do: the console still has the saved certificate.")
+        return 0
+    if not a.yes and input("Trust the console's current certificate? Only on your home network. [y/N]: ").strip().lower() != "y":
+        print("Nothing changed.")
+        return 1
+    c["pin_sha256"] = fp
+    c.pop("identity", None)
+    diag = Console(cfg).diagnose()
+    if diag.get("auth") == "ok" and diag.get("machine_name"):
+        c["identity"] = {"machine_name": diag["machine_name"]}
+    save_config(cfg)
+    print(f"Saved. Console: {diag.get('machine_name') or '?'} — {diag.get('detail') or 'Device Portal answered'}")
+    print("Restart the relay so it uses it (Stop-ScheduledTask / Start-ScheduledTask -TaskName 'NOVA Xbox relay').")
+    return 0
+
+
 def cmd_check(a) -> int:
     print(json.dumps(Console(load_config()).diagnose(), indent=1))
     return 0
@@ -369,10 +394,11 @@ def main(argv=None) -> int:
         p.add_argument(opt)
     p.add_argument("--port", type=int)
     sub.add_parser("check")
+    sub.add_parser("repin").add_argument("--yes", action="store_true", help="do not ask (only on your home network)")
     r = sub.add_parser("run")
     r.add_argument("--once", action="store_true")
     a = ap.parse_args(argv)
-    return {"pair": cmd_pair, "check": cmd_check, "run": cmd_run}[a.cmd](a)
+    return {"pair": cmd_pair, "check": cmd_check, "repin": cmd_repin, "run": cmd_run}[a.cmd](a)
 
 
 if __name__ == "__main__":

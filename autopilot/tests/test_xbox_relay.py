@@ -191,3 +191,16 @@ def test_pairing_explains_a_code_typed_as_the_address(relay):
     assert relay.nova_address("ai.example.com") == ("https://ai.example.com", "")
     assert relay.nova_address("https://ai.example.com/") == ("https://ai.example.com", "")
     assert relay.nova_address("http://ai.example.com")[0] == ""
+
+
+def test_repin_trusts_the_current_certificate_only_when_confirmed(relay, portal, monkeypatch):
+    config(relay, portal, "t", pin="0" * 64)
+    monkeypatch.setattr("builtins.input", lambda *_: "n")
+    assert relay.cmd_repin(SimpleNamespace(yes=False)) == 1
+    assert relay.load_config()["console"]["pin_sha256"] == "0" * 64
+    monkeypatch.setattr("builtins.input", lambda *_: "y")
+    assert relay.cmd_repin(SimpleNamespace(yes=False)) == 0
+    cfg = relay.load_config()
+    assert cfg["console"]["pin_sha256"] == relay.device_fingerprint("127.0.0.1", portal.port)
+    assert cfg["console"]["identity"] == {"machine_name": "XBOX"}
+    assert relay.Console(cfg).diagnose()["pin_ok"] is True
