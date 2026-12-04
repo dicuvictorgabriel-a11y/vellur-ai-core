@@ -23,6 +23,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import socket
 import ssl
 import sys
@@ -279,12 +280,36 @@ def cycle(nova: Nova, cfg: dict, console_factory=Console) -> tuple[int, list]:
     return int(reply.get("poll_interval") or 10), results
 
 
+PAIRING_CODE = re.compile(r"^[0-9A-Fa-f]{4}(-?[0-9A-Fa-f]{4}){2}$")
+
+
+def nova_address(text: str) -> tuple[str, str]:
+    """(url, problem): the NOVA address as typed, with https:// added to a bare host name."""
+    text = text.strip().rstrip("/")
+    if PAIRING_CODE.match(text):
+        return "", "That is the pairing code; it is asked next. First type NOVA's web address (e.g. https://ai.example.com)."
+    if text.lower().startswith("http://"):
+        return "", "NOVA must be reached over https://"
+    if text and "://" not in text and "." in text and " " not in text:
+        text = "https://" + text
+    if not text.lower().startswith("https://") or "." not in text:
+        return "", "Type NOVA's web address, the one you open in the browser (e.g. https://ai.example.com)."
+    return text, ""
+
+
 def cmd_pair(a) -> int:
-    url = (a.nova or input("NOVA address (e.g. https://ai.example.com): ")).strip().rstrip("/")
-    if not url.startswith("https://"):
-        print("NOVA must be reached over https://")
+    url, problem = nova_address(a.nova) if a.nova else ("", "")
+    for _ in range(0 if a.nova else 3):
+        url, problem = nova_address(input("NOVA address, as in your browser (e.g. https://ai.example.com): "))
+        if url:
+            break
+        print(problem)
+    if not url:
+        print(problem or "No NOVA address given.")
         return 2
-    code = (a.code or input("Pairing code from NOVA (Settings → Xbox console): ")).strip()
+    code = (a.code or input("Pairing code from NOVA (Settings -> Xbox console -> Pair a relay): ")).strip().upper()
+    if re.fullmatch(r"[0-9A-F]{12}", code):
+        code = "-".join(code[i:i + 4] for i in (0, 4, 8))
     reply = Nova(url).request("POST", "/autopilot/api/xbox/relay/pair", {"code": code, "name": socket.gethostname()[:40]})
     c = reply.get("console") or {}
     host = (a.host or c.get("host") or input("Console address (Dev Home shows it, e.g. 192.168.1.134): ")).strip()
@@ -294,7 +319,7 @@ def cmd_pair(a) -> int:
     if c.get("pin_sha256") and c["pin_sha256"] != fp:
         print("This does not match the fingerprint saved in NOVA. Stopping: check the console address.")
         return 1
-    user = a.user or input("Device Portal username (set in Dev Home → Remote Access): ").strip()
+    user = a.user or input("Device Portal username (set in Dev Home -> Remote Access): ").strip()
     password = os.environ.get("NOVA_RELAY_DEVICE_PASSWORD") or getpass.getpass("Device Portal password (stays on this PC): ")
     cfg = {"nova": url, "token": seal(reply["token"]), "relay_id": reply["relay_id"],
            "console": {"host": host, "port": port, "pin_sha256": fp, "user": user, "password": seal(password)}}

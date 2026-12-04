@@ -183,3 +183,11 @@ async def test_relay_kit_download_is_owner_only_and_has_no_secrets(agents):
     names = zipfile.ZipFile(io.BytesIO(r.content)).namelist()
     assert sorted(names) == ["nova-xbox-relay/README.txt", "nova-xbox-relay/nova_xbox_relay.py",
                              "nova-xbox-relay/xbox-relay.ps1"]
+
+
+def test_pairing_explains_a_code_typed_as_the_address(relay):
+    """The owner typed the pairing code at the address prompt: the relay says so instead of a bare refusal."""
+    assert relay.nova_address("7DBD-8680-78FA")[1].startswith("That is the pairing code")
+    assert relay.nova_address("ai.example.com") == ("https://ai.example.com", "")
+    assert relay.nova_address("https://ai.example.com/") == ("https://ai.example.com", "")
+    assert relay.nova_address("http://ai.example.com")[0] == ""
