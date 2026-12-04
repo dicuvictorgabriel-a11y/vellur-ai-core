@@ -17,6 +17,16 @@
 7. UI: the "How NOVA set up this task" card; Settings → Agent tools switches.
 8. Tests, a real-process e2e, and these documents.
 
+## Done after (universal operability, OPERABILITY.md)
+
+1. Every browser check activates each visible control (desktop click, phone tap) and observes its effect; exports
+   must produce a valid file.
+2. Primary workspace, collapsible panels, rotation, touch gestures, hover-only and phone reach checks, chosen by
+   scope (`workflow.operability`).
+3. `.nova/controls.json`: control outcomes declared by the agent, executed by NOVA.
+4. Mandatory operability criteria for significant new visual apps; `nova-operability` skill; reuse-first run rule.
+5. Nine regression fixtures run with the real browser in CI.
+
 ## Lightweight, next
 
 | Item | Why | Cost |
@@ -25,6 +35,8 @@
 | **Measure W1–W8** (BENCHMARKS.md §3) on the owner's budget | Know whether B beats A before tuning more | Model credits, owner-approved |
 | **Owner design preferences** as their own setting (palette or fonts to prefer or avoid), inserted only on visual tasks | Today they go through the general Notes | Small |
 | **Classifier tuning from data:** log class, outcome and owner acceptance per task, and review misclassifications monthly | Improve without a model | Small |
+| **WebKit in the agent image** (`playwright install webkit`, about 90 MB) so the full matrix also runs Safari's engine | Catches Safari-only layout bugs; emulation only | Image size |
+| **Operability card in the task Overview**: per-device findings with NOVA's screenshots | Easier review of device failures | Small (UI) |
 | **"Design" card in the task Overview**, with detector findings grouped by file | Easier review | Small (UI) |
 
 ## Optional, advanced

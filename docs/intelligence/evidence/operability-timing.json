@@ -1,0 +1,120 @@
+{
+ "before (PR #54 check: 2 viewports, 5 clicks)": {
+  "seconds": 7.8,
+  "ok": true,
+  "viewports": [
+   "desktop",
+   "mobile"
+  ],
+  "phases_ms": {
+   "desktop": null,
+   "mobile": null
+  }
+ },
+ "ordinary page, no profile (control scan, 2 viewports)": {
+  "seconds": 23.1,
+  "ok": true,
+  "viewports": [
+   "desktop",
+   "mobile"
+  ],
+  "phases_ms": {
+   "desktop": {
+    "load": 2797,
+    "basics": 4,
+    "controls": 7325
+   },
+   "mobile": {
+    "load": 2707,
+    "basics": 0,
+    "reach": 5,
+    "controls": 9568
+   }
+  }
+ },
+ "visual small (baseline)": {
+  "seconds": 22.9,
+  "ok": true,
+  "viewports": [
+   "desktop",
+   "mobile"
+  ],
+  "phases_ms": {
+   "desktop": {
+    "load": 2762,
+    "basics": 3,
+    "controls": 7259
+   },
+   "mobile": {
+    "load": 2677,
+    "basics": 0,
+    "reach": 5,
+    "controls": 9588
+   }
+  }
+ },
+ "viewport app, small (baseline + workspace)": {
+  "seconds": 23.2,
+  "ok": true,
+  "viewports": [
+   "desktop",
+   "mobile"
+  ],
+  "phases_ms": {
+   "desktop": {
+    "load": 2820,
+    "basics": 8,
+    "controls": 7363
+   },
+   "mobile": {
+    "load": 2666,
+    "basics": 3,
+    "reach": 4,
+    "controls": 9620
+   }
+  }
+ },
+ "viewport app, significant (full matrix + workspace/orientation/touch)": {
+  "seconds": 36.1,
+  "ok": true,
+  "viewports": [
+   "desktop",
+   "mobile",
+   "laptop",
+   "tablet",
+   "mobile-landscape",
+   "narrow"
+  ],
+  "phases_ms": {
+   "desktop": {
+    "load": 2810,
+    "basics": 7,
+    "controls": 7288
+   },
+   "mobile": {
+    "load": 2672,
+    "basics": 4,
+    "reach": 6,
+    "touch": 3158,
+    "orientation": 2987,
+    "controls": 9585
+   },
+   "laptop": {
+    "load": 1763,
+    "basics": 3
+   },
+   "tablet": {
+    "load": 1718,
+    "basics": 3
+   },
+   "mobile-landscape": {
+    "load": 1686,
+    "basics": 4
+   },
+   "narrow": {
+    "load": 1645,
+    "basics": 3
+   }
+  }
+ }
+}

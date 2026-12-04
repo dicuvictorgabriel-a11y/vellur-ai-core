@@ -26,7 +26,7 @@ DEMO_BROWSER = {
     'id': 'browser', 'name': 'Browser verification', 'installed': True, 'version': 'chromium (preview simulation)',
     'transport': 'simulated in the preview: no browser process', 'doctor': None,
     'capabilities': [
-        {'id': 'verify', 'label': 'NOVA verification: pages, WebGL2, screenshots, mobile view, buttons', 'status': 'available', 'missing': '', 'dynamic': False},
+        {'id': 'verify', 'label': 'NOVA verification: pages, WebGL2, screenshots, every control on desktop and phone, rotation, touch', 'status': 'available', 'missing': '', 'dynamic': False},
         {'id': 'cli', 'label': 'playwright-cli for the agent (skill: playwright-cli)', 'status': 'available', 'missing': '', 'dynamic': False},
         {'id': 'axe', 'label': 'Accessibility checks (axe-core)', 'status': 'available', 'missing': '', 'dynamic': False},
     ],

@@ -327,6 +327,7 @@
       "small": {
         "skills": [
           "nova-design",
+          "nova-operability",
           "playwright-cli"
         ],
         "stages_add": []
@@ -334,6 +335,7 @@
       "full": {
         "skills": [
           "nova-design",
+          "nova-operability",
           "frontend-design",
           "ui-ux-pro-max",
           "playwright-cli"
@@ -360,5 +362,76 @@
     "agent_workflow_intelligence": "on by default; off sends the previous prompt and all installed skills",
     "agent_design_intelligence": "on by default; off removes the visual modifier"
   },
-  "matching": "A specific ticket type (analysis, research, infrastructure, bug, 3d, creative) decides the class. Otherwise the first class whose keyword appears in the description or criteria wins, in the order below (simple also needs a short description); otherwise default_class."
+  "matching": "A specific ticket type (analysis, research, infrastructure, bug, 3d, creative) decides the class. Otherwise the first class whose keyword appears in the description or criteria wins, in the order below (simple also needs a short description); otherwise default_class.",
+  "operability": {
+    "about": "Universal operability (docs/intelligence/OPERABILITY.md). Every browser check activates each visible control and observes its effect. The profile below adds device checks; the criteria become mandatory acceptance criteria of significant new visual applications.",
+    "viewport_keywords": [
+      "3d",
+      "three.js",
+      "threejs",
+      "webgl",
+      "canvas",
+      "editor",
+      "studio",
+      "viewport",
+      "visualizer",
+      "visualiser",
+      "map",
+      "maps",
+      "configurator",
+      "viewer",
+      "sculpt",
+      "modeling",
+      "modelling",
+      "scene",
+      "game",
+      "drawing",
+      "whiteboard",
+      "timeline"
+    ],
+    "profiles": {
+      "small": {
+        "matrix": "baseline",
+        "workspace": "viewport apps",
+        "orientation": false,
+        "touch": false
+      },
+      "full": {
+        "matrix": "full",
+        "workspace": "viewport apps",
+        "orientation": "viewport apps",
+        "touch": "viewport apps"
+      }
+    },
+    "criteria": [
+      {
+        "text": "Every visible control performs its intended function on desktop and on a phone: no dead buttons, no placeholder features, no simulated success messages",
+        "needs": [
+          "browser",
+          "interaction"
+        ]
+      },
+      {
+        "text": "All essential functionality is usable on a phone in portrait (390×844) with touch, without rotating the device or needing hover, right-click, the mouse wheel or keyboard shortcuts",
+        "needs": [
+          "browser",
+          "responsive",
+          "mobile_reach",
+          "hover"
+        ]
+      }
+    ],
+    "viewport_criteria": [
+      {
+        "text": "The primary workspace stays visible and operable on a phone in portrait and landscape (touch orbit/pan/zoom where they apply); secondary panels (HUD, inspector) can be collapsed and restored without losing state",
+        "needs": [
+          "browser",
+          "workspace",
+          "panels",
+          "orientation",
+          "touch"
+        ]
+      }
+    ]
+  }
 }

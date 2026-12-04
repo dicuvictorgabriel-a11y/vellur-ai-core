@@ -11,7 +11,7 @@ jobs:
     permissions:
       contents: write
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -42,11 +42,21 @@ jobs:
         env:
           DO_NOT_TRACK: "1"
           IMPECCABLE_NO_TELEMETRY: "1"
+      - name: Browser for the real verification tests (same pins as the agent image, no install scripts)
+        # tests/test_operability.py and test_quality.py run the real nova-browser-check on local fixtures.
+        run: |
+          npm install -g --no-audit --no-fund --ignore-scripts @playwright/cli@0.1.25 axe-core@4.14.1
+          PWV=$(node -p "require('$(npm root -g)/@playwright/cli/package.json').dependencies['playwright-core']")
+          npm install -g --no-audit --no-fund --ignore-scripts playwright-core@${PWV}
+          node "$(npm root -g)/playwright-core/cli.js" install --with-deps --only-shell chromium
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/pw-browsers
       - name: Controller, agent and dashboard tests
         run: cd autopilot && python -m pytest -q
         env:
           DO_NOT_TRACK: "1"
           IMPECCABLE_NO_TELEMETRY: "1"
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/pw-browsers
       - name: Shell and runner syntax
         run: |
           bash -n install.sh bin/vac bin/vac-autoupdate dev/preview.sh dev/test.sh dev/env.sh

@@ -12,6 +12,7 @@ These skills are installed in the agent image at `/usr/local/share/nova/skills`.
 | `frontend-design/` | https://github.com/anthropics/skills `skills/frontend-design` | `6e83444ffacecd38b93d1be8381967de84a427f6` | Apache-2.0 (`LICENSE.txt`) | none |
 | `ui-ux-pro-max/` | https://github.com/nextlevelbuilder/ui-ux-pro-max-skill `.claude/skills/ui-ux-pro-max` | `b37ebc7a00bbc9052216b908d6e6c12e869bc9c2` | MIT (`LICENSE`) | `scripts/tests/` removed |
 | `nova-design/` | this repository | — | same as NOVA | original synthesis; sources in docs/intelligence/DESIGN_RULES.md |
+| `nova-operability/` | this repository | — | same as NOVA | original synthesis; sources in docs/intelligence/OPERABILITY.md |
 
 `playwright-cli` is not in this folder. It is installed by `@playwright/cli` (Apache-2.0) when the image is built.
 

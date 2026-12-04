@@ -64,3 +64,32 @@ findings, axe serious count, and the owner's acceptance (yes/no plus one sentenc
 
 **Rule:** report a difference only if it repeats on at least 3 runs per side. Report cost per verified delivery, not
 per run.
+
+## 4. Universal operability overhead (2026-12-04, OPERABILITY.md)
+
+Measured locally. No model and no paid service was used.
+
+Prompt and listing: characters, before (PR #54) → after, from `workflow.prompt_section` and `quality.prompt_section`.
+
+| Task | Workflow section (once) | Skill listing (every request) | Checklist section (once) |
+|---|---|---|---|
+| Backend bug | 1 064 → 1 179 (+115) | 395 → 395 (+0) | 584 → 584 (+0) |
+| Small UI change | 1 141 → 1 528 (+387) | 570 → 803 (+233) | 759 → 759 (+0) |
+| New website | 1 279 → 1 666 (+387) | 1 355 → 1 588 (+233) | 761 → 1 159 (+398, 2 criteria) |
+| 3D studio | 1 297 → 1 755 (+458) | 1 271 → 1 504 (+233) | 784 → 1 427 (+643, 3 criteria) |
+
+Browser check on the good fixture (Chromium 153 headless shell, SwiftShader, 4 CPUs, `wait_ms` 2.5 s;
+`evidence/operability-timing.json`):
+
+| Profile | Seconds | Phases |
+|---|---|---|
+| Before (PR #54: 2 viewports, up to 5 clicks) | 7.8 | — |
+| Any web page, control scan (desktop + phone) | 23.1 | load 2.8 + 2.7, controls 7.3 (desktop) + 9.6 (phone) |
+| Visual small (baseline) | 22.9 | same |
+| Viewport app, small (+ workspace, panels) | 23.2 | workspace and panels < 0.1 s |
+| Viewport app, significant (6 viewports + touch + orientation) | 36.1 | touch 3.2, orientation 3.0, 4 extra viewports about 1.7 each |
+
+- Regression suite: `tests/test_operability.py` has 20 tests and runs the 9 regression fixtures plus 1 safety fixture,
+  3 browsers at a time. It took about 165 s locally.
+- A cost of about $0.30 per FORM-like benchmark is preserved, since the gate makes no model call. The only possible
+  extra spend is a correction run, and corrections are already bounded and budgeted.

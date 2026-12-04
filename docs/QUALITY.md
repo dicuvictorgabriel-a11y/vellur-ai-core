@@ -81,11 +81,15 @@ on a second capture where everything except `<canvas>` is hidden, so a HUD or a 
    - changed files;
    - `node --check` and `py_compile` on changed files;
    - the project's declared tests (`npm test` if deps are installed, `pytest` if available);
-   - for web work, `nova-browser-check` on the task preview (static or command mode) at 1280×800 and 390×844:
+   - for web work, `nova-browser-check` on the task preview (static or command mode) at 1440×900 and 390×844 (the
+     full 6-viewport matrix for significant visual work, docs/intelligence/OPERABILITY.md):
      - page errors, console errors and failed same-origin requests;
      - which canvas contexts the page created, and whether each canvas has visible pixels;
      - horizontal overflow;
-     - a click on up to 5 buttons;
+     - every visible control activated (click on desktop, tap on the phone) and its effect observed; exports must
+       produce a valid file (2026-12-04, replaces "a click on up to 5 buttons");
+     - for viewport apps: primary workspace, collapsible panels, rotation, touch gestures; hover-only controls;
+       controls declared by the agent in `.nova/controls.json`, executed by NOVA;
      - axe-core;
    - REA calls and evidence for analysis tasks.
 
@@ -95,8 +99,9 @@ on a second capture where everything except `<canvas>` is hidden, so a HUD or a 
    Checks whose inputs are unchanged since they passed are reused (fingerprint), not run again.
 4. **Judge** (`quality.judge`). Trusted facts decide the result; the agent's report can only *point* at evidence.
    - Each criterion ends as `verified` (a NOVA check covering it passed and the citation was found), `evidenced` (the
-     citation was found but no check covers it), `missing` (no claim, or the citation was not found) or `failed` (a
-     linked check failed, or the agent said not done or n/a on a mandatory criterion).
+     citation was found but no check covers it), `missing` (no claim, or the citation was not found), `failed` (a
+     linked check failed, or the agent said not done or n/a on a mandatory criterion) or `unverified` (a linked check
+     could not run, e.g. no browser: a blocker, never a correction; changed 2026-12-04, it used to be `failed`).
    - Delivery:
      - `failed` if any mandatory check or criterion fails;
      - `unverified` if a needed check could not run (no browser, or the preview did not start);
