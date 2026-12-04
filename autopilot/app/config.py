@@ -106,6 +106,8 @@ DEFAULT_SETTINGS: dict = {
     "agent_tools_rea_web": False,    # REA may run authorized web pages in an isolated browser (dynamic analysis)
     "agent_quality_gate": True,      # NOVA verifies every run itself (checks, tests, browser) before "completed"
     "agent_quality_corrections": 2,  # automatic correction runs when the verification fails (same session, 0–3)
+    "agent_workflow_intelligence": True,  # classify each request and give the agent only the skills it needs
+    "agent_design_intelligence": True,    # visual work gets design skills + NOVA's design detector (Impeccable)
     "agent_vision": False,           # the model behind the agent accepts images: it may open screenshots to inspect them
     "agent_visual_inspection": False,
     "agent_auto_screenshots": False,

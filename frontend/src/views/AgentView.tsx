@@ -22,7 +22,7 @@ import {
   Warning,
 } from "@carbon/icons-react";
 import { api, uploadAttachment } from "../api/client";
-import type { AgentBranches, AgentEvent, AgentReport, AgentTask, AgentToolsState, Attachment as AttachmentInfo, PreviewInfo, TaskQuality } from "../api/types";
+import type { AgentBranches, AgentEvent, AgentReport, AgentTask, AgentToolsState, Attachment as AttachmentInfo, PreviewInfo, TaskQuality, TaskWorkflow } from "../api/types";
 import { humanError, taskTitle } from "../attention";
 import { EvidencePane } from "../components/Evidence";
 import { Lightbox } from "../components/Lightbox";
@@ -809,6 +809,8 @@ export function Overview({
         </div>
       </section>
 
+      {task.workflow && "class" in task.workflow ? <WorkflowCard w={task.workflow as TaskWorkflow} /> : null}
+
       {task.quality && "delivery" in task.quality ? (
         <Verification q={task.quality as TaskQuality} running={RUNNING.has(s)} shotSrc={shotSrc} onZoom={onZoom} />
       ) : null}
@@ -886,6 +888,18 @@ const Q_DELIVERY: Record<string, string> = {
 };
 
 /** Compact verification summary. The agent's claim (Result card) and the owner's acceptance (the request) stay separate. */
+/** One quiet line: how NOVA set up the run (deterministic classification, no model call). */
+export function WorkflowCard({ w }: { w: TaskWorkflow }) {
+  const kind = [w.title, w.visual ? (w.scope === "full" ? "full design workflow" : "design rules") : "", w.large ? "large" : ""].filter(Boolean).join(" · ");
+  return (
+    <section className="n-panel ws-card" data-testid="task-workflow">
+      <div className="nova-sectiontitle"><h2>How NOVA set up this task</h2><span className="n-chip">{kind}</span></div>
+      <p className="ws-verify-note">Steps: {w.stages.join(" → ")}</p>
+      <p className="ws-verify-note">{w.skills.length ? `Skills given to the agent: ${w.skills.join(", ")}` : "No extra skills were needed."}</p>
+    </section>
+  );
+}
+
 export function Verification({ q, running, shotSrc, onZoom }: { q: TaskQuality; running: boolean; shotSrc: (n: string) => string; onZoom: (z: { url: string; caption: string }) => void }) {
   const failed = q.checks.filter((c) => ["failed", "missing"].includes(c.status));
   const passed = q.checks.filter((c) => c.status === "passed").length;

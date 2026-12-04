@@ -1,0 +1,139 @@
+"""NOVA workflow & design intelligence: classify a request and choose the agent's stages and skills.
+
+Deterministic (no model call, ~1 ms). Data lives in app/intelligence/workflow.json and skills-registry.json
+(docs/intelligence/). The result does three things:
+- adds one compact "How to work" section to the agent's first prompt (stages, the skills to load, NOVA's run rules);
+- tells the runner which native OpenCode skills to expose for this task (the others are not even listed);
+- marks visual work, so NOVA's quality gate also runs the design detector (Impeccable) on the changed files.
+"""
+from __future__ import annotations
+
+import functools
+import json
+import re
+from pathlib import Path
+from typing import Optional
+
+from . import quality as qa
+
+DATA = Path(__file__).resolve().parent / "intelligence"
+STAGE_ORDER = ("understand", "classify", "research", "design", "plan", "prepare", "implement", "verify", "refine",
+               "deliver", "learn")
+# Labels of tickets.TYPES as they appear in NOVA's own prompt line "Request NOVA-12 · <label>. <brief>"
+# (tickets imports agent, so the map is repeated here; tests/test_workflow.py keeps both equal).
+TYPE_LABELS = {
+    "Software development": "development", "Bug fix": "bug", "Feature": "feature", "UI / UX design": "design",
+    "Research": "research", "Infrastructure": "infrastructure", "3D modelling": "3d",
+    "Creative production": "creative", "General assistance": "general", "Application analysis": "analysis",
+}
+GENERIC_TYPES = {"development", "feature", "general", "design"}     # decided by the text, not the type
+VISUAL_TYPES = {"design", "creative", "3d"}
+NON_VISUAL_CLASSES = {"research", "analysis"}
+TYPE_LINE = re.compile(r"^\s*Request NOVA-\d+ · ([^.\n]+)\.", re.M)
+
+
+@functools.lru_cache(maxsize=1)
+def load() -> dict:
+    return json.loads((DATA / "workflow.json").read_text(encoding="utf-8"))
+
+
+@functools.lru_cache(maxsize=1)
+def registry() -> dict:
+    return json.loads((DATA / "skills-registry.json").read_text(encoding="utf-8"))
+
+
+def _kw(word: str) -> re.Pattern:
+    w = re.escape(word.lower())
+    return re.compile(("\\b" if word[:1].isalnum() else "") + w + ("\\b" if word[-1:].isalnum() else ""))
+
+
+def ticket_type(prompt: str) -> str:
+    m = TYPE_LINE.search(prompt or "")
+    return TYPE_LABELS.get(m.group(1).strip(), "") if m else ""
+
+
+def _text(prompt: str) -> tuple[str, str]:
+    """(description, description + criteria), without NOVA's own profile line."""
+    parts = qa._sections(prompt)
+    body = "\n".join(parts["request"]).strip()
+    return body, "\n".join([body] + parts["acceptance"] + parts["expected"]).strip()
+
+
+def classify(prompt: str, criteria: int = 0, design: bool = True, ttype: Optional[str] = None) -> dict:
+    """The workflow for one request: {class, title, visual, scope, large, stages, conditional, skills, guidance}."""
+    wf = load()
+    classes = {c["id"]: c for c in wf["classes"]}
+    ttype = ttype if ttype is not None else ticket_type(prompt)
+    body, text = _text(prompt)
+    low = " " + re.sub(r"\s+", " ", text.lower()) + " "
+    chosen, reason = None, ""
+    if ttype and ttype not in GENERIC_TYPES:
+        chosen = next((c for c in wf["classes"] if ttype in c["match"].get("ticket_types", [])), None)
+        reason = f"ticket type {ttype}" if chosen else ""
+    if chosen is None:
+        for c in wf["classes"]:
+            m = c["match"]
+            if m.get("max_chars") and len(body) > m["max_chars"]:
+                continue
+            hit = next((k for k in m.get("keywords", []) if _kw(k).search(low)), None)
+            if hit:
+                chosen, reason = c, f"keyword “{hit.strip()}”"
+                break
+    if chosen is None:
+        chosen, reason = classes[wf["default_class"]], "default"
+    large = len(text) > 1500 or criteria > 6
+    visual = bool(design and chosen["id"] not in NON_VISUAL_CLASSES and
+                  (ttype in VISUAL_TYPES or chosen.get("visual") or qa.NEEDS["browser"].search(text)))
+    full = visual and (chosen["id"] in ("new_app", "redesign", "visual_3d") or large)
+    skills = list(chosen["skills"])
+    stages = set(chosen["stages"])
+    mods = wf["modifiers"]
+    if large and chosen["id"] not in NON_VISUAL_CLASSES:
+        skills += mods["large"]["skills"]
+        stages.update(mods["large"]["stages_add"])
+    if visual:
+        mod = mods["visual"]["full" if full else "small"]
+        skills = mod["skills"] + skills
+        stages.update(mod["stages_add"])
+    if chosen["id"] in ("visual_3d", "redesign"):
+        skills = [s for s in skills if s != "test-driven-development"]
+    conditional = {k: v for k, v in chosen.get("conditional", {}).items() if k not in stages}
+    if not visual:
+        stages.discard("design")
+        conditional.pop("design", None)
+    return {"class": chosen["id"], "title": chosen["title"], "reason": reason, "ticket_type": ttype,
+            "visual": visual, "scope": ("full" if full else "small") if visual else "", "large": large,
+            "stages": [s for s in STAGE_ORDER if s in stages], "conditional": conditional,
+            "skills": list(dict.fromkeys(skills)), "guidance": chosen["guidance"]}
+
+
+RUN_RULES = ("Run rules: nobody answers questions during the run — where a skill says to ask your human partner, the "
+             "user or the client, write the assumption in your report and continue. If three fixes for the same "
+             "problem fail, stop and report STATUS: BLOCKED with the open question. Plans go to `.nova/plan.md` and you "
+             "carry them out yourself in this session (no subagents, no separate review step).")
+
+
+def prompt_section(w: dict) -> str:
+    """The section added to the first prompt (kept short: measured in docs/intelligence/BENCHMARKS.md)."""
+    tags = ", ".join(x for x in (w["title"], "visual interface" if w["visual"] else "", "large" if w["large"] else "") if x)
+    lines = [f"\n\n## NOVA workflow for this task ({tags})",
+             "Stages, all in this one session: " + " → ".join(w["stages"]) + "." +
+             ("" if not w["conditional"] else " Only when needed: " +
+              "; ".join(f"{k} ({v})" for k, v in w["conditional"].items()) + "."),
+             w["guidance"]]
+    if w["skills"]:
+        lines.append("Skills chosen for this task (load each with the skill tool when you reach its step): " +
+                     ", ".join(f"`{s}`" for s in w["skills"]) + ".")
+    if w["visual"]:
+        lines.append("Design: follow the project's DESIGN.md if it exists; "
+                     + ("for new work or a redesign write PRODUCT.md and DESIGN.md first (see `nova-design`). "
+                        if w["scope"] == "full" else "keep the change consistent with the existing interface. ")
+                     + "NOVA runs a design detector on the changed files after your run.")
+    lines.append(RUN_RULES)
+    lines.append("Learn: when you verified a reusable project fact (test command, convention, design rule), add one "
+                 "line to AGENTS.md or DESIGN.md; it is published with your change for the owner to review.")
+    return "\n".join(lines)
+
+
+def skill_ids() -> list[str]:
+    return [s["id"] for s in registry()["skills"]]

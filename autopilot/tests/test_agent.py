@@ -214,10 +214,11 @@ class FakeGitHub:
 
 @pytest.fixture
 def agents(rig):
-    def build(quality=False, **kw):
+    def build(quality=False, workflow=False, **kw):
         ctrl = rig(agent_runner_url="http://agent:7070", agent_runner_secret="r" * 32, **kw)
         # These tests predate NOVA's quality gate (tests/test_quality.py covers it): they judge the agent's report alone.
-        ctrl.settings.update({"agent_quality_gate": bool(quality)})
+        # Workflow intelligence (tests/test_workflow.py) is off too, so their prompts stay the original ones.
+        ctrl.settings.update({"agent_quality_gate": bool(quality), "agent_workflow_intelligence": bool(workflow)})
         router = Router(ctrl, transport=httpx.MockTransport(lambda r: httpx.Response(500)))
         runner, gh = FakeRunner(), FakeGitHub()
         mgr = AgentManager(ctrl, router, runner_transport=httpx.MockTransport(runner.handler),

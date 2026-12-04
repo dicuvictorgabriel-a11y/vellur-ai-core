@@ -1,0 +1,185 @@
+{
+  "installed_skills": [
+    "frontend-design",
+    "nova-design",
+    "playwright-cli",
+    "systematic-debugging",
+    "test-driven-development",
+    "ui-ux-pro-max",
+    "verification-before-completion",
+    "writing-plans"
+  ],
+  "classification": {
+    "visual": {
+      "class": "new_app",
+      "reason": "keyword “create a website”",
+      "scope": "full",
+      "skills": [
+        "nova-design",
+        "frontend-design",
+        "ui-ux-pro-max",
+        "playwright-cli",
+        "writing-plans",
+        "verification-before-completion"
+      ],
+      "stages": [
+        "understand",
+        "research",
+        "design",
+        "plan",
+        "prepare",
+        "implement",
+        "verify",
+        "refine",
+        "deliver",
+        "learn"
+      ]
+    },
+    "backend": {
+      "class": "bugfix",
+      "reason": "keyword “crashes”",
+      "scope": "",
+      "skills": [
+        "systematic-debugging",
+        "test-driven-development",
+        "verification-before-completion"
+      ],
+      "stages": [
+        "understand",
+        "research",
+        "implement",
+        "verify",
+        "deliver"
+      ]
+    }
+  },
+  "states": {
+    "none": {
+      "state": "done",
+      "exit": 0,
+      "error": ""
+    },
+    "baseline": {
+      "state": "done",
+      "exit": 0,
+      "error": ""
+    },
+    "visual": {
+      "state": "done",
+      "exit": 0,
+      "error": ""
+    },
+    "backend": {
+      "state": "done",
+      "exit": 0,
+      "error": ""
+    }
+  },
+  "listing": {
+    "none": {
+      "skills_listed": [],
+      "system_chars": 9615,
+      "tools_bytes": 21178,
+      "requests": 1
+    },
+    "baseline": {
+      "skills_listed": [
+        "frontend-design",
+        "nova-design",
+        "playwright-cli",
+        "systematic-debugging",
+        "test-driven-development",
+        "ui-ux-pro-max",
+        "verification-before-completion",
+        "writing-plans"
+      ],
+      "system_chars": 12466,
+      "tools_bytes": 21178,
+      "requests": 1
+    },
+    "visual": {
+      "skills_listed": [
+        "frontend-design",
+        "nova-design",
+        "playwright-cli",
+        "ui-ux-pro-max",
+        "verification-before-completion",
+        "writing-plans"
+      ],
+      "system_chars": 12042,
+      "tools_bytes": 21178,
+      "requests": 4
+    },
+    "backend": {
+      "skills_listed": [
+        "systematic-debugging",
+        "test-driven-development",
+        "verification-before-completion"
+      ],
+      "system_chars": 10600,
+      "tools_bytes": 21178,
+      "requests": 1
+    }
+  },
+  "prompt_section_chars": {
+    "visual": 1279,
+    "backend": 1064
+  },
+  "skill_body_loaded": true,
+  "design_search_ran": true,
+  "design_search_output_chars": 5796,
+  "design_facts": {
+    "ran": true,
+    "files": 1,
+    "total": 5,
+    "counts": {
+      "gradient-text": 2,
+      "flat-type-hierarchy": 1,
+      "cream-palette": 1,
+      "ai-color-palette": 1
+    },
+    "reason": null
+  },
+  "design_check": {
+    "id": "design",
+    "label": "Design detector (Impeccable)",
+    "status": "warning",
+    "detail": "5 finding(s): gradient-text ×2, flat-type-hierarchy ×1, cream-palette ×1, ai-color-palette ×1 — e.g. index.html:5 Gradient text; index.html:? Flat type hierarchy; index.html:? Cream / beige palette",
+    "mandatory": false
+  },
+  "delivery": "failed",
+  "delivery_note": "the browser check is deliberately not run here (dev/quality_e2e.py proves it), so the gate reports it missing and the delivery is not verified; the design check stays advisory",
+  "checks": [
+    [
+      "tests",
+      "skipped",
+      false,
+      "the project declares no tests"
+    ],
+    [
+      "browser",
+      "missing",
+      true,
+      "the browser check was not run"
+    ],
+    [
+      "design",
+      "warning",
+      false,
+      "5 finding(s): gradient-text ×2, flat-type-hierarchy ×1, cream-palette ×1, ai-color-palette ×1 — e.g. index.html:5 Gradient text; index.html:? Flat type hierarch"
+    ]
+  ],
+  "criteria": [
+    [
+      "C1",
+      "evidenced",
+      "cited: index.html"
+    ],
+    [
+      "C2",
+      "failed",
+      "claimed done, but NOVA's check failed: browser"
+    ]
+  ],
+  "ok": true
+}

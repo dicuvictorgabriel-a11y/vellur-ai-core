@@ -102,4 +102,9 @@ test("agent task creation streams runner events to completion", async ({ page })
   await page.getByRole("button", { name: "Submit request" }).click();
   await expect(page.getByRole("heading", { level: 1 })).toContainText(prompt);
   await expect(page.getByText(/Demo simulation finished/)).toBeVisible({ timeout: 20000 });
+  // Workflow intelligence: NOVA shows how it set up the run (deterministic class, steps, skills).
+  await page.getByRole("tab", { name: "Overview" }).click();
+  const setup = page.getByTestId("task-workflow");
+  await expect(setup).toContainText("How NOVA set up this task");
+  await expect(setup).toContainText("verification-before-completion");
 });

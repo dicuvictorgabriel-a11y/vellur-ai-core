@@ -1,0 +1,364 @@
+{
+  "version": 1,
+  "about": "NOVA's adaptive workflow. app/workflow.py classifies a request deterministically (no model call) into one class, adds the visual modifier when the work has an interface, picks the stages and skills below, and adds one compact section to the agent's first prompt. Stages are guidance inside ONE OpenCode session, not separate agents.",
+  "stages": {
+    "understand": "Restate the goal and the mandatory criteria (NOVA's checklist) in your own words; note assumptions.",
+    "classify": "Done by NOVA before the run (this file). The agent does not spend a call on it.",
+    "research": "Read the relevant code, docs and existing components; search only what the task needs.",
+    "design": "Product-aware visual direction: PRODUCT.md and DESIGN.md (nova-design skill).",
+    "plan": "A short plan with steps and the checks that prove each one (.nova/plan.md for large tasks).",
+    "prepare": "Install or reuse dependencies, find the test command, start the preview.",
+    "implement": "Small steps; real functionality, no placeholders.",
+    "verify": "Run tests, open the page, look at screenshots, run the design detector; evidence before claims.",
+    "refine": "Fix what verification showed, once, then re-check only what changed.",
+    "deliver": "Final report with the Acceptance section and STATUS.",
+    "learn": "Record verified project facts in AGENTS.md / DESIGN.md (published with the change, so the owner reviews them)."
+  },
+  "classes": [
+    {
+      "id": "analysis",
+      "title": "Application analysis",
+      "match": {
+        "ticket_types": [
+          "analysis"
+        ]
+      },
+      "stages": [
+        "understand",
+        "research",
+        "verify",
+        "deliver"
+      ],
+      "conditional": {
+        "plan": "an implementation is requested",
+        "implement": "an implementation is requested"
+      },
+      "skills": [
+        "verification-before-completion"
+      ],
+      "guidance": "Use REA as the request says; cite evidence; separate observed facts from inferences."
+    },
+    {
+      "id": "research",
+      "title": "Research",
+      "match": {
+        "ticket_types": [
+          "research"
+        ]
+      },
+      "stages": [
+        "understand",
+        "research",
+        "deliver"
+      ],
+      "conditional": {},
+      "skills": [],
+      "guidance": "Authoritative sources first, compare, conclude with a recommendation; do not change application code."
+    },
+    {
+      "id": "infrastructure",
+      "title": "Infrastructure",
+      "match": {
+        "ticket_types": [
+          "infrastructure"
+        ],
+        "keywords": [
+          "docker",
+          "compose",
+          "caddy",
+          "nginx",
+          "systemd",
+          "deploy",
+          "ci ",
+          "github actions",
+          "workflow file",
+          "terraform",
+          "ansible",
+          "kubernetes"
+        ]
+      },
+      "stages": [
+        "understand",
+        "research",
+        "plan",
+        "implement",
+        "verify",
+        "deliver"
+      ],
+      "conditional": {},
+      "skills": [
+        "systematic-debugging",
+        "verification-before-completion"
+      ],
+      "guidance": "Inspect the existing setup first; change only files in the repository; keep a rollback path and list the owner's steps."
+    },
+    {
+      "id": "bugfix",
+      "title": "Bug fix",
+      "match": {
+        "ticket_types": [
+          "bug"
+        ],
+        "keywords": [
+          "bug",
+          "bugs",
+          "fix ",
+          "fix:",
+          "broken",
+          "crash",
+          "crashes",
+          "regression",
+          "stack trace",
+          "traceback",
+          "exception",
+          "does not work",
+          "doesn't work",
+          "not working",
+          "stopped working",
+          "fails",
+          "failing",
+          "nu merge",
+          "nu mai merge",
+          "repara",
+          "repară"
+        ]
+      },
+      "stages": [
+        "understand",
+        "research",
+        "implement",
+        "verify",
+        "deliver"
+      ],
+      "conditional": {
+        "plan": "the root cause spans several modules"
+      },
+      "skills": [
+        "systematic-debugging",
+        "test-driven-development",
+        "verification-before-completion"
+      ],
+      "guidance": "Reproduce first, find the root cause, write a failing test when a test runner exists, make the smallest reliable fix, verify."
+    },
+    {
+      "id": "redesign",
+      "title": "Existing application redesign",
+      "match": {
+        "keywords": [
+          "redesign",
+          "restyle",
+          "new look",
+          "modernize the ui",
+          "modernise the ui",
+          "refresh the design",
+          "reface",
+          "redesenare",
+          "aspect nou"
+        ]
+      },
+      "visual": true,
+      "stages": [
+        "understand",
+        "research",
+        "design",
+        "plan",
+        "implement",
+        "verify",
+        "refine",
+        "deliver",
+        "learn"
+      ],
+      "conditional": {},
+      "skills": [
+        "verification-before-completion"
+      ],
+      "guidance": "Keep every approved function, content and flow; replace the look deliberately (new DESIGN.md), not partially."
+    },
+    {
+      "id": "new_app",
+      "title": "New application",
+      "match": {
+        "keywords": [
+          "new app",
+          "new application",
+          "from scratch",
+          "new website",
+          "new site",
+          "build an app",
+          "build a web app",
+          "create an app",
+          "create a web app",
+          "create a website",
+          "build a website",
+          "landing page",
+          "aplicatie noua",
+          "aplicație nouă",
+          "site nou"
+        ]
+      },
+      "stages": [
+        "understand",
+        "research",
+        "design",
+        "plan",
+        "prepare",
+        "implement",
+        "verify",
+        "refine",
+        "deliver",
+        "learn"
+      ],
+      "conditional": {
+        "design": "the application has an interface"
+      },
+      "skills": [
+        "writing-plans",
+        "verification-before-completion"
+      ],
+      "guidance": "Choose mature libraries for the hard parts, build the core flow end to end first, then the rest."
+    },
+    {
+      "id": "visual_3d",
+      "title": "Visual, WebGL or 3D application",
+      "match": {
+        "ticket_types": [
+          "3d",
+          "creative"
+        ],
+        "keywords": [
+          "webgl",
+          "three.js",
+          "threejs",
+          "shader",
+          "3d",
+          "audio-reactive",
+          "audio reactive",
+          "canvas",
+          "visualizer",
+          "visualiser",
+          "particles",
+          "scene"
+        ]
+      },
+      "visual": true,
+      "stages": [
+        "understand",
+        "research",
+        "design",
+        "plan",
+        "implement",
+        "verify",
+        "refine",
+        "deliver"
+      ],
+      "conditional": {},
+      "skills": [
+        "verification-before-completion"
+      ],
+      "guidance": "Use a mature renderer (Three.js unless the project has another), make the scene really render and react, inspect the rendered output."
+    },
+    {
+      "id": "simple",
+      "title": "Simple change",
+      "match": {
+        "max_chars": 400,
+        "keywords": [
+          "rename",
+          "change the text",
+          "change the colour",
+          "change the color",
+          "typo",
+          "align",
+          "move the",
+          "make the button",
+          "padding",
+          "margin",
+          "label",
+          "copy change",
+          "schimba",
+          "schimbă"
+        ]
+      },
+      "stages": [
+        "understand",
+        "implement",
+        "verify",
+        "deliver"
+      ],
+      "conditional": {},
+      "skills": [
+        "verification-before-completion"
+      ],
+      "guidance": "Change only what is asked; match the existing code and design; verify the one thing you changed."
+    },
+    {
+      "id": "feature",
+      "title": "Feature development",
+      "match": {
+        "ticket_types": [
+          "feature",
+          "development",
+          "general",
+          "design"
+        ]
+      },
+      "stages": [
+        "understand",
+        "research",
+        "implement",
+        "verify",
+        "deliver"
+      ],
+      "conditional": {
+        "plan": "the task is large",
+        "learn": "a reusable project fact was verified"
+      },
+      "skills": [
+        "test-driven-development",
+        "verification-before-completion"
+      ],
+      "guidance": "Follow the existing architecture and components; add tests where the project has them."
+    }
+  ],
+  "default_class": "feature",
+  "modifiers": {
+    "visual": {
+      "when": "the ticket type is design/creative/3d, the class is marked visual, or the request mentions an interface (page, UI, layout, button, dashboard, canvas, …)",
+      "small": {
+        "skills": [
+          "nova-design",
+          "playwright-cli"
+        ],
+        "stages_add": []
+      },
+      "full": {
+        "skills": [
+          "nova-design",
+          "frontend-design",
+          "ui-ux-pro-max",
+          "playwright-cli"
+        ],
+        "stages_add": [
+          "design",
+          "refine"
+        ]
+      },
+      "full_when": "class is new_app, redesign or visual_3d, or the task is large"
+    },
+    "large": {
+      "when": "more than 1500 characters or more than 6 checklist criteria",
+      "skills": [
+        "writing-plans"
+      ],
+      "stages_add": [
+        "plan"
+      ]
+    },
+    "no_tests": "test-driven-development is dropped when the class is visual_3d or redesign (the browser gate verifies those)"
+  },
+  "settings": {
+    "agent_workflow_intelligence": "on by default; off sends the previous prompt and all installed skills",
+    "agent_design_intelligence": "on by default; off removes the visual modifier"
+  },
+  "matching": "A specific ticket type (analysis, research, infrastructure, bug, 3d, creative) decides the class. Otherwise the first class whose keyword appears in the description or criteria wins, in the order below (simple also needs a short description); otherwise default_class."
+}

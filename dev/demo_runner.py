@@ -42,7 +42,9 @@ def demo_verify(t, spec):
             'tests': {'ran': False, 'reason': 'preview simulation: nothing was executed'},
             'browser': {'ran': False, 'unavailable': True, 'reason': 'preview simulation: no browser was started'}
             if spec.get('browser') else {'ran': False, 'reason': 'not needed'},
-            'tools': {'rea_calls': 0, 'rea_completed': 0, 'evidence': False, 'evidence_problems': []}}
+            'tools': {'rea_calls': 0, 'rea_completed': 0, 'evidence': False, 'evidence_problems': []},
+            **({'design': {'ran': False, 'reason': 'preview simulation: the design detector was not run'}}
+               if spec.get('design') else {})}
 
 
 DEMO_PAGE = (b'<!doctype html><meta charset="utf-8"><title>Demo preview</title>'

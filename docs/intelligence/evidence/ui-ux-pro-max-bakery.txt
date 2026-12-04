@@ -1,0 +1,63 @@
+╔═════════════════════════════════════════════════════════════════════════════════════════╗
+║  TARGET: BAKERY SMALL BUSINESS WARM LOCAL - RECOMMENDED DESIGN SYSTEM                   ║
+╚═════════════════════════════════════════════════════════════════════════════════════════╝
+┌─────────────────────────────────────────────────────────────────────────────────────────┐
+├─── PATTERN ─────────────────────────────────────────────────────────────────────────────┤
+│  Name: Funnel (3-Step Conversion)                                                       │
+│     Conversion: Progressive disclosure. Show only essential info per step. Use          │
+│     progress indicators. Multiple CTAs.                                                 │
+│     CTA: Each step: mini-CTA. Final: main CTA                                           │
+│     Sections:                                                                           │
+│       1. Hero                                                                           │
+│       2. Step 1 (problem)                                                               │
+│       3. Step 2 (solution)                                                              │
+│       4. Step 3 (action)                                                                │
+│       5. CTA progression                                                                │
+├─── STYLE ───────────────────────────────────────────────────────────────────────────────┤
+│  Name: Minimalism & Swiss Style                                                         │
+│     Mode Support: Light supported | Dark supported                                      │
+│     Keywords: Clean, simple, spacious, functional, white space, high contrast,          │
+│     geometric, sans-serif, grid-based, essential                                        │
+│     Best For: Enterprise apps, dashboards, documentation sites, SaaS platforms,         │
+│     professional tools                                                                  │
+│     Performance: cost:low|drivers:none | Accessibility:                                 │
+│     risk:low|requires:contrast-text-4.5,keyboard,visible-focus,reduced-motion           │
+├─── COLORS ──────────────────────────────────────────────────────────────────────────────┤
+│     Primary:           #059669    (--color-primary)                                     │
+│     On Primary:        #000000    (--color-on-primary)                                  │
+│     Secondary:         #10B981    (--color-secondary)                                   │
+│     On Secondary:      #0F172A    (--color-on-secondary)                                │
+│     Accent/CTA:        #EA580C    (--color-accent)                                      │
+│     On Accent/CTA:     #000000    (--color-on-accent)                                   │
+│     Background:        #ECFDF5    (--color-background)                                  │
+│     Foreground:        #064E3B    (--color-foreground)                                  │
+│     Card:              #FFFFFF    (--color-card)                                        │
+│     Card Foreground:   #064E3B    (--color-card-foreground)                             │
+│     Muted:             #E8F1F3    (--color-muted)                                       │
+│     Muted Foreground:  #475569    (--color-muted-foreground)                            │
+│     Border:            #A7F3D0    (--color-border)                                      │
+│     Destructive:       #DC2626    (--color-destructive)                                 │
+│     On Destructive:    #FFFFFF    (--color-on-destructive)                              │
+│     Ring:              #059669    (--color-ring)                                        │
+│     Notes: Location green + action orange [Accent adjusted from #F97316]                │
+├─── TYPOGRAPHY ──────────────────────────────────────────────────────────────────────────┤
+│  Inter / Inter                                                                          │
+│     Mood: spatial, legible, glass, system, clean, neutral                               │
+│     Best For: Spatial computing, AR/VR, glassmorphism interfaces                        │
+│     Google Fonts:                                                                       │
+│     https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&display=swap    │
+│     CSS Import: @import url('https://fonts.googleapis.com/css2?family=Inter:wght@30...  │
+├─── KEY EFFECTS ─────────────────────────────────────────────────────────────────────────┤
+│     Subtle hover (200-250ms), smooth transitions, sharp shadows if any, clear type      │
+│     hierarchy, fast loading                                                             │
+├─── AVOID ───────────────────────────────────────────────────────────────────────────────┤
+│     No map + Hidden reviews                                                             │
+├─── PRE-DELIVERY CHECKLIST ──────────────────────────────────────────────────────────────┤
+│     [ ] No emojis as icons (use SVG: Heroicons/Lucide)                                  │
+│     [ ] cursor-pointer on all clickable elements                                        │
+│     [ ] Hover states with smooth transitions (150-300ms)                                │
+│     [ ] Light mode: text contrast 4.5:1 minimum                                         │
+│     [ ] Focus states visible for keyboard nav                                           │
+│     [ ] prefers-reduced-motion respected                                                │
+│     [ ] Responsive: 375px, 768px, 1024px, 1440px                                        │
+└─────────────────────────────────────────────────────────────────────────────────────────┘

@@ -1,0 +1,102 @@
+{
+  "version": 1,
+  "about": "Skills NOVA can give the agent. Installed in the agent image under /usr/local/share/nova/skills (agent/skills/ + playwright-cli from @playwright/cli). The controller picks a few per task (workflow.json); the runner exposes only those to OpenCode, which lists their name + description and loads a body only when the agent uses it. Never load all skills into every request.",
+  "skills": [
+    {
+      "id": "verification-before-completion",
+      "category": "verification",
+      "source": {"repo": "https://github.com/obra/superpowers", "path": "skills/verification-before-completion", "revision": "22f0b46", "license": "MIT"},
+      "integration": "direct reuse (vendored unchanged)",
+      "listing_chars": 225,
+      "activation": "every code-changing task",
+      "conflicts": [],
+      "notes": "Evidence before claims. Complements NOVA's quality gate, which verifies independently afterwards."
+    },
+    {
+      "id": "systematic-debugging",
+      "category": "debugging",
+      "source": {"repo": "https://github.com/obra/superpowers", "path": "skills/systematic-debugging", "revision": "22f0b46", "license": "MIT"},
+      "integration": "direct reuse (vendored unchanged)",
+      "listing_chars": 91,
+      "activation": "bug fixes, failing tests, infrastructure problems",
+      "conflicts": [],
+      "notes": "'Discuss with your human partner' is replaced by NOVA's run rule: record the question in the report and stop with STATUS: BLOCKED after three failed fixes."
+    },
+    {
+      "id": "test-driven-development",
+      "category": "testing",
+      "source": {"repo": "https://github.com/obra/superpowers", "path": "skills/test-driven-development", "revision": "22f0b46", "license": "MIT"},
+      "integration": "direct reuse (vendored unchanged)",
+      "listing_chars": 79,
+      "activation": "bug fixes and features in projects that have a test runner",
+      "conflicts": [],
+      "notes": "Skipped for purely visual tasks without a test runner (the browser gate verifies those)."
+    },
+    {
+      "id": "writing-plans",
+      "category": "planning",
+      "source": {"repo": "https://github.com/obra/superpowers", "path": "skills/writing-plans", "revision": "22f0b46", "license": "MIT"},
+      "integration": "reuse with NOVA run rules (plan file .nova/plan.md, executed inline, no subagents)",
+      "listing_chars": 84,
+      "activation": "large tasks only (new applications, large features)",
+      "conflicts": [],
+      "notes": "No separate planning model call: the same session writes the plan, then executes it."
+    },
+    {
+      "id": "nova-design",
+      "category": "design",
+      "source": {"repo": "this repository", "path": "agent/skills/nova-design", "license": "same as NOVA"},
+      "integration": "NOVA skill (short synthesis of the sources below)",
+      "listing_chars": 262,
+      "activation": "every task that changes a visual interface",
+      "conflicts": [],
+      "notes": "Context → direction (only for new/redesign) → category playbook → floor → verify. Keeps DESIGN.md authoritative."
+    },
+    {
+      "id": "frontend-design",
+      "category": "design",
+      "source": {"repo": "https://github.com/anthropics/skills", "path": "skills/frontend-design", "revision": "6e83444", "license": "Apache-2.0"},
+      "integration": "direct reuse (vendored unchanged)",
+      "listing_chars": 204,
+      "activation": "new visual products and redesigns (not small UI changes)",
+      "conflicts": [],
+      "notes": "'Confirm with the client' becomes 'state it as an assumption' under NOVA's run rule."
+    },
+    {
+      "id": "ui-ux-pro-max",
+      "category": "design-knowledge",
+      "source": {"repo": "https://github.com/nextlevelbuilder/ui-ux-pro-max-skill", "path": ".claude/skills/ui-ux-pro-max", "revision": "b37ebc7", "license": "MIT"},
+      "integration": "direct reuse (vendored; local CSV database + BM25 search script, Python stdlib only)",
+      "listing_chars": 497,
+      "activation": "new visual products and redesigns; targeted --domain queries for specific UX questions",
+      "conflicts": [],
+      "notes": "Zero model calls: the agent runs scripts/search.py locally (~0.35 s). Results are suggestions to judge, not rules."
+    },
+    {
+      "id": "playwright-cli",
+      "category": "browser",
+      "source": {"repo": "https://github.com/microsoft/playwright-cli", "package": "@playwright/cli@0.1.25", "license": "Apache-2.0"},
+      "integration": "direct reuse (installed by the CLI at image build)",
+      "listing_chars": 83,
+      "activation": "every visual task",
+      "conflicts": [],
+      "notes": "The agent's own browser. NOVA's gate uses nova-browser-check independently."
+    }
+  ],
+  "tools": [
+    {
+      "id": "impeccable-detect",
+      "source": {"repo": "https://github.com/pbakaus/impeccable", "package": "impeccable@4.13.2 (+ @impeccable/cli-linux-x64 engine)", "license": "Apache-2.0"},
+      "integration": "direct reuse: deterministic detector run by NOVA's quality gate and available to the agent as `impeccable detect --json`",
+      "model_calls": 0,
+      "notes": "Telemetry disabled with DO_NOT_TRACK=1 and IMPECCABLE_NO_TELEMETRY=1. The full Impeccable skill is not auto-loaded: its interview/subagent flow conflicts with unattended runs."
+    }
+  ],
+  "rejected": [
+    {"id": "using-superpowers", "reason": "bootstrap that forces skill invocation on every message ('1% chance → must invoke'): costs a skill load per turn; NOVA selects skills per task instead"},
+    {"id": "brainstorming", "reason": "asks the human one question at a time; NOVA has no human in the loop during a run. Replaced by the deterministic checklist + written assumptions"},
+    {"id": "subagent-driven-development / dispatching-parallel-agents", "reason": "multiplies model calls; NOVA runs one session"},
+    {"id": "impeccable (full skill)", "reason": "interview, decision page and subagents by design (AUTONOMY_DIRECTIVE_CHECK); its detector and craft floor are reused instead"},
+    {"id": "OpenSpec CLI", "reason": "a second change-tracking system next to Service Desk tickets; methodology reused (persistent PRODUCT.md/DESIGN.md/AGENTS.md)"}
+  ]
+}
