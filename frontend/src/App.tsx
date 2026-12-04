@@ -12,6 +12,7 @@ const ChatView = lazy(() => import("./views/ChatView").then((m) => ({ default: m
 const AgentView = lazy(() => import("./views/AgentView").then((m) => ({ default: m.AgentView })));
 const ModelsView = lazy(() => import("./views/ModelsView").then((m) => ({ default: m.ModelsView })));
 const LibraryView = lazy(() => import("./views/LibraryView").then((m) => ({ default: m.LibraryView })));
+const XboxView = lazy(() => import("./views/XboxView").then((m) => ({ default: m.XboxView })));
 const ToolsView = lazy(() => import("./views/ToolsView").then((m) => ({ default: m.ToolsView })));
 const ThemeStudio = lazy(() => import("./views/ThemeStudio").then((m) => ({ default: m.ThemeStudio })));
 const SettingsView = lazy(() => import("./views/SettingsView").then((m) => ({ default: m.SettingsView })));
@@ -59,6 +60,8 @@ export function App() {
         return <InfraView route={route} />;
       case "tools":
         return <ToolsView />;
+      case "xbox":
+        return <XboxView />;
       case "library":
         return <LibraryView route={route} />;
       case "themes":

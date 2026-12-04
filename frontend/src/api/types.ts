@@ -582,3 +582,87 @@ export interface TaskEvidence {
   saved_at?: number;
   tools?: { tools: string[]; analysis?: { target?: string; web?: boolean; scope?: string } };
 }
+
+/* ── Xbox (docs/XBOX.md) ─────────────────────────────────────────────────────────────────────────── */
+export type XboxStageKey =
+  | "implementation" | "native_build" | "package_validated" | "ready" | "deployed" | "launched"
+  | "hardware_verified" | "owner_accepted";
+
+export interface XboxStage {
+  key: XboxStageKey;
+  label: string;
+  status: "done" | "failed" | "pending" | "unknown";
+  at?: number;
+  detail?: string;
+  by?: string;
+}
+
+export interface XboxJob {
+  id: number;
+  build_id: number | null;
+  action: string;
+  status: "queued" | "claimed" | "done" | "failed" | "expired";
+  created: number;
+  finished: number | null;
+  ok: boolean | null;
+  detail: string;
+  log: string;
+  screenshot: boolean;
+}
+
+export interface XboxBuild {
+  id: number;
+  task_id: number;
+  run: number;
+  created: number;
+  identity: string;
+  name: string;
+  version: string;
+  sha256: string;
+  size: number;
+  stages: XboxStage[];
+  downloadable: boolean;
+  file: string;
+  facts: { tests?: { ok?: boolean; passed?: number; total?: number }; build?: Record<string, unknown>; project?: string };
+  jobs: XboxJob[];
+}
+
+export interface XboxRelay {
+  id: number;
+  name: string;
+  created: number;
+  last_seen: number | null;
+  online: boolean;
+  info: { version?: string; platform?: string; openappx?: string; cert_installed?: boolean; console?: XboxDiagnostics };
+}
+
+export interface XboxDiagnostics {
+  reachable?: boolean;
+  auth?: string | null;
+  pin_ok?: boolean | null;
+  identity_ok?: boolean | null;
+  dev_mode?: boolean | null;
+  os_version?: string;
+  machine_name?: string;
+  address?: string;
+  detail?: string;
+  checked_at?: number;
+}
+
+export interface XboxStatus {
+  state: "no_relay" | "relay_offline" | "unreachable" | "awaiting_auth" | "certificate_changed" | "wrong_device" | "online";
+  why: string;
+  console: { host: string; port: number; name: string; pin_sha256: string };
+  diagnostics: XboxDiagnostics;
+  relays: XboxRelay[];
+  certificate: { subject: string; thumbprint: string; sha256: string; not_after: number | null; expired: boolean | null } | null;
+  publisher: string;
+  queue: number;
+  builds?: XboxBuild[];
+}
+
+export interface XboxTaskState {
+  enabled: boolean;
+  builds: XboxBuild[];
+  status: XboxStatus;
+}

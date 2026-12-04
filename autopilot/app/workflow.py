@@ -25,10 +25,11 @@ TYPE_LABELS = {
     "Software development": "development", "Bug fix": "bug", "Feature": "feature", "UI / UX design": "design",
     "Research": "research", "Infrastructure": "infrastructure", "3D modelling": "3d",
     "Creative production": "creative", "General assistance": "general", "Application analysis": "analysis",
+    "Xbox game": "xbox",
 }
 GENERIC_TYPES = {"development", "feature", "general", "design"}     # decided by the text, not the type
 VISUAL_TYPES = {"design", "creative", "3d"}
-NON_VISUAL_CLASSES = {"research", "analysis"}
+NON_VISUAL_CLASSES = {"research", "analysis", "xbox_game"}   # xbox: native, no web page to check
 TYPE_LINE = re.compile(r"^\s*Request NOVA-\d+ · ([^.\n]+)\.", re.M)
 
 

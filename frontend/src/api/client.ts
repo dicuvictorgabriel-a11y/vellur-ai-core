@@ -27,6 +27,10 @@ import type {
   BillingOverview,
   AgentToolsState,
   TaskEvidence,
+  XboxBuild,
+  XboxJob,
+  XboxStatus,
+  XboxTaskState,
 } from "./types";
 
 export const API_BASE = (import.meta.env.VITE_API_BASE as string | undefined) || "/autopilot/api/";
@@ -175,6 +179,22 @@ export const api = {
   agentTools: () => request<AgentToolsState>("agent/tools"),
   toolDoctor: (tool: string) => request<Json>(`agent/tools/${tool}/doctor`, { method: "POST", body: "{}" }),
   taskEvidence: (id: number) => request<TaskEvidence>(`agent/tasks/${id}/evidence`),
+  xbox: () => request<XboxStatus>("xbox"),
+  xboxConsole: (body: { host: string; port: number; name?: string; pin_sha256?: string }) =>
+    request<XboxStatus["console"]>("xbox/console", { method: "POST", body: JSON.stringify(body) }),
+  xboxCertificate: () => request<NonNullable<XboxStatus["certificate"]>>("xbox/certificate", { method: "POST", body: "{}" }),
+  xboxPairing: () => request<{ code: string; expires: number }>("xbox/pairing", { method: "POST", body: "{}" }),
+  xboxRevoke: (id: number) => request<{ ok: boolean }>(`xbox/relays/${id}`, { method: "DELETE" }),
+  xboxDiagnose: () => request<XboxJob>("xbox/diagnose", { method: "POST", body: "{}" }),
+  xboxTask: (tid: number) => request<XboxTaskState>(`xbox/tasks/${tid}`),
+  xboxBuild: (tid: number, deploy = false) =>
+    request<XboxBuild>(`xbox/tasks/${tid}/build${deploy ? "?deploy=true" : ""}`, { method: "POST", body: "{}" }),
+  xboxAction: (bid: number, action: string) =>
+    request<XboxJob>(`xbox/builds/${bid}/actions`, { method: "POST", body: JSON.stringify({ action }) }),
+  xboxConfirm: (bid: number, stage: string, ok: boolean, note = "") =>
+    request<XboxBuild>(`xbox/builds/${bid}/confirm`, { method: "POST", body: JSON.stringify({ stage, ok, note }) }),
+  xboxPackageUrl: (bid: number) => `${API_BASE}xbox/builds/${bid}/package`,
+  xboxShotUrl: (jid: number) => `${API_BASE}xbox/jobs/${jid}/screenshot`,
   billing: (refresh = false) => request<BillingOverview>(`billing${refresh ? "?refresh=true" : ""}`),
 
   projects: () => request<Projects>("projects"),

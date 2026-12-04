@@ -103,6 +103,9 @@ class FakeRunner:
                 return httpx.Response(302, headers={"location": f"/tasks/{tid}/preview/autopilot/"})
             return httpx.Response(200, content=f'<html><link href="/tasks/{tid}/preview/app.css"><script src="/tasks/{tid}/preview/assets/a.js"></script><a href="//cdn.x/y">x</a></html>'.encode(),
                                   headers={"content-type": "text/html; charset=utf-8"})
+        elif p.endswith("/xbox-package"):
+            pkg = getattr(self, "xbox_package", None)
+            return httpx.Response(200, content=pkg) if pkg else httpx.Response(404, json={"error": "no package"})
         elif p.endswith("/rebaseline"):
             self.rebaselined = True
         elif p.endswith("/verify"):

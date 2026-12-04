@@ -1,0 +1,500 @@
+#!/usr/bin/env python3
+"""nova-xbox — NOVA's native Xbox build tool (docs/XBOX.md). Runs in the agent container, used by the agent while it
+works and by NOVA's runner for the trusted verification after the run.
+
+  nova-xbox init DIR [--template first-contact] [--name N]   start a game project from a template
+  nova-xbox test [DIR]                                     compile and run the headless gameplay tests (host clang)
+  nova-xbox build [DIR] [--build-number N] [--out D]       native x64 UWP build → layout → unsigned .msix + report
+  nova-xbox audit EXE                                      PE checks (x64, AppContainer, UWP-allowed imports)
+  nova-xbox doctor                                         toolchain versions and what is missing
+
+Every command prints one JSON object with --json. Exit codes: 0 ok, 1 the build/test/audit failed, 2 bad usage or a
+missing tool. A successful build proves compilation, linking and package structure only: never that the game runs on
+the console (that needs a deployment and the owner's confirmation).
+
+Toolchain (pinned in agent/Dockerfile): llvm-mingw (clang, x86_64-w64-mingw32uwp target, open source; no Microsoft SDK
+download, so no licence is accepted on the owner's behalf), glslangValidator (HLSL validation), openappx (pack, inspect).
+Signing never happens here: the signing key stays in NOVA's controller.
+"""
+from __future__ import annotations
+
+import argparse
+import fnmatch
+import glob
+import hashlib
+import json
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import zlib
+from pathlib import Path
+from xml.sax.saxutils import escape
+
+HERE = Path(__file__).resolve().parent
+SHARE = Path(os.environ.get("NOVA_XBOX_SHARE") or (HERE / "xbox" if (HERE / "xbox" / "kit").is_dir()
+                                                   else "/usr/local/share/nova/xbox"))
+KIT = SHARE / "kit"
+TOOLCHAIN = Path(os.environ.get("NOVA_XBOX_TOOLCHAIN", "/opt/llvm-mingw"))
+PYTHON = os.environ.get("NOVA_XBOX_PYTHON", "/opt/nova-xbox/bin/python3")
+CACHE = Path(os.environ.get("NOVA_XBOX_CACHE") or (Path(os.environ.get("AGENT_WORK", str(Path.home()))) / ".cache" / "nova-xbox"))
+PUBLISHER = os.environ.get("NOVA_XBOX_PUBLISHER", "CN=NOVA-Xbox-Developer")
+TRIPLE = "x86_64-w64-mingw32uwp"
+CXXFLAGS = ["-std=c++17", "-O2", "-Wall", "-Wno-unused-function", "-ffunction-sections", "-fdata-sections"]
+LDFLAGS = ["-static", "-mwindows", "-municode", "-Wl,--appcontainer", "-Wl,--gc-sections", "-s"]
+LIBS = ["-ld3d11", "-ldxgi", "-ld3dcompiler", "-lruntimeobject"]
+SHADERS = {"kSceneHlsl": ("scene.hlsl", [("vs_main", "vert"), ("ps_main", "frag"), ("sky_vs", "vert"), ("sky_ps", "frag")]),
+           "kOverlayHlsl": ("overlay.hlsl", [("overlay_vs", "vert"), ("overlay_ps", "frag")])}
+
+# DLLs a UWP app may import (the Universal Windows API sets plus the graphics DLLs the app partition provides).
+ALLOWED_DLLS = re.compile(r"^(api-ms-win-[a-z0-9-]+\.dll|ext-ms-win-[a-z0-9-]+\.dll|d3d11\.dll|d3d12\.dll|dxgi\.dll|"
+                          r"d3dcompiler_47\.dll|xaudio2_9\.dll|mfplat\.dll|mfreadwrite\.dll|xinput1_4\.dll|"
+                          r"windowscodecs\.dll|ws2_32\.dll|bcrypt\.dll|ucrtbase\.dll)$", re.I)
+# Functions that exist in allowed DLLs but are refused in an app container / on Xbox.
+DENIED_FUNCS = {"CreateProcessW", "CreateProcessA", "LoadLibraryW", "LoadLibraryA", "LoadLibraryExW", "WinExec",
+                "ShellExecuteW", "VirtualAlloc"}
+IMAGE_FILE_MACHINE_AMD64 = 0x8664
+DLLCHAR_APPCONTAINER = 0x1000
+DLLCHAR_NX = 0x0100
+DLLCHAR_DYNAMIC_BASE = 0x0040
+
+
+def out(obj: dict, as_json: bool, code: int) -> int:
+    if as_json:
+        print(json.dumps(obj, indent=1))
+    else:
+        for k, v in obj.items():
+            if k not in ("log",):
+                print(f"{k}: {v if not isinstance(v, (dict, list)) else json.dumps(v)}")
+        if obj.get("log"):
+            print(obj["log"][-4000:])
+    return code
+
+
+def run(cmd: list, cwd=None, timeout=600) -> tuple[int, str]:
+    try:
+        p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+        return p.returncode, (p.stdout + p.stderr)
+    except FileNotFoundError:
+        return 127, f"not found: {cmd[0]}"
+    except subprocess.TimeoutExpired:
+        return 124, f"timed out after {timeout}s: {' '.join(map(str, cmd[:3]))}"
+
+
+def tool(name: str) -> str:
+    p = TOOLCHAIN / "bin" / name
+    return str(p) if p.exists() else (shutil.which(name) or "")
+
+
+# ── project ───────────────────────────────────────────────────────────────────────────────────────────────────────
+class ProjectError(Exception):
+    pass
+
+
+def load_project(d: Path) -> dict:
+    f = d / "nova-xbox.json"
+    if not f.is_file():
+        raise ProjectError(f"{f} not found (run `nova-xbox init {d}` to start a game project)")
+    try:
+        p = json.loads(f.read_text())
+    except ValueError as e:
+        raise ProjectError(f"nova-xbox.json is not valid JSON: {e}")
+    name = str(p.get("name", ""))
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9]{1,30}", name):
+        raise ProjectError("name must be 2-31 letters/digits starting with a letter (it becomes the executable name)")
+    ident = str(p.get("identity", f"Nova.{name}"))
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{2,49}", ident):
+        raise ProjectError("identity must be 3-50 characters: letters, digits, dots, hyphens")
+    ver = str(p.get("version", "1.0.0"))
+    if not re.fullmatch(r"\d{1,4}\.\d{1,4}\.\d{1,4}", ver):
+        raise ProjectError("version must look like 1.2.3 (NOVA adds the build number as the fourth part)")
+    for k in ("background", "accent"):
+        if k in p and not re.fullmatch(r"#[0-9A-Fa-f]{6}", str(p[k])):
+            raise ProjectError(f"{k} must be a colour like #112233")
+    p.update(name=name, identity=ident, version=ver, display_name=str(p.get("display_name", name))[:60],
+             description=str(p.get("description", name))[:200], background=p.get("background", "#0B0716"),
+             accent=p.get("accent", "#FF7AB8"), sources=p.get("sources") or ["src/*.cpp"], tests=p.get("tests") or [])
+    return p
+
+
+def files(d: Path, patterns: list) -> list[Path]:
+    found: list[Path] = []
+    for pat in patterns:
+        if ".." in Path(pat).parts or Path(pat).is_absolute():
+            raise ProjectError(f"source pattern must stay inside the project: {pat}")
+        found += [Path(x) for x in sorted(glob.glob(str(d / pat), recursive=True)) if Path(x).is_file()]
+    return list(dict.fromkeys(found))
+
+
+# ── shaders ───────────────────────────────────────────────────────────────────────────────────────────────────────
+def shaders_inc(gen: Path) -> tuple[Path, list]:
+    """Embeds the kit's HLSL as C++ strings and validates every entry point with glslang (HLSL front end)."""
+    checks, text = [], ["// generated by nova-xbox from agent/xbox/kit/shaders — do not edit\n"]
+    validator = shutil.which("glslangValidator")
+    for var, (fname, entries) in SHADERS.items():
+        src = (KIT / "shaders" / fname).read_text()
+        if ")NOVA_HLSL\"" in src:
+            raise ProjectError(f"{fname} contains the embedding delimiter")
+        text.append(f'static const char {var}[] = R"NOVA_HLSL({src})NOVA_HLSL";\n')
+        for entry, stage in entries:
+            if not validator:
+                checks.append({"shader": fname, "entry": entry, "ok": None, "detail": "glslangValidator not installed"})
+                continue
+            with tempfile.TemporaryDirectory() as td:
+                code, log = run([validator, "-D", "-V", "-e", entry, "-S", stage, "-o", os.path.join(td, "o.spv"),
+                                 str(KIT / "shaders" / fname)], timeout=60)
+            checks.append({"shader": fname, "entry": entry, "ok": code == 0, "detail": "" if code == 0 else log[-800:]})
+    gen.mkdir(parents=True, exist_ok=True)
+    inc = gen / "shaders.inc"
+    inc.write_text("".join(text))
+    return inc, checks
+
+
+# ── compile with an object cache (kit objects are built once per toolchain + kit version, not per ticket) ──────────
+def compiler_id(cxx: str) -> str:
+    code, log = run([cxx, "--version"], timeout=30)
+    return log.splitlines()[0] if code == 0 and log else cxx
+
+
+def compile_one(cxx: str, src: Path, includes: list, flags: list, cid: str, log: list) -> Path | None:
+    h = hashlib.sha256()
+    for part in [cid, *flags, *map(str, includes), src.read_bytes()]:
+        h.update(part if isinstance(part, bytes) else part.encode())
+    for inc_dir in includes:   # headers can change the object: hash them too
+        for hf in sorted(Path(inc_dir).rglob("*")):
+            if hf.suffix in (".h", ".hpp", ".inc") and hf.is_file():
+                h.update(hf.read_bytes())
+    obj = CACHE / "obj" / f"{src.stem}-{h.hexdigest()[:24]}.o"
+    if obj.exists():
+        log.append(f"cached {src.name}")
+        return obj
+    obj.parent.mkdir(parents=True, exist_ok=True)
+    tmp = obj.with_suffix(f".{os.getpid()}.tmp")
+    code, text = run([cxx, *flags, *[f"-I{i}" for i in includes], "-c", str(src), "-o", str(tmp)])
+    log.append(f"compile {src.name}: {'ok' if code == 0 else 'FAILED'}\n{text.strip()}".strip())
+    if code != 0:
+        tmp.unlink(missing_ok=True)
+        return None
+    os.replace(tmp, obj)
+    return obj
+
+
+# ── PE audit (pure Python) ────────────────────────────────────────────────────────────────────────────────────────
+def pe_audit(data: bytes) -> dict:
+    res = {"ok": False, "machine": None, "appcontainer": False, "nx": False, "aslr": False, "subsystem": None,
+           "imports": {}, "problems": []}
+    try:
+        if data[:2] != b"MZ":
+            raise ValueError("not a PE file (no MZ header)")
+        pe = struct.unpack_from("<I", data, 0x3C)[0]
+        if data[pe:pe + 4] != b"PE\0\0":
+            raise ValueError("PE signature missing")
+        machine, nsec, _, _, _, optsize, _ = struct.unpack_from("<HHIIIHH", data, pe + 4)
+        opt = pe + 24
+        magic = struct.unpack_from("<H", data, opt)[0]
+        if magic != 0x20B:
+            raise ValueError("not a PE32+ (64-bit) image")
+        subsystem, dllchar = struct.unpack_from("<HH", data, opt + 68)
+        ndirs = struct.unpack_from("<I", data, opt + 108)[0]
+        imp_rva = struct.unpack_from("<I", data, opt + 112 + 8)[0] if ndirs > 1 else 0
+        secs = []
+        for i in range(nsec):
+            o = opt + optsize + i * 40
+            vsize, va, rsize, raw = struct.unpack_from("<IIII", data, o + 8)
+            secs.append((va, max(vsize, rsize), raw))
+
+        def off(rva: int) -> int:
+            for va, size, raw in secs:
+                if va <= rva < va + size:
+                    return rva - va + raw
+            raise ValueError(f"RVA {rva:#x} outside sections")
+
+        def cstr(o: int) -> str:
+            return data[o:data.index(b"\0", o)].decode("ascii", "replace")
+
+        imports: dict = {}
+        if imp_rva:
+            d = off(imp_rva)
+            for _ in range(512):
+                ilt, _, _, name_rva, iat = struct.unpack_from("<IIIII", data, d)
+                if not name_rva:
+                    break
+                dll = cstr(off(name_rva))
+                funcs, t = [], off(ilt or iat)
+                for _ in range(4096):
+                    entry = struct.unpack_from("<Q", data, t)[0]
+                    if not entry:
+                        break
+                    funcs.append(f"#{entry & 0xFFFF}" if entry >> 63 else cstr(off(entry & 0x7FFFFFFF) + 2))
+                    t += 8
+                imports[dll] = funcs
+                d += 20
+        res.update(machine=hex(machine), subsystem=subsystem, imports=imports,
+                   appcontainer=bool(dllchar & DLLCHAR_APPCONTAINER), nx=bool(dllchar & DLLCHAR_NX),
+                   aslr=bool(dllchar & DLLCHAR_DYNAMIC_BASE))
+        if machine != IMAGE_FILE_MACHINE_AMD64:
+            res["problems"].append("machine is not x64 (AMD64)")
+        if not res["appcontainer"]:
+            res["problems"].append("AppContainer flag missing (link with --appcontainer)")
+        if subsystem != 2:
+            res["problems"].append("subsystem is not Windows GUI")
+        for dll, funcs in imports.items():
+            if not ALLOWED_DLLS.match(dll):
+                res["problems"].append(f"import from {dll} is not available to UWP apps")
+            for fn in funcs:
+                if fn in DENIED_FUNCS:
+                    res["problems"].append(f"{dll}!{fn} is not allowed in an app container")
+    except (ValueError, struct.error, IndexError) as e:
+        res["problems"].append(str(e))
+    res["ok"] = not res["problems"]
+    return res
+
+
+# ── layout: manifest + generated logos ────────────────────────────────────────────────────────────────────────────
+def png(w: int, h: int, bg: str, accent: str) -> bytes:
+    """A solid tile with a centred accent diamond (stdlib only; replaced by the project's own Assets if present)."""
+    b = bytes.fromhex(bg[1:])
+    a = bytes.fromhex(accent[1:])
+    r = min(w, h) * 0.28
+    rows = []
+    for y in range(h):
+        row = bytearray([0])
+        for x in range(w):
+            row += a if abs(x - w / 2 + 0.5) + abs(y - h / 2 + 0.5) <= r else b
+        rows.append(bytes(row))
+
+    def chunk(t: bytes, d: bytes) -> bytes:
+        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(b"".join(rows), 9)) + chunk(b"IEND", b""))
+
+
+LOGOS = {"StoreLogo.png": (50, 50), "Square44x44Logo.png": (44, 44), "Square150x150Logo.png": (150, 150),
+         "Wide310x150Logo.png": (310, 150), "SplashScreen.png": (620, 300)}
+
+
+def manifest(p: dict, version: str) -> str:
+    e = lambda s: escape(str(s), {'"': "&quot;"})   # noqa: E731
+    return f"""<?xml version="1.0" encoding="utf-8"?>
+<!-- generated by nova-xbox (docs/XBOX.md). A native UWP game for Xbox Developer Mode. -->
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+         xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+         IgnorableNamespaces="uap">
+  <Identity Name="{e(p['identity'])}" Publisher="{e(PUBLISHER)}" Version="{version}" ProcessorArchitecture="x64" />
+  <Properties>
+    <DisplayName>{e(p['display_name'])}</DisplayName>
+    <PublisherDisplayName>NOVA</PublisherDisplayName>
+    <Logo>Assets\\StoreLogo.png</Logo>
+  </Properties>
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Xbox" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+  <Resources>
+    <Resource Language="en-us" />
+  </Resources>
+  <Applications>
+    <Application Id="Game" Executable="{e(p['name'])}.exe" EntryPoint="{e(p['name'])}.App">
+      <uap:VisualElements DisplayName="{e(p['display_name'])}" Description="{e(p['description'])}"
+          BackgroundColor="{e(p['background'])}" Square150x150Logo="Assets\\Square150x150Logo.png"
+          Square44x44Logo="Assets\\Square44x44Logo.png">
+        <uap:DefaultTile Wide310x150Logo="Assets\\Wide310x150Logo.png" />
+        <uap:SplashScreen Image="Assets\\SplashScreen.png" BackgroundColor="{e(p['background'])}" />
+      </uap:VisualElements>
+    </Application>
+  </Applications>
+</Package>
+"""
+
+
+def openappx(*args: str, timeout=300) -> tuple[int, str]:
+    py = PYTHON if Path(PYTHON).exists() else sys.executable
+    return run([py, "-m", "openappx", *args], timeout=timeout)
+
+
+# ── commands ──────────────────────────────────────────────────────────────────────────────────────────────────────
+def cmd_doctor(a) -> int:
+    cxx = tool(f"{TRIPLE}-clang++")
+    info = {"kit": str(KIT) if (KIT / "src" / "uwp_main.cpp").is_file() else "",
+            "uwp_compiler": compiler_id(cxx) if cxx else "", "host_compiler": compiler_id(shutil.which("clang++") or shutil.which("g++") or "") if (shutil.which("clang++") or shutil.which("g++")) else "",
+            "glslang": run(["glslangValidator", "--version"])[1].splitlines()[0] if shutil.which("glslangValidator") else "",
+            "openappx": openappx("--version")[1].strip()[:80], "cache": str(CACHE), "publisher": PUBLISHER}
+    missing = [k for k in ("kit", "uwp_compiler", "host_compiler", "openappx") if not info[k] or "No module" in info[k]]
+    info["missing"] = missing
+    info["ok"] = not missing
+    return out(info, a.json, 0 if not missing else 2)
+
+
+def cmd_init(a) -> int:
+    d = Path(a.dir)
+    tpl = SHARE / "games" / a.template
+    if not (tpl / "nova-xbox.json").is_file():
+        return out({"ok": False, "error": f"unknown template {a.template}"}, a.json, 2)
+    if (d / "nova-xbox.json").exists():
+        return out({"ok": False, "error": f"{d} already contains a game project"}, a.json, 2)
+    d.mkdir(parents=True, exist_ok=True)
+    for f in tpl.rglob("*"):
+        if f.is_file():
+            t = d / f.relative_to(tpl)
+            t.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(f, t)
+    if a.name:
+        cfg = json.loads((d / "nova-xbox.json").read_text())
+        cfg.update(name=re.sub(r"[^A-Za-z0-9]", "", a.name)[:31] or "Game", identity=f"Nova.{re.sub(r'[^A-Za-z0-9]', '', a.name)[:40]}",
+                   display_name=a.name[:60], version="0.1.0")
+        (d / "nova-xbox.json").write_text(json.dumps(cfg, indent=2) + "\n")
+    return out({"ok": True, "project": str(d), "template": a.template}, a.json, 0)
+
+
+def cmd_test(a) -> int:
+    d = Path(a.dir).resolve()
+    t0 = time.time()
+    try:
+        p = load_project(d)
+        tests = files(d, p["tests"])
+        srcs = files(d, p["sources"])
+    except ProjectError as e:
+        return out({"ok": False, "error": str(e)}, a.json, 2)
+    if not tests:
+        return out({"ok": None, "ran": False, "detail": "the project declares no headless tests"}, a.json, 0)
+    cxx = shutil.which("clang++") or shutil.which("g++")
+    if not cxx:
+        return out({"ok": None, "ran": False, "detail": "no host C++ compiler"}, a.json, 2)
+    with tempfile.TemporaryDirectory() as td:
+        exe = os.path.join(td, "tests")
+        code, log = run([cxx, "-std=c++17", "-O1", "-Wall", f"-I{KIT / 'include'}", f"-I{d / 'src'}",
+                         *map(str, srcs), *map(str, tests), str(KIT / "src" / "headless.cpp"), "-o", exe])
+        if code != 0:
+            return out({"ok": False, "ran": False, "stage": "compile", "log": log[-6000:]}, a.json, 1)
+        code, run_log = run([exe], cwd=str(d), timeout=120)
+    m = re.search(r"(\d+)/(\d+) checks passed", run_log)
+    return out({"ok": code == 0, "ran": True, "passed": int(m.group(1)) if m else None,
+                "total": int(m.group(2)) if m else None, "seconds": round(time.time() - t0, 1),
+                "log": run_log[-6000:]}, a.json, 0 if code == 0 else 1)
+
+
+def cmd_audit(a) -> int:
+    r = pe_audit(Path(a.exe).read_bytes())
+    return out(r, a.json, 0 if r["ok"] else 1)
+
+
+def cmd_build(a) -> int:
+    d = Path(a.dir).resolve()
+    t0 = time.time()
+    rep: dict = {"ok": False, "stage": "project", "platform": "xbox", "target": "x64 UWP (Xbox Developer Mode)",
+                 "signed": False, "log": ""}
+    log: list = []
+
+    def fail(stage: str, msg: str, code: int = 1) -> int:
+        rep.update(stage=stage, error=msg, seconds=round(time.time() - t0, 1), log="\n".join(log)[-8000:])
+        return out(rep, a.json, code)
+
+    try:
+        p = load_project(d)
+        srcs = files(d, p["sources"])
+    except ProjectError as e:
+        return fail("project", str(e), 2)
+    if not srcs:
+        return fail("project", "no source files match `sources` in nova-xbox.json", 2)
+    version = f"{p['version']}.{max(0, min(int(a.build_number or 0), 65535))}"
+    rep.update(name=p["name"], identity=p["identity"], version=version, publisher=PUBLISHER,
+               package_family=f"{p['identity']}_*", app_id="Game")
+    cxx = tool(f"{TRIPLE}-clang++")
+    if not cxx:
+        return fail("toolchain", f"{TRIPLE}-clang++ not found (llvm-mingw missing from this agent image; rebuild it "
+                    "with AGENT_XBOX=1)", 2)
+    outdir = Path(a.out).resolve() if a.out else d / ".nova" / "xbox"
+    gen = outdir / "gen"
+    try:
+        inc, shader_checks = shaders_inc(gen)
+    except (OSError, ProjectError) as e:
+        return fail("shaders", str(e))
+    rep["shaders"] = shader_checks
+    if any(c["ok"] is False for c in shader_checks):
+        return fail("shaders", "an HLSL entry point failed validation")
+    cid = compiler_id(cxx)
+    rep["compiler"] = cid
+    objs = []
+    kit_inc = [KIT / "include", KIT / "src", gen]
+    for src in [KIT / "src" / "uwp_main.cpp"]:
+        o = compile_one(cxx, src, kit_inc, CXXFLAGS, cid, log)
+        if not o:
+            return fail("compile", f"kit source {src.name} failed to compile")
+        objs.append(o)
+    for src in srcs:
+        o = compile_one(cxx, src, [KIT / "include", d / "src"], CXXFLAGS, cid, log)
+        if not o:
+            return fail("compile", f"{src.relative_to(d)} failed to compile")
+        objs.append(o)
+    layout = outdir / "layout"
+    shutil.rmtree(layout, ignore_errors=True)
+    (layout / "Assets").mkdir(parents=True)
+    exe = layout / f"{p['name']}.exe"
+    code, text = run([cxx, *LDFLAGS, *map(str, objs), "-o", str(exe), *LIBS])
+    log.append(f"link: {'ok' if code == 0 else 'FAILED'}\n{text.strip()}".strip())
+    if code != 0:
+        return fail("link", "linking failed")
+    audit = pe_audit(exe.read_bytes())
+    rep["audit"] = {k: v for k, v in audit.items() if k != "imports"} | {"dlls": sorted(audit["imports"])}
+    if not audit["ok"]:
+        return fail("audit", "; ".join(audit["problems"]))
+    own_assets = d / "Assets"
+    for name, (w, h) in LOGOS.items():
+        src = own_assets / name
+        (layout / "Assets" / name).write_bytes(src.read_bytes() if src.is_file() else png(w, h, p["background"], p["accent"]))
+    for extra in files(d, p.get("content") or []):     # game data files declared by the project
+        t = layout / "Content" / extra.relative_to(d)
+        t.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(extra, t)
+    (layout / "AppxManifest.xml").write_text(manifest(p, version), encoding="utf-8")
+    pkg = outdir / f"{p['name']}_{version}_x64.msix"
+    pkg.unlink(missing_ok=True)
+    # openappx's layout check assumes a dotted EntryPoint is a XAML/managed class resolved from a .winmd. A native
+    # CoreApplication executable is started by its Executable; the EntryPoint keeps Visual Studio's "<Exe>.App"
+    # convention for native DirectX apps and resolves nothing. Every OTHER validation problem still stops the build.
+    code, text = openappx("validate", "--root", str(layout))
+    problems = [ln.strip(" -") for ln in text.splitlines() if ln.strip().startswith("- ")]
+    real = [x for x in problems if "names an activatable class" not in x]
+    log.append(f"validate: {'ok' if not real else 'FAILED'}" + ("\n" + "\n".join(real) if real else ""))
+    if real or (code not in (0, 1)):
+        return fail("package", "the package layout is invalid: " + "; ".join(real or [text.strip()[-300:]]))
+    code, text = openappx("pack", "--root", str(layout), "--out", str(pkg), *(["--allow-missing"] if problems else []))
+    log.append(f"pack: {'ok' if code == 0 else 'FAILED'}\n{text.strip()}".strip())
+    if code != 0:
+        return fail("package", "openappx pack failed", 1 if code == 1 else 2)
+    code, text = openappx("inspect", "--package", str(pkg), "--json")
+    try:
+        insp = json.loads(text[text.index("{"):])
+    except ValueError:
+        insp = {}
+    rep["inspect"] = {"ok": code == 0, "identity": insp.get("identity"), "parts": len(insp.get("parts") or [])}
+    if code != 0:
+        return fail("package", "openappx inspect found problems in the package")
+    rep.update(ok=True, stage="packaged", package=str(pkg), package_bytes=pkg.stat().st_size,
+               package_sha256=hashlib.sha256(pkg.read_bytes()).hexdigest(), exe_bytes=exe.stat().st_size,
+               seconds=round(time.time() - t0, 1), log="\n".join(log)[-8000:],
+               note="compiled and packaged (unsigned); NOVA signs it, then it must be deployed and confirmed on the console")
+    (outdir / "build.json").write_text(json.dumps({k: v for k, v in rep.items() if k != "log"}, indent=1))
+    return out(rep, a.json, 0)
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="nova-xbox", description=__doc__.split("\n\n")[0])
+    ap.add_argument("--json", action="store_true", help="print one JSON object")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("init"); s.add_argument("dir"); s.add_argument("--template", default="first-contact"); s.add_argument("--name")
+    s = sub.add_parser("test"); s.add_argument("dir", nargs="?", default=".")
+    s = sub.add_parser("build"); s.add_argument("dir", nargs="?", default="."); s.add_argument("--build-number", type=int, default=0); s.add_argument("--out")
+    s = sub.add_parser("audit"); s.add_argument("exe")
+    sub.add_parser("doctor")
+    for sp in sub.choices.values():
+        sp.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+    a = ap.parse_args(argv)
+    return {"init": cmd_init, "test": cmd_test, "build": cmd_build, "audit": cmd_audit, "doctor": cmd_doctor}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

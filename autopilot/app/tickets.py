@@ -108,6 +108,7 @@ TYPES = {
     "creative": "Creative production",
     "general": "General assistance",
     "analysis": "Application analysis",
+    "xbox": "Xbox game",
 }
 
 # Agent profiles are real differences in instructions and default model, not just labels.
@@ -129,12 +130,15 @@ PROFILES: dict[str, dict[str, Any]] = {
     "analysis": {"label": "Application analysis agent", "model": "vellur-coder", "tools": ["rea"],
                  "brief": "Investigate the authorized target with REA, record evidence in .nova/evidence/, explain the "
                           "mechanism with its limitations, then build an original implementation only if the request asks."},
+    "xbox": {"label": "Xbox game agent", "model": "vellur-coder",
+             "brief": "Build a native Xbox game (UWP, Direct3D 11, controller) with nova-xbox, never a browser game. "
+                      "Keep gameplay deterministic and covered by headless tests; NOVA builds, signs and deploys it."},
     "review": {"label": "Review agent", "model": "vellur-max",
                "brief": "Review the code and report findings ordered by severity in REVIEW.md. Do not change files."},
 }
 TYPE_PROFILE = {"development": "development", "bug": "development", "feature": "development", "design": "creative",
                 "research": "research", "infrastructure": "infrastructure", "3d": "3d", "creative": "creative",
-                "general": "development", "analysis": "analysis"}
+                "general": "development", "analysis": "analysis", "xbox": "xbox"}
 PRIORITIES = ("low", "normal", "high", "urgent")
 RUNNING = ("queued", "running", "working", "started", "publishing", "cancelling")
 

@@ -15,6 +15,7 @@ import {
   Search,
   SettingsAdjust,
   Tools,
+  GameConsole,
 } from "@carbon/icons-react";
 import { useEffect, useId, useState, type ReactElement, type ReactNode } from "react";
 import { AccountDialog } from "./AccountDialog";
@@ -45,6 +46,7 @@ export const ADMIN: NavItem[] = [
   { id: "wallet", label: "Wallet & Usage", icon: <Wallet />, hint: "Spend, budget and provider balance" },
   { id: "infra", label: "System & versions", icon: <Meter />, hint: "Install updates, GPU and controller, activity log" },
   { id: "tools", label: "Agent tools", icon: <Tools />, hint: "REA application analysis" },
+  { id: "xbox", label: "Xbox console", icon: <GameConsole />, hint: "Native Xbox games: console, home relay, signing" },
   { id: "library", label: "Agent memory", icon: <Book />, hint: "What the agent remembers about your projects" },
   { id: "themes", label: "Theme Studio", icon: <ColorPalette />, hint: "Colours and materials" },
 ];

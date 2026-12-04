@@ -247,6 +247,39 @@ def demo_github(req: httpx.Request) -> httpx.Response:
     return httpx.Response(403)
 
 
+def seed_demo_xbox(db) -> None:
+    """A demo native Xbox request with one build, so the Xbox card and console page can be looked at (simulated data:
+    no console, no relay, no package file)."""
+    now = time.time()
+    tid = db.x("INSERT INTO tasks(created,updated,state,repo,base,model,prompt,outcome,runs,files_changed,started,ended) "
+               "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", (now, now, "done", "demo/first-contact", "main", "vellur-coder",
+                                                   "Demo: NOVA — FIRST CONTACT, a native Xbox game", "completed", 1, 3, now, now)).lastrowid
+    db.kv_set(f"task_workflow_{tid}", {"class": "xbox_game", "title": "Native Xbox game", "reason": "keyword “xbox”",
+                                        "ticket_type": "xbox", "visual": False, "scope": "", "large": False,
+                                        "stages": ["understand", "plan", "implement", "verify", "deliver"], "conditional": {},
+                                        "skills": ["nova-xbox-game", "verification-before-completion"], "guidance": "", "operability": None})
+    db.kv_set(f"task_xbox_{tid}", {"enabled": True})
+    st = {"implementation": {"status": "done", "at": now, "detail": "NOVA verification: verified"},
+          "native_build": {"status": "done", "at": now, "detail": "clang version 23.1.6 (x86_64-w64-mingw32uwp)"},
+          "package_validated": {"status": "done", "at": now, "detail": "signed by CN=NOVA-Xbox-Developer; digests verified"},
+          "ready": {"status": "done", "at": now, "detail": "signed package ready"},
+          "deployed": {"status": "done", "at": now, "detail": "installed Nova.FirstContact_1.0.0.3_x64__demo (simulated)"},
+          "launched": {"status": "done", "at": now, "detail": "started; the game's process is running (simulated)"}}
+    bid = db.x("INSERT INTO xbox_builds(task_id,run,created,identity,name,version,stages,facts,package,sha256,size) "
+               "VALUES(?,?,?,?,?,?,?,?,?,?,?)", (tid, 1, now, "Nova.FirstContact", "FirstContact", "1.0.0.3", json.dumps(st),
+                                               json.dumps({"tests": {"ok": True, "passed": 32, "total": 32}}), "", "0" * 64, 128229)).lastrowid
+    for action, detail in (("deploy", "installed Nova.FirstContact_1.0.0.3_x64__demo (simulated)"),
+                           ("launch", "started; the game's process is running (simulated)")):
+        db.x("INSERT INTO xbox_jobs(build_id,action,status,created,claimed,finished,result) VALUES(?,?,?,?,?,?,?)",
+             (bid, action, "done", now, now, now, json.dumps({"ok": True, "detail": detail})))
+    db.kv_set("xbox_console", {"host": "192.168.1.134", "port": 11443, "name": "XBOX", "pin_sha256": ""})
+    db.x("INSERT INTO xbox_relays(name,token_hash,created,last_seen,info) VALUES(?,?,?,?,?)",
+         ("Demo relay (simulated)", "demo-" + secrets.token_hex(8), now, now + 10 ** 7,
+          json.dumps({"version": "1.0.0", "platform": "Windows 11", "console": {
+              "reachable": True, "auth": "ok", "pin_ok": True, "identity_ok": True, "dev_mode": True,
+              "os_version": "10.0.26100.9662", "machine_name": "XBOX", "checked_at": now}})))
+
+
 async def main() -> None:
     ctrl = build()
     ctrl.env = replace(ctrl.env, agent_runner_url="http://demo.invalid", agent_runner_secret="preview-only-runner-secret-000")
@@ -262,6 +295,7 @@ async def main() -> None:
         Auth(ctrl.db).set_password(os.environ.get("PREVIEW_AUTH_PASSWORD") or "preview-temporary-password", True)
     admin_app = build_admin(ctrl, router=router, agent=manager)
     seed_demo_image(admin_app, ctrl.db, cid, tid)
+    seed_demo_xbox(ctrl.db)
     app = admin_app if real_auth else AsOwner(admin_app)
     port = int(os.environ.get("PORT", "4173"))
     await uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning")).serve()

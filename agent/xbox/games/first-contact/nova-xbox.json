@@ -1,0 +1,11 @@
+{
+  "name": "FirstContact",
+  "display_name": "NOVA - First Contact",
+  "description": "A first-person walk through a retrofuturistic chrome plaza: bring the three beacons online.",
+  "version": "1.0.0",
+  "identity": "Nova.FirstContact",
+  "background": "#0B0716",
+  "accent": "#FF7AB8",
+  "sources": ["src/*.cpp"],
+  "tests": ["tests/*.cpp"]
+}

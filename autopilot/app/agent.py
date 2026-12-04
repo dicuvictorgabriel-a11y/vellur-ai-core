@@ -500,6 +500,7 @@ class AgentManager:
                                         transport=runner_transport, timeout=httpx.Timeout(30, read=300, write=300))
         self._jobs: dict[int, asyncio.Task] = {}
         self._closing = False
+        self.xbox = None                          # app/xbox.py registers itself (native Xbox builds)
         self.activity: dict[int, list] = {}      # processes running right now in each task (from the runner)
         self.previews: dict[str, tuple] = {}     # preview link token -> (task id, expiry); minted only for a logged-in owner
         self.attachments = AttachmentStore(ctrl)
@@ -782,7 +783,9 @@ class AgentManager:
         tools = bool(self.task_tools(tid).get("tools"))
         design = bool(self.workflow(tid).get("visual"))
         operability = self.workflow(tid).get("operability")
-        spec = qa.verify_spec(q["checklist"], claims, tools, q.get("previous"), design=design, operability=operability)
+        xbox = bool(self.xbox and self.xbox.task_enabled(tid))
+        spec = qa.verify_spec(q["checklist"], claims, tools, q.get("previous"), design=design, operability=operability,
+                              xbox={"build_number": self.xbox.next_build_number()} if xbox else None)
         try:
             facts = (await self._runner("POST", f"/tasks/{tid}/verify", json=spec, timeout=900)).json()
         except AgentError as e:
@@ -796,13 +799,22 @@ class AgentManager:
                 if (q.get("facts") or {}).get(name):
                     facts[name] = q["facts"][name]
             verdict = qa.judge(q["checklist"], claims, facts, report.get("claim", ""), tools, design=design,
-                               operability=operability)
+                               operability=operability, xbox=xbox)
             passed = {c["id"] for c in verdict["checks"] if c["status"] == "passed"}
             q["previous"] = {k: {"fingerprint": fp, "passed": k in passed} for k, fp in (facts.get("fingerprints") or {}).items()}
             q["facts"] = {k: facts[k] for k in ("tests", "browser", "design") if facts.get(k)}
             verdict["seconds"] = facts.get("seconds")
             verdict["shots"] = [v["screenshot"] for v in ((facts.get("browser") or {}).get("viewports") or []) if v.get("screenshot")]
         verdict.update(run=run, at=time.time())
+        if xbox and facts is not None:
+            try:
+                b = await self.xbox.ingest(tid, run, facts.get("xbox"), verdict)
+            except Exception as e:  # noqa: BLE001 — a signing problem never breaks the task's verdict
+                b, verdict["xbox_error"] = None, f"{e.__class__.__name__}: {str(e)[:200]}"
+            if b:
+                verdict["xbox_build"] = b["id"]
+                self._ev(tid, run, "status", text=f"Xbox build #{b['id']} {b['version']}: " + ", ".join(
+                    f"{s['label']} {s['status']}" for s in b["stages"] if s.get("status") not in ("unknown", None)))
         q["last"] = verdict
         q.setdefault("history", []).append({"run": run, "delivery": verdict["delivery"], "failed": verdict["failed"][:12],
                                             "attempt": int(q.get("attempts") or 0), "at": verdict["at"]})
@@ -822,6 +834,28 @@ class AgentManager:
         self._ev(tid, run, "verification", text=f"NOVA verification: {verdict['delivery']} — {text}",
                  delivery=verdict["delivery"], summary=text, failed=verdict["failed"][:12],
                  blockers=verdict["blockers"], shots=verdict.get("shots", []))
+
+    async def xbox_build(self, tid: int) -> Optional[dict]:
+        """Build for Xbox on demand (the owner's button): only the native build, outside the full quality gate."""
+        if not (self.xbox and self.xbox.task_enabled(tid)):
+            raise AgentError("invalid", "this task is not an Xbox game request", 400)
+        if self._jobs.get(tid) and not self._jobs[tid].done():
+            raise AgentError("busy", "the task is still running; build when it has finished", 409)
+        run = int((self.task(tid) or {}).get("runs") or 1)
+        self._ev(tid, run, "status", text="NOVA is building the game for Xbox (native x64 UWP)")
+        spec = {"syntax": False, "tests": False, "browser": False, "design": False, "tools": False, "cites": [],
+                "xbox": {"build_number": self.xbox.next_build_number()}}
+        facts = (await self._runner("POST", f"/tasks/{tid}/verify", json=spec, timeout=900)).json()
+        xf = facts.get("xbox") or {}
+        if not xf.get("ran"):
+            self._ev(tid, run, "notice", text=f"Xbox build could not run: {xf.get('reason', 'unknown reason')}")
+            return None
+        q = self.quality(tid) or {}
+        b = await self.xbox.ingest(tid, run, xf, q.get("last"))
+        if b:
+            self._ev(tid, run, "status", text=f"Xbox build #{b['id']} {b['version']}: " + ", ".join(
+                f"{s['label']} {s['status']}" for s in b["stages"] if s.get("status") not in ("unknown", None)))
+        return b
 
     def _correction_blocker(self, tid: int, q: dict) -> str:
         """Why no automatic correction may start ("" when one may)."""
@@ -876,6 +910,8 @@ class AgentManager:
         if st.get("agent_workflow_intelligence", True):
             w = wfi.classify(prompt, len(checklist["criteria"]), bool(st.get("agent_design_intelligence", True)))
             self.db.kv_set(f"task_workflow_{tid}", w)
+            if w["class"] == "xbox_game":       # native Xbox game: NOVA builds it natively (docs/XBOX.md)
+                self.db.kv_set(f"task_xbox_{tid}", {"enabled": True})
             qa.add_standard_criteria(checklist, wfi.operability_criteria(w))    # docs/intelligence/OPERABILITY.md
         if st.get("agent_quality_gate", True):
             self._save_quality(tid, {"enabled": True, "checklist": checklist, "attempts": 0,
