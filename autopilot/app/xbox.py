@@ -50,6 +50,17 @@ KEEP_BUILDS = 30                 # per identity; older packages are deleted (rec
 HOST_RE = re.compile(r"^(?:\d{1,3}\.){3}\d{1,3}$|^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$")
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 RELAY_KIT = Path(__file__).resolve().parent / "static" / "xbox-relay"
+RELAY_SCRIPT = RELAY_KIT / "nova_xbox_relay.py"
+
+
+def relay_offer() -> dict:
+    """The relay version this NOVA ships, so paired relays update themselves (no visit to the PC needed)."""
+    try:
+        src = RELAY_SCRIPT.read_bytes()
+    except OSError:
+        return {}
+    m = re.search(rb'^VERSION = "([0-9.]+)"', src, re.M)
+    return {"version": m.group(1).decode(), "sha256": hashlib.sha256(src).hexdigest()} if m else {}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS xbox_builds (
@@ -391,17 +402,13 @@ class Xbox:
         info = {k: body.get(k) for k in ("version", "platform", "openappx", "cert_installed")}
         c = body.get("console") if isinstance(body.get("console"), dict) else {}
         info["console"] = {k: c.get(k) for k in ("reachable", "auth", "pin_ok", "identity_ok", "dev_mode", "os_version",
-                                                 "device_family", "machine_name", "address", "detail", "checked_at")}
+                                                 "device_family", "machine_name", "address", "detail", "checked_at",
+                                                 "renewed")}
         info["console"]["detail"] = str(info["console"].get("detail") or "")[:300]
+        if info["console"].get("renewed"):
+            self.db.event("info", "xbox", f"home relay: {str(info['console']['renewed'])[:200]}")
         self.db.x("UPDATE xbox_relays SET last_seen=?, info=? WHERE id=?", (time.time(), json.dumps(info), relay["id"]))
-        addr = str(info["console"].get("address") or "")
-        if not self.console()["host"] and addr.count(":") == 1:   # paired before the address was saved in NOVA
-            host, _, port = addr.partition(":")
-            try:
-                self.set_console(host, int(port) if port.isdigit() else 11443, name=str(info["console"].get("machine_name") or ""))
-                self.db.event("info", "xbox", f"console address {host} taken from the home relay")
-            except (XboxError, ValueError):
-                pass                                               # not a private address: the owner sets it by hand
+        self._follow_console(info["console"])
         self._expire()
         jobs = []
         for j in self.db.all("SELECT * FROM xbox_jobs WHERE status='queued' ORDER BY id LIMIT 3"):
@@ -419,7 +426,26 @@ class Xbox:
             if cert:
                 job["certificate"] = {"thumbprint": cert["thumbprint"], "url": "/autopilot/api/xbox/relay/certificate"}
             jobs.append(job)
-        return {"jobs": jobs, "poll_interval": POLL_INTERVAL, "console": self.console()}
+        return {"jobs": jobs, "poll_interval": POLL_INTERVAL, "console": self.console(), "relay": relay_offer()}
+
+    def _follow_console(self, diag: dict) -> None:
+        """Keep NOVA's console address in step with the relay: fill it when it was never saved, and follow the console
+        to a new home address (DHCP) only when the relay proved it is the same machine. Private addresses only."""
+        addr = str(diag.get("address") or "")
+        if addr.count(":") != 1:
+            return
+        host, _, port = addr.partition(":")
+        cur = self.console()
+        name = str(diag.get("machine_name") or "")
+        proven = diag.get("identity_ok") is True and diag.get("auth") == "ok" and (not cur["name"] or cur["name"] == name)
+        if cur["host"] == host or (cur["host"] and not proven):
+            return
+        try:
+            self.set_console(host, int(port) if port.isdigit() else 11443, name=name or cur["name"])
+        except (XboxError, ValueError):
+            return                                             # not a private address: the owner sets it by hand
+        self.db.event("info", "xbox", f"console address {host} reported by the home relay"
+                      + (f" (was {cur['host']})" if cur["host"] else ""))
 
     def result(self, relay: dict, jid: int, body: dict) -> dict:
         j = self.db.one("SELECT * FROM xbox_jobs WHERE id=? AND relay_id=? AND status='claimed'", (jid, relay["id"]))
@@ -617,6 +643,14 @@ def register(app: FastAPI, ctrl, agent, admin, admin_write) -> Xbox:
             return svc.pair(body.code, body.name)
         except XboxError as e:
             return err(e)
+
+    @app.get("/autopilot/api/xbox/relay/script")
+    async def relay_script(request: Request):
+        try:
+            svc.relay_auth(request)
+        except XboxError as e:
+            return err(e)
+        return Response(RELAY_SCRIPT.read_bytes(), media_type="text/x-python")
 
     @app.post("/autopilot/api/xbox/relay/poll")
     async def relay_poll(request: Request):

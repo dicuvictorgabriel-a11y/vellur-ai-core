@@ -367,6 +367,26 @@ async def test_console_address_comes_from_the_relay_when_not_saved(agents):
     assert (await admin.post("/autopilot/api/xbox/relay/poll", json=home, headers=auth)).status_code == 200
     st = (await admin.get("/autopilot/api/xbox", headers=ADMIN)).json()
     assert st["console"]["host"] == "192.168.1.134" and st["console"]["port"] == 11443 and st["state"] == "online"
-    other = {"console": dict(ONLINE["console"], address="192.168.1.200:11443")}
-    await admin.post("/autopilot/api/xbox/relay/poll", json=other, headers=auth)
-    assert (await admin.get("/autopilot/api/xbox", headers=ADMIN)).json()["console"]["host"] == "192.168.1.134"   # never overwritten
+    unproven = {"console": dict(ONLINE["console"], address="192.168.1.200:11443", identity_ok=None)}
+    await admin.post("/autopilot/api/xbox/relay/poll", json=unproven, headers=auth)
+    assert (await admin.get("/autopilot/api/xbox", headers=ADMIN)).json()["console"]["host"] == "192.168.1.134"
+    impostor = {"console": dict(ONLINE["console"], address="192.168.1.201:11443", machine_name="OTHER")}
+    await admin.post("/autopilot/api/xbox/relay/poll", json=impostor, headers=auth)
+    assert (await admin.get("/autopilot/api/xbox", headers=ADMIN)).json()["console"]["host"] == "192.168.1.134"
+    # DHCP moved the console and the relay proved it is the same machine: NOVA follows it
+    moved = {"console": dict(ONLINE["console"], address="192.168.1.150:11443")}
+    await admin.post("/autopilot/api/xbox/relay/poll", json=moved, headers=auth)
+    assert (await admin.get("/autopilot/api/xbox", headers=ADMIN)).json()["console"]["host"] == "192.168.1.150"
+
+
+async def test_relay_is_offered_its_own_update_by_nova(agents):
+    import hashlib
+    from app.xbox import RELAY_SCRIPT
+    ctrl, router, mgr, runner, gh, admin = agents()
+    auth = await relay_pair(admin)
+    offer = (await admin.post("/autopilot/api/xbox/relay/poll", json=ONLINE, headers=auth)).json()["relay"]
+    src = RELAY_SCRIPT.read_bytes()
+    assert offer["sha256"] == hashlib.sha256(src).hexdigest() and f'VERSION = "{offer["version"]}"'.encode() in src
+    assert (await admin.get("/autopilot/api/xbox/relay/script")).status_code == 401           # relays only
+    r = await admin.get("/autopilot/api/xbox/relay/script", headers=auth)
+    assert r.status_code == 200 and hashlib.sha256(r.content).hexdigest() == offer["sha256"]

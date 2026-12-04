@@ -89,6 +89,20 @@ Microsoft's SDK. The kit is a thin adapter over the OS APIs (window, D3D11, game
 - The relay pins the Device Portal certificate (SHA-256) and checks it **before** sending credentials; it checks the
   console's machine name before every job (DHCP may move the address); it verifies the SHA-256 of every package and
   the thumbprint of the certificate NOVA serves.
+- **Unattended operation (relay 1.1.0; on the owner's console the certificate changed twice, after restarts).**
+  When the Device Portal presents a new certificate, or the console stops answering at its address (DHCP), the relay
+  accepts the new certificate or finds the console on the home /24 (port 11443, at most every 10 min) only if the
+  device proves it is the paired console: the certificate's issuer is "Microsoft Windows Web Management … (<name>)"
+  with the machine name recorded at pairing **and** the Device Portal reports that machine name. This automatic path
+  exists only when **no Device Portal password is stored** (the owner's choice: authentication off, nothing secret can
+  leak); with a password stored, a new certificate still needs `repin` on the PC. NOVA follows the console to a new
+  address only when the relay reports the identity as proven, and records each change in the activity log.
+  Known limit: someone on the home network could imitate the issuer name and machine name; the owner accepted that
+  risk by turning Device Portal authentication off.
+- The relay updates itself from the NOVA it is paired with (poll offers version + SHA-256; the script is downloaded
+  with the relay token over HTTPS, checked against the SHA-256 and compiled before it replaces itself; the previous
+  copy is kept as `.bak`). One copy runs at a time (lock file); Windows restarts it if it stops (scheduled task with
+  restart on failure). The PC must stay on and signed in, with sleep disabled.
 - Relay authentication: one-time pairing code (15 min, 10 wrong guesses burn it) → a random relay token stored hashed;
   revocable in the UI. Relay endpoints do not accept the dashboard cookie (no CSRF surface); owner endpoints use the
   session + `X-Vellur-Request` header like the rest of the dashboard.
@@ -111,7 +125,8 @@ Microsoft's SDK. The kit is a thin adapter over the OS APIs (window, D3D11, game
    **Game** (View details → App type) to give it game resources instead of app limits.
 5. Play with the controller and press **It works on my Xbox** (or **It does not work**, with a note).
 
-The relay PC must be on while deploying. Retail Mode or a console that is off shows as "Console unreachable"; NOVA never
+The relay PC must be on (signed in, sleep disabled) while deploying; after the first setup it needs no visits: new
+certificates, a new console address and new relay versions are handled by the relay itself. Retail Mode or a console that is off shows as "Console unreachable"; NOVA never
 switches modes. No paid infrastructure, no Partner Center account and no licence acceptance are needed for this path.
 
 ## Platform restrictions

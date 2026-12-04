@@ -266,5 +266,8 @@ what works and what is broken, and the acceptance checklist. Precision Studio wa
   and never reach NOVA, prompts, logs or the browser. Never expose the Device Portal publicly or switch console modes.
 - Eight separate states; never infer one from another. `launched` needs the relay's process check. `hardware_verified`
   and `owner_accepted` are set only by the owner. A build or package validation never proves it runs on the console.
+- The relay must keep working unattended (the owner does not visit the PC): it accepts a new console certificate or
+  address only when the console proves its identity and no password is stored, and updates itself from NOVA
+  (`relay_offer`, `/autopilot/api/xbox/relay/script`). Bump its `VERSION` whenever `nova_xbox_relay.py` changes.
 - Never uninstall apps or delete saved data on the console. Tests: `autopilot/tests/test_xbox.py`,
   `test_xbox_relay.py` (mock Device Portal); the real native build runs in CI (`NOVA_XBOX_REQUIRED=1`).

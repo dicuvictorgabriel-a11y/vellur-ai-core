@@ -70,7 +70,9 @@ if ($auto -match '^[yY]') {
     $pyw = Join-Path $Venv "Scripts\pythonw.exe"
     $action = New-ScheduledTaskAction -Execute $pyw -Argument """$Script"" run" -WorkingDirectory $Home_
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
-    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit 0
+    # Unattended: restarted by Windows if it ever stops, started late if the PC was off at sign-in, never time-limited.
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit 0 `
+        -StartWhenAvailable -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew
     Register-ScheduledTask -TaskName "NOVA Xbox relay" -Action $action -Trigger $trigger -Settings $settings -Force | Out-Null
     [Environment]::SetEnvironmentVariable("NOVA_RELAY_HOME", $Home_, "User")
     Start-ScheduledTask -TaskName "NOVA Xbox relay"
