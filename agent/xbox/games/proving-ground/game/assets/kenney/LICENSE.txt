@@ -1,0 +1,8 @@
+Vehicle, track and decoration models, the colour map texture and the sounds in this folder are by Kenney
+(www.kenney.nl), taken unchanged from github.com/KenneyNL/Starter-Kit-Racing at commit
+2f2e5f2646dda89cb21d4e8539bab60c6e955dc8 ("3D Models & sounds (CC0 licensed)").
+
+Licence: Creative Commons Zero, CC0 1.0 Universal (public domain dedication).
+https://creativecommons.org/publicdomain/zero/1.0/
+
+Credit is not required by CC0; NOVA credits Kenney in the game's diagnostics overlay anyway.

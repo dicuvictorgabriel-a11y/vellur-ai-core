@@ -3,16 +3,25 @@
 works and by NOVA's runner for the trusted verification after the run.
 
   nova-xbox init DIR [--template first-contact] [--name N]   start a game project from a template
-  nova-xbox test [DIR]                                     compile and run the headless gameplay tests (host clang)
+  nova-xbox test [DIR]                                     run the headless gameplay tests
   nova-xbox build [DIR] [--build-number N] [--out D]       native x64 UWP build → layout → unsigned .msix + report
   nova-xbox audit EXE                                      PE checks (x64, AppContainer, UWP-allowed imports)
-  nova-xbox doctor                                         toolchain versions and what is missing
+  nova-xbox doctor [--project DIR]                         toolchain versions and what is missing
+  nova-xbox engines                                        the game engines this image can build, with versions
+
+Two engines (nova-xbox.json "engine"; docs/XBOX-ENGINES.md):
+  "kit" (default)  NOVA's lightweight Direct3D 11 kit (agent/xbox/kit): C++ games compiled with llvm-mingw. Small and
+                   fast; no mesh, texture or audio loading.
+  "godot3"         Godot Engine 3.6 (MIT), the full 3D engine: imported glTF meshes, textures, materials, lights and
+                   shadows, animation, 3D audio, Bullet physics, controller input and vibration. The project is exported
+                   with Godot's official prebuilt UWP template by the Linux headless editor; native C code (GDNative)
+                   is compiled with the same llvm-mingw toolchain. Tests run headless with the same Godot binary.
 
 Every command prints one JSON object with --json. Exit codes: 0 ok, 1 the build/test/audit failed, 2 bad usage or a
 missing tool. A successful build proves compilation, linking and package structure only: never that the game runs on
 the console (that needs a deployment and the owner's confirmation).
 
-Toolchain (pinned in agent/Dockerfile): llvm-mingw (clang, x86_64-w64-mingw32uwp target, open source; no Microsoft SDK
+Toolchain (pinned in agent/Dockerfile; Godot pinned in agent/xbox/engines/godot3/engine.json): llvm-mingw (clang, x86_64-w64-mingw32uwp target, open source; no Microsoft SDK
 download, so no licence is accepted on the owner's behalf), glslangValidator (HLSL validation), openappx (pack, inspect).
 Signing never happens here: the signing key stays in NOVA's controller.
 """
@@ -31,6 +40,9 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
+import xml.etree.ElementTree as ET
+import zipfile
 import zlib
 from pathlib import Path
 from xml.sax.saxutils import escape
@@ -43,6 +55,8 @@ TOOLCHAIN = Path(os.environ.get("NOVA_XBOX_TOOLCHAIN", "/opt/llvm-mingw"))
 PYTHON = os.environ.get("NOVA_XBOX_PYTHON", "/opt/nova-xbox/bin/python3")
 CACHE = Path(os.environ.get("NOVA_XBOX_CACHE") or (Path(os.environ.get("AGENT_WORK", str(Path.home()))) / ".cache" / "nova-xbox"))
 PUBLISHER = os.environ.get("NOVA_XBOX_PUBLISHER", "CN=NOVA-Xbox-Developer")
+GODOT_HOME = Path(os.environ.get("NOVA_GODOT_HOME", "/opt/godot"))   # godot, templates/uwp_x64_*.zip, engine.json
+ENGINES = ("kit", "godot3")
 TRIPLE = "x86_64-w64-mingw32uwp"
 CXXFLAGS = ["-std=c++17", "-O2", "-Wall", "-Wno-unused-function", "-ffunction-sections", "-fdata-sections"]
 LDFLAGS = ["-static", "-mwindows", "-municode", "-Wl,--appcontainer", "-Wl,--gc-sections", "-s"]
@@ -75,9 +89,9 @@ def out(obj: dict, as_json: bool, code: int) -> int:
     return code
 
 
-def run(cmd: list, cwd=None, timeout=600) -> tuple[int, str]:
+def run(cmd: list, cwd=None, timeout=600, env=None) -> tuple[int, str]:
     try:
-        p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+        p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout, env=env)
         return p.returncode, (p.stdout + p.stderr)
     except FileNotFoundError:
         return 127, f"not found: {cmd[0]}"
@@ -115,9 +129,32 @@ def load_project(d: Path) -> dict:
     for k in ("background", "accent"):
         if k in p and not re.fullmatch(r"#[0-9A-Fa-f]{6}", str(p[k])):
             raise ProjectError(f"{k} must be a colour like #112233")
+    engine = str(p.get("engine", "kit"))
+    if engine not in ENGINES:
+        raise ProjectError(f"engine must be one of {', '.join(ENGINES)} (got {engine!r})")
     p.update(name=name, identity=ident, version=ver, display_name=str(p.get("display_name", name))[:60],
              description=str(p.get("description", name))[:200], background=p.get("background", "#0B0716"),
-             accent=p.get("accent", "#FF7AB8"), sources=p.get("sources") or ["src/*.cpp"], tests=p.get("tests") or [])
+             accent=p.get("accent", "#FF7AB8"), sources=p.get("sources") or ["src/*.cpp"], tests=p.get("tests") or [],
+             engine=engine)
+    if engine == "godot3":
+        g = p.get("godot") or {}
+        if not isinstance(g, dict):
+            raise ProjectError("godot must be an object")
+        proj = str(g.get("project", "game"))
+        if ".." in Path(proj).parts or Path(proj).is_absolute() or not (d / proj / "project.godot").is_file():
+            raise ProjectError(f"godot.project must name a folder inside the game project that holds project.godot ({proj})")
+        nat = g.get("native") or None
+        if nat is not None:
+            if not isinstance(nat, dict) or not re.fullmatch(r"[a-z][a-z0-9_]{1,40}", str(nat.get("library", ""))):
+                raise ProjectError("godot.native.library must be a lower-case name like nova_native")
+            ndir = str(nat.get("dir", "native"))
+            if ".." in Path(ndir).parts or Path(ndir).is_absolute():
+                raise ProjectError("godot.native.dir must stay inside the Godot project")
+            nat = {"library": str(nat["library"]), "sources": list(nat.get("sources") or ["native/*.c"]), "dir": ndir}
+        tests = str(g.get("tests", ""))
+        if tests and not re.fullmatch(r"res://[A-Za-z0-9_./-]+\.gd", tests):
+            raise ProjectError("godot.tests must be a res:// path to a GDScript file that extends SceneTree")
+        p["godot"] = {"project": proj, "native": nat, "tests": tests}
     return p
 
 
@@ -184,7 +221,16 @@ def compile_one(cxx: str, src: Path, includes: list, flags: list, cid: str, log:
 
 
 # ── PE audit (pure Python) ────────────────────────────────────────────────────────────────────────────────────────
-def pe_audit(data: bytes) -> dict:
+# The Visual C++ UWP runtime, provided by the Microsoft.VCLibs.140.00 framework package that Godot's MSVC-built UWP
+# template declares as a dependency. Allowed only for engine packages whose manifest declares that framework.
+VCLIBS_DLLS = {"vccorlib140_app.dll", "msvcp140_app.dll", "vcruntime140_app.dll", "concrt140_app.dll"}
+UWP_EXTRA_DLLS = {"iphlpapi.dll"}   # IP Helper: the UWP-allowed subset (GetAdaptersAddresses), imported by Godot
+
+
+def pe_audit(data: bytes, allowed: set | None = None, require_gui: bool = True) -> dict:
+    """PE checks for an Xbox UWP image. `allowed` adds DLL names (lower case) the package itself provides or declares
+    (package-local DLLs, a framework dependency); `require_gui` is False for DLLs."""
+    allowed = {x.lower() for x in (allowed or set())}
     res = {"ok": False, "machine": None, "appcontainer": False, "nx": False, "aslr": False, "subsystem": None,
            "imports": {}, "problems": []}
     try:
@@ -240,10 +286,10 @@ def pe_audit(data: bytes) -> dict:
             res["problems"].append("machine is not x64 (AMD64)")
         if not res["appcontainer"]:
             res["problems"].append("AppContainer flag missing (link with --appcontainer)")
-        if subsystem != 2:
+        if require_gui and subsystem != 2:
             res["problems"].append("subsystem is not Windows GUI")
         for dll, funcs in imports.items():
-            if not ALLOWED_DLLS.match(dll):
+            if not ALLOWED_DLLS.match(dll) and dll.lower() not in allowed:
                 res["problems"].append(f"import from {dll} is not available to UWP apps")
             for fn in funcs:
                 if fn in DENIED_FUNCS:
@@ -315,6 +361,275 @@ def openappx(*args: str, timeout=300) -> tuple[int, str]:
     return run([py, "-m", "openappx", *args], timeout=timeout)
 
 
+# ── Godot 3 engine (docs/XBOX-ENGINES.md) ─────────────────────────────────────────────────────────────────────────
+GODOT_LOGOS = {"StoreLogo.png": (50, 50), "Square44x44Logo.png": (44, 44), "Square71x71Logo.png": (71, 71),
+               "Square150x150Logo.png": (150, 150), "Square310x310Logo.png": (310, 310),
+               "Wide310x150Logo.png": (310, 150), "SplashScreen.png": (620, 300)}
+GODOT_EXCLUDE = {".import", ".nova", ".git", ".mono", "export_presets.cfg"}
+VCLIBS = "Microsoft.VCLibs.140.00"
+NS = {"f": "http://schemas.microsoft.com/appx/manifest/foundation/windows10"}
+
+
+def engine_spec(engine: str) -> dict:
+    f = SHARE / "engines" / engine / "engine.json"
+    return json.loads(f.read_text()) if f.is_file() else {}
+
+
+def godot_engine() -> dict:
+    """The installed Godot editor and UWP templates, checked against the pinned engine.json."""
+    spec = engine_spec("godot3")
+    exe = GODOT_HOME / "godot"
+    info = {"id": "godot3", "version": spec.get("version", ""), "home": str(GODOT_HOME), "editor": "",
+            "templates": {}, "templates_ok": False, "ready": False}
+    if exe.is_file() and os.access(exe, os.X_OK):
+        code, text = run([str(exe), "--version"], timeout=60, env=godot_env(CACHE / "godot-home"))
+        lines = [ln for ln in text.strip().splitlines() if re.match(r"^\d+\.\d+", ln.strip())]
+        info["editor"] = lines[-1].strip() if code == 0 and lines else ""
+    want = ((spec.get("downloads") or {}).get("templates") or {}).get("members") or {}
+    for name, sha in want.items():
+        t = GODOT_HOME / "templates" / Path(name).name
+        info["templates"][Path(name).name] = "ok" if t.is_file() and hashlib.sha256(t.read_bytes()).hexdigest() == sha \
+            else ("hash mismatch" if t.is_file() else "missing")
+    info["templates_ok"] = bool(want) and all(v == "ok" for v in info["templates"].values())
+    info["ready"] = bool(info["editor"]) and info["templates_ok"]
+    return info
+
+
+def godot_env(home: Path) -> dict:
+    """Godot keeps editor settings and user:// data under HOME: give every run its own folder, never the agent's."""
+    home.mkdir(parents=True, exist_ok=True)
+    return dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"), XDG_DATA_HOME=str(home / ".local/share"),
+                XDG_CACHE_HOME=str(home / ".cache"))
+
+
+def godot_stage(d: Path, p: dict, stage: Path) -> Path:
+    """A clean copy of the Godot project: never the agent's .import cache, native binaries or export presets."""
+    src = d / p["godot"]["project"]
+    shutil.rmtree(stage, ignore_errors=True)
+    shutil.copytree(src, stage, symlinks=False,
+                    ignore=lambda folder, names: [n for n in names if n in GODOT_EXCLUDE or n.endswith((".so", ".dll"))])
+    return stage
+
+
+def godot_native(d: Path, p: dict, stage: Path, log: list, target: str) -> dict:
+    """Compiles the project's GDNative C library: target "host" (.so for the headless tests) or "uwp" (.dll, llvm-mingw
+    x86_64-w64-mingw32uwp, AppContainer, static runtime)."""
+    nat = p["godot"].get("native")
+    if not nat:
+        return {"built": False}
+    srcs = files(d, nat["sources"])
+    if not srcs:
+        raise ProjectError("godot.native.sources match no files")
+    lib, outd = nat["library"], stage / nat["dir"]
+    gdnlib = outd / f"{lib}.gdnlib"
+    if not gdnlib.is_file() or "UWP.64" not in gdnlib.read_text():
+        raise ProjectError(f"{nat['dir']}/{lib}.gdnlib with an UWP.64 entry is missing from the Godot project")
+    outd.mkdir(parents=True, exist_ok=True)
+    inc = SHARE / "engines" / "godot3" / "native" / "include"
+    flags = ["-O2", "-std=c11", "-Wall", f"-I{inc}"]
+    if target == "uwp":
+        cc = tool(f"{TRIPLE}-clang")
+        out_f = outd / f"{lib}.dll"
+        cmd = [cc, "-shared", *flags, *map(str, srcs), "-o", str(out_f), "-static", "-Wl,--appcontainer", "-s"]
+    else:
+        cc = shutil.which("clang") or shutil.which("gcc") or ""
+        out_f = outd / f"lib{lib}.so"
+        cmd = [cc, "-shared", "-fPIC", *flags, *map(str, srcs), "-o", str(out_f), "-lm"]
+    if not cc:
+        raise ProjectError(f"no C compiler for the {target} native library")
+    code, text = run(cmd)
+    log.append(f"native {lib} ({target}): {'ok' if code == 0 else 'FAILED'}\n{text.strip()}".strip())
+    if code != 0:
+        return {"built": False, "error": text[-3000:], "target": target}
+    res = {"built": True, "library": lib, "target": target, "file": out_f.name, "compiler": compiler_id(cc)}
+    if target == "uwp":
+        audit = pe_audit(out_f.read_bytes(), require_gui=False)
+        res["audit"] = {k: v for k, v in audit.items() if k != "imports"} | {"dlls": sorted(audit["imports"])}
+    return res
+
+
+def godot_presets(p: dict, version: str, tests: bool = False) -> str:
+    major, minor, build, rev = version.split(".")
+    e = lambda v: str(v).replace("\\", "\\\\").replace('"', '\\"')   # noqa: E731
+    tpl = GODOT_HOME / "templates"
+    guid = lambda k: str(uuid.uuid5(uuid.NAMESPACE_URL, f"nova-xbox:{k}"))   # noqa: E731
+    return f"""[preset.0]
+
+name="UWP"
+platform="UWP"
+runnable=true
+custom_features=""
+export_filter="all_resources"
+include_filter=""
+exclude_filter="{'' if tests else 'tests/*'}"
+export_path=""
+script_export_mode=1
+script_encryption_key=""
+
+[preset.0.options]
+
+custom_template/debug="{e(tpl / 'uwp_x64_debug.zip')}"
+custom_template/release="{e(tpl / 'uwp_x64_release.zip')}"
+architecture/target=2
+command_line/extra_args=""
+package/display_name="{e(p['display_name'])}"
+package/short_name="{e(p['display_name'][:40])}"
+package/unique_name="{e(p['identity'])}"
+package/description="{e(p['description'])}"
+package/publisher="{e(PUBLISHER)}"
+package/publisher_display_name="NOVA"
+identity/product_guid="{guid(p['identity'])}"
+identity/publisher_guid="{guid(PUBLISHER)}"
+signing/certificate=""
+signing/password=""
+signing/algorithm=2
+version/major={int(major)}
+version/minor={int(minor)}
+version/build={int(build)}
+version/revision={int(rev)}
+orientation/landscape=true
+orientation/portrait=false
+orientation/landscape_flipped=true
+orientation/portrait_flipped=false
+images/background_color="{e(p['background'])}"
+images/store_logo=null
+images/square44x44_logo=null
+images/square71x71_logo=null
+images/square150x150_logo=null
+images/square310x310_logo=null
+images/wide310x150_logo=null
+images/splash_screen=null
+tiles/show_name_on_square150x150=false
+tiles/show_name_on_wide310x150=false
+tiles/show_name_on_square310x310=false
+capabilities/allJoyn=false
+capabilities/codeGeneration=false
+capabilities/internetClient=false
+capabilities/internetClientServer=false
+capabilities/privateNetworkClientServer=false
+"""
+
+
+def godot_test(a, d: Path, p: dict) -> int:
+    t0 = time.time()
+    tests = p["godot"].get("tests")
+    if not tests:
+        return out({"ok": None, "ran": False, "engine": "godot3", "detail": "the project declares no headless tests "
+                    "(godot.tests in nova-xbox.json)"}, a.json, 0)
+    eng = godot_engine()
+    if not eng["ready"]:
+        return out({"ok": None, "ran": False, "engine": "godot3", "detail": "Godot 3.6 is not installed in this agent "
+                    f"image (editor: {eng['editor'] or 'missing'}, templates: {eng['templates']})"}, a.json, 2)
+    log: list = []
+    with tempfile.TemporaryDirectory() as td:
+        stage = godot_stage(d, p, Path(td) / "project")
+        try:
+            nat = godot_native(d, p, stage, log, "host")
+        except ProjectError as e:
+            return out({"ok": False, "ran": False, "stage": "native", "error": str(e)}, a.json, 1)
+        if nat.get("error"):
+            return out({"ok": False, "ran": False, "stage": "native", "log": nat["error"]}, a.json, 1)
+        (stage / "export_presets.cfg").write_text(godot_presets(p, f"{p['version']}.0", tests=True))
+        env = godot_env(Path(td) / "home")
+        godot = str(GODOT_HOME / "godot")
+        # --export-pack imports every resource (meshes, textures, sounds) and exits; the tests then load them.
+        code, imp = run([godot, "--no-window", "--path", str(stage), "--export-pack", "UWP", str(Path(td) / "import.pck")],
+                        timeout=600, env=env)
+        if code != 0:
+            return out({"ok": False, "ran": False, "stage": "import", "log": imp[-6000:]}, a.json, 1)
+        code, run_log = run([godot, "--no-window", "--path", str(stage), "--script", tests], timeout=600, env=env)
+    run_log = "\n".join(ln for ln in run_log.splitlines() if "NULL RID" not in ln and "visual_server_raster.cpp" not in ln)
+    m = re.search(r"(\d+)/(\d+) checks passed", run_log)
+    ok = code == 0 and bool(m) and m.group(1) == m.group(2)
+    return out({"ok": ok, "ran": True, "engine": "godot3", "native": nat.get("built", False),
+                "passed": int(m.group(1)) if m else None, "total": int(m.group(2)) if m else None,
+                "seconds": round(time.time() - t0, 1), "log": run_log[-6000:]}, a.json, 0 if ok else 1)
+
+
+def godot_layout(d: Path, p: dict, version: str, outdir: Path, rep: dict, log: list) -> tuple[Path, Path]:
+    """Godot export → NOVA layout. Returns (layout, executable); raises BuildError(stage, message)."""
+    eng = godot_engine()
+    rep["engine"] = {"id": "godot3", "version": eng["version"], "editor": eng["editor"], "templates": eng["templates"]}
+    if not eng["ready"]:
+        raise BuildError("toolchain", "Godot 3.6 headless editor or UWP templates missing or not the pinned ones "
+                         f"(editor: {eng['editor'] or 'missing'}, templates: {eng['templates']}); rebuild the agent image", 2)
+    if not tool(f"{TRIPLE}-clang") and p["godot"].get("native"):
+        raise BuildError("toolchain", f"{TRIPLE}-clang not found (llvm-mingw missing from this agent image)", 2)
+    stage = godot_stage(d, p, outdir / "godot-project")
+    try:
+        nat = godot_native(d, p, stage, log, "uwp")
+        if nat.get("built") and (shutil.which("clang") or shutil.which("gcc")):
+            godot_native(d, p, stage, [], "host")      # the editor loads it while exporting; keeps the log clean
+    except ProjectError as e:
+        raise BuildError("native", str(e))
+    rep["native"] = {k: v for k, v in nat.items() if k != "error"}
+    if nat.get("error"):
+        raise BuildError("compile", "the native library failed to compile")
+    if nat.get("audit") and not nat["audit"]["ok"]:
+        raise BuildError("audit", "native library: " + "; ".join(nat["audit"]["problems"]))
+    (stage / "export_presets.cfg").write_text(godot_presets(p, version))
+    exported = outdir / "godot-export.appx"
+    exported.unlink(missing_ok=True)
+    code, text = run([str(GODOT_HOME / "godot"), "--no-window", "--path", str(stage), "--export", "UWP", str(exported)],
+                     timeout=1200, env=godot_env(outdir / "godot-home"))
+    text = "\n".join(ln for ln in text.splitlines() if "NULL RID" not in ln and "visual_server_raster.cpp" not in ln)
+    errors = [ln for ln in text.splitlines() if ln.startswith(("ERROR", "SCRIPT ERROR"))]
+    log.append(f"godot export: {'ok' if code == 0 and exported.is_file() else 'FAILED'}" + ("\n" + "\n".join(errors[:30]) if errors else ""))
+    if code != 0 or not exported.is_file():
+        raise BuildError("compile", "Godot export failed: " + ("; ".join(errors[:5]) or text[-600:]))
+    rep["compiler"] = f"Godot {eng['editor']} UWP export" + (f" + {nat['compiler']}" if nat.get("built") else "")
+    layout = outdir / "layout"
+    shutil.rmtree(layout, ignore_errors=True)
+    layout.mkdir(parents=True)
+    with zipfile.ZipFile(exported) as z:
+        for m in z.infolist():
+            name = m.filename
+            if name in ("AppxBlockMap.xml", "[Content_Types].xml", "AppxSignature.p7x") or name.endswith("/"):
+                continue
+            if ".." in Path(name).parts or Path(name).is_absolute() or "\\" in name:
+                raise BuildError("package", f"unsafe path in the Godot export: {name}")
+            t = layout / name
+            t.parent.mkdir(parents=True, exist_ok=True)
+            t.write_bytes(z.read(m))
+    exported.unlink(missing_ok=True)
+    own = d / "Assets"
+    for name, (w, h) in GODOT_LOGOS.items():
+        src = own / name
+        (layout / "Assets" / name).write_bytes(src.read_bytes() if src.is_file() else png(w, h, p["background"], p["accent"]))
+    try:
+        root = ET.parse(layout / "AppxManifest.xml").getroot()
+    except (ET.ParseError, OSError) as e:
+        raise BuildError("package", f"the exported manifest is unreadable: {e}")
+    ident = root.find("f:Identity", NS)
+    app = root.find("f:Applications/f:Application", NS)
+    deps = [x.get("Name") for x in root.findall("f:Dependencies/f:PackageDependency", NS)]
+    want = {"Name": p["identity"], "Publisher": PUBLISHER, "Version": version, "ProcessorArchitecture": "x64"}
+    wrong = [f"{k}={ident.get(k)!r}" for k, v in want.items() if ident is None or ident.get(k) != v]
+    if app is None or app.get("Id") != "App" or app.get("Executable") != "godot.uwp.exe":
+        wrong.append("Application must be Id=App, Executable=godot.uwp.exe")
+    if wrong:
+        raise BuildError("package", "unexpected manifest: " + ", ".join(wrong))
+    rep["dependencies"] = deps
+    allowed = {f.name.lower() for f in layout.rglob("*.dll")} | UWP_EXTRA_DLLS | (VCLIBS_DLLS if VCLIBS in deps else set())
+    problems, dlls, per_file = [], set(), {}
+    for f in sorted(list(layout.rglob("*.exe")) + list(layout.rglob("*.dll"))):
+        r = pe_audit(f.read_bytes(), allowed=allowed, require_gui=f.suffix.lower() == ".exe")
+        rel = str(f.relative_to(layout))
+        per_file[rel] = r["ok"]
+        problems += [f"{rel}: {x}" for x in r["problems"]]
+        dlls |= set(r["imports"])
+    rep["audit"] = {"ok": not problems, "problems": problems, "files": per_file, "dlls": sorted(dlls)}
+    if problems:
+        raise BuildError("audit", "; ".join(problems[:8]))
+    return layout, layout / "godot.uwp.exe"
+
+
+class BuildError(Exception):
+    def __init__(self, stage: str, msg: str, code: int = 1):
+        super().__init__(msg)
+        self.stage, self.code = stage, code
+
+
 # ── commands ──────────────────────────────────────────────────────────────────────────────────────────────────────
 def cmd_doctor(a) -> int:
     cxx = tool(f"{TRIPLE}-clang++")
@@ -323,9 +638,33 @@ def cmd_doctor(a) -> int:
             "glslang": run(["glslangValidator", "--version"])[1].splitlines()[0] if shutil.which("glslangValidator") else "",
             "openappx": openappx("--version")[1].strip()[:80], "cache": str(CACHE), "publisher": PUBLISHER}
     missing = [k for k in ("kit", "uwp_compiler", "host_compiler", "openappx") if not info[k] or "No module" in info[k]]
+    g = godot_engine()
+    info["godot3"] = {k: g[k] for k in ("version", "editor", "templates", "ready")}
+    engine = "kit"
+    if getattr(a, "project", None):
+        try:
+            engine = load_project(Path(a.project).resolve())["engine"]
+        except ProjectError as e:
+            info["project_error"] = str(e)
+    info["engine"] = engine
+    if engine == "godot3":
+        missing = [k for k in missing if k not in ("kit", "host_compiler")]
+        if not g["ready"]:
+            missing.append("godot3 (Godot 3.6 headless editor + UWP templates)")
     info["missing"] = missing
     info["ok"] = not missing
     return out(info, a.json, 0 if not missing else 2)
+
+
+def cmd_engines(a) -> int:
+    """The engines this image can build (registry facts: versions and what is installed)."""
+    kit_ok = bool(tool(f"{TRIPLE}-clang++")) and (KIT / "src" / "uwp_main.cpp").is_file()
+    g = godot_engine()
+    spec = engine_spec("godot3")
+    return out({"ok": True, "engines": {
+        "kit": {"installed": kit_ok, "toolchain": compiler_id(tool(f"{TRIPLE}-clang++")) if kit_ok else ""},
+        "godot3": {"installed": g["ready"], "version": spec.get("version", ""), "editor": g["editor"],
+                   "templates": g["templates"], "licence": spec.get("licence", "")}}}, a.json, 0)
 
 
 def cmd_init(a) -> int:
@@ -354,6 +693,8 @@ def cmd_test(a) -> int:
     t0 = time.time()
     try:
         p = load_project(d)
+        if p["engine"] == "godot3":
+            return godot_test(a, d, p)
         tests = files(d, p["tests"])
         srcs = files(d, p["sources"])
     except ProjectError as e:
@@ -394,19 +735,25 @@ def cmd_build(a) -> int:
 
     try:
         p = load_project(d)
-        srcs = files(d, p["sources"])
+        srcs = files(d, p["sources"]) if p["engine"] == "kit" else []
     except ProjectError as e:
         return fail("project", str(e), 2)
-    if not srcs:
+    if p["engine"] == "kit" and not srcs:
         return fail("project", "no source files match `sources` in nova-xbox.json", 2)
     version = f"{p['version']}.{max(0, min(int(a.build_number or 0), 65535))}"
-    rep.update(name=p["name"], identity=p["identity"], version=version, publisher=PUBLISHER,
-               package_family=f"{p['identity']}_*", app_id="Game")
+    rep.update(name=p["name"], identity=p["identity"], version=version, publisher=PUBLISHER, engine_id=p["engine"],
+               package_family=f"{p['identity']}_*", app_id="Game" if p["engine"] == "kit" else "App")
+    outdir = Path(a.out).resolve() if a.out else d / ".nova" / "xbox"
+    if p["engine"] == "godot3":
+        try:
+            layout, exe = godot_layout(d, p, version, outdir, rep, log)
+        except BuildError as e:
+            return fail(e.stage, str(e), e.code)
+        return package(layout, exe, p, version, outdir, rep, log, fail, t0, a)
     cxx = tool(f"{TRIPLE}-clang++")
     if not cxx:
         return fail("toolchain", f"{TRIPLE}-clang++ not found (llvm-mingw missing from this agent image; rebuild it "
                     "with AGENT_XBOX=1)", 2)
-    outdir = Path(a.out).resolve() if a.out else d / ".nova" / "xbox"
     gen = outdir / "gen"
     try:
         inc, shader_checks = shaders_inc(gen)
@@ -450,6 +797,11 @@ def cmd_build(a) -> int:
         t.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(extra, t)
     (layout / "AppxManifest.xml").write_text(manifest(p, version), encoding="utf-8")
+    return package(layout, exe, p, version, outdir, rep, log, fail, t0, a)
+
+
+def package(layout: Path, exe: Path, p: dict, version: str, outdir: Path, rep: dict, log: list, fail, t0: float, a) -> int:
+    """Layout → validated, packed and inspected unsigned .msix + build.json (both engines)."""
     pkg = outdir / f"{p['name']}_{version}_x64.msix"
     pkg.unlink(missing_ok=True)
     # openappx's layout check assumes a dotted EntryPoint is a XAML/managed class resolved from a .winmd. A native
@@ -476,7 +828,8 @@ def cmd_build(a) -> int:
     rep.update(ok=True, stage="packaged", package=str(pkg), package_bytes=pkg.stat().st_size,
                package_sha256=hashlib.sha256(pkg.read_bytes()).hexdigest(), exe_bytes=exe.stat().st_size,
                seconds=round(time.time() - t0, 1), log="\n".join(log)[-8000:],
-               note="compiled and packaged (unsigned); NOVA signs it, then it must be deployed and confirmed on the console")
+               note=("exported with Godot and packaged (unsigned)" if p["engine"] == "godot3" else "compiled and packaged (unsigned)")
+               + "; NOVA signs it, then it must be deployed and confirmed on the console")
     (outdir / "build.json").write_text(json.dumps({k: v for k, v in rep.items() if k != "log"}, indent=1))
     return out(rep, a.json, 0)
 
@@ -489,11 +842,13 @@ def main(argv=None) -> int:
     s = sub.add_parser("test"); s.add_argument("dir", nargs="?", default=".")
     s = sub.add_parser("build"); s.add_argument("dir", nargs="?", default="."); s.add_argument("--build-number", type=int, default=0); s.add_argument("--out")
     s = sub.add_parser("audit"); s.add_argument("exe")
-    sub.add_parser("doctor")
+    s = sub.add_parser("doctor"); s.add_argument("--project")
+    sub.add_parser("engines")
     for sp in sub.choices.values():
         sp.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     a = ap.parse_args(argv)
-    return {"init": cmd_init, "test": cmd_test, "build": cmd_build, "audit": cmd_audit, "doctor": cmd_doctor}[a.cmd](a)
+    return {"init": cmd_init, "test": cmd_test, "build": cmd_build, "audit": cmd_audit, "doctor": cmd_doctor,
+            "engines": cmd_engines}[a.cmd](a)
 
 
 if __name__ == "__main__":

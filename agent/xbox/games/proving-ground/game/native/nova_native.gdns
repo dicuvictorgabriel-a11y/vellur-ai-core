@@ -1,0 +1,8 @@
+[gd_resource type="NativeScript" load_steps=2 format=2]
+
+[ext_resource path="res://native/nova_native.gdnlib" type="GDNativeLibrary" id=1]
+
+[resource]
+resource_name = "NovaNative"
+class_name = "NovaNative"
+library = ExtResource( 1 )

@@ -35,6 +35,11 @@ ARG AGENT_XBOX=1
 ARG LLVM_MINGW_RELEASE=20261117
 ARG LLVM_MINGW_SHA256=e7a15a49a2ea95e9f3d8a9d0cfabe5052a4b10fb4777cc54de5a8c27b64bb701
 ARG OPENAPPX_VERSION=0.7.0
+# Godot Engine 3.6 (MIT) for full 3D Xbox games (docs/XBOX-ENGINES.md): the Linux headless editor (exports and runs the
+# headless tests) and the two official UWP export templates, pinned by SHA-512/SHA-256 in
+# xbox/engines/godot3/engine.json and fetched by its fetch.py (~90 MB on disk, nothing in memory until a game builds).
+# AGENT_GODOT=0 builds the image without it: "engine": "godot3" requests then end as unverified.
+ARG AGENT_GODOT=1
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers
 # The browser download is retried; if it still fails the image builds, NOVA's browser check reports "no browser" and
 # every request that needs a page ends as unverified (never as done). Nothing here is exposed outside the container.
@@ -78,6 +83,11 @@ RUN ( apt-get update && apt-get install -y --no-install-recommends python3-venv 
       rm -rf /root/.npm; fi \
  && useradd -m -u 10002 -s /bin/bash agent \
  && mkdir -p /work && chown agent:agent /work
+COPY xbox/engines/godot3/engine.json xbox/engines/godot3/fetch.py /tmp/godot3/
+RUN if [ "$AGENT_XBOX" = "1" ] && [ "$AGENT_GODOT" = "1" ]; then \
+      ( python3 /tmp/godot3/fetch.py /opt/godot && /opt/godot/godot --version ) \
+      || { rm -rf /opt/godot; echo "WARNING: Godot not installed; godot3 Xbox games will be unavailable"; }; fi \
+ && rm -rf /tmp/godot3 && { chmod -R a+rX /opt/godot 2>/dev/null || true; }
 COPY runner.py /usr/local/bin/vellur-runner.py
 COPY vellur-screenshot /usr/local/bin/vellur-screenshot
 COPY vellur-image /usr/local/bin/vellur-image

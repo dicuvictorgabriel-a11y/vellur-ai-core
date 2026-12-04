@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { InlineNotification } from "@carbon/react";
 import { Download, Renew } from "@carbon/icons-react";
 import { API_BASE, api } from "../api/client";
-import type { XboxStatus } from "../api/types";
+import type { EngineLevel, EngineRegistry, XboxStatus } from "../api/types";
 import { LoadError, Loading, PageHeader } from "../components/Ui";
 import { useAsync } from "../hooks";
 import { dateTime, errorMessage, timeAgo } from "../utils";
@@ -22,6 +22,7 @@ export function XboxView() {
       {st.loading && !s ? <Loading label="Reading the console status" /> : null}
       {st.error ? <LoadError message={st.error} onRetry={st.reload} /> : null}
       {s ? <Body s={s} reload={st.reload} /> : null}
+      <Engines />
     </div>
   );
 }
@@ -150,5 +151,52 @@ function Body({ s, reload }: { s: XboxStatus; reload: () => void }) {
         </section>
       ) : null}
     </>
+  );
+}
+
+const LEVEL: Record<EngineLevel, [string, string]> = {
+  hardware_verified: ["ok", "On your Xbox"],
+  build_verified: ["accent", "Proven by NOVA's build"],
+  implemented: ["warn", "Implemented, no automatic check"],
+  engine_feature: ["muted", "Engine feature, not used yet"],
+  unavailable: ["muted", "Not available"],
+};
+
+const label = (key: string) => key.replace(/_/g, " ");
+
+/** Game Engine Registry (app/engines.py): engines NOVA can build, capability evidence and live build evidence. */
+function Engines() {
+  const st = useAsync(() => api.xboxEngines(), []);
+  const r: EngineRegistry | null = st.data;
+  if (st.error) return <LoadError message={st.error} onRetry={st.reload} />;
+  if (!r) return null;
+  return (
+    <section className="n-panel ws-card" aria-label="Game engines" data-testid="xbox-engines">
+      <div className="nova-sectiontitle"><h2>Game engines</h2></div>
+      <p className="n-sub">What NOVA can build for your Xbox, and how far each part is proven. Only your confirmation of a launched game counts as “On your Xbox”.</p>
+      {r.engines.map((e) => (
+        <details key={e.id} className="xb-engine" open={e.id === "godot3"}>
+          <summary>
+            <strong>{e.name}</strong> <span className="n-chip">{e.licence}</span>
+            <span className="n-chip"><span className={`n-dot is-${e.hardware_verified ? "ok" : "warn"}`} />{e.hardware_verified ? "confirmed on your Xbox" : "not yet confirmed on your Xbox"}</span>
+          </summary>
+          <p className="xb-build-line">{e.role} Template: <span className="n-mono">{e.template}</span> · app id <span className="n-mono">{e.package.application_id}</span>{e.package.framework_dependency ? <> · needs <span className="n-mono">{e.package.framework_dependency}</span></> : null}</p>
+          <p className="xb-foot">Builds {e.evidence.builds} · packaged {e.evidence.packaged} · launched {e.evidence.launched} · confirmed {e.evidence.hardware_verified}{e.evidence.toolchain?.engine ? ` · last engine ${e.evidence.toolchain.engine}` : ""}</p>
+          <ul className="xb-caps">
+            {Object.entries(e.capabilities).map(([k, c]) => (
+              <li key={k} className={`xb-cap is-${c.status}`} title={c.how}>
+                <span className={`n-dot is-${LEVEL[c.status][0]}`} />
+                <span className="xb-stage-main"><b>{label(k)}</b><small>{LEVEL[c.status][1]}</small></span>
+              </li>
+            ))}
+          </ul>
+          {e.risks.length ? <ul className="xb-risks">{e.risks.map((x) => <li key={x}>{x}</li>)}</ul> : null}
+        </details>
+      ))}
+      <details className="xb-engine">
+        <summary><strong>Evaluated and not used</strong></summary>
+        <ul className="xb-risks">{r.evaluated.map((x) => <li key={x.id}><b>{x.name}</b> ({x.licence}): {x.verdict}. {x.reason}.</li>)}</ul>
+      </details>
+    </section>
   );
 }

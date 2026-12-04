@@ -196,11 +196,11 @@ def _xbox_checks(xf: Optional[dict]) -> list:
                           f"{t.get('stage', 'tests')}: " + (t.get("log") or t.get("error") or "")[-500:]))
     else:
         out.append(_check("xbox_tests", "Headless gameplay tests (run by NOVA)", "missing",
-                          t.get("detail") or "the game has no headless tests (tests/*.cpp using nova/sim.h)"))
+                          t.get("detail") or "the game has no headless tests"))
     b = xf.get("build") or {}
     stage = b.get("stage", "")
     compiled = b.get("ok") or stage in ("audit", "package")
-    out.append(_check("xbox_build", "Native x64 UWP compile and link", "passed" if compiled else "failed",
+    out.append(_check("xbox_build", "Native x64 UWP build (compile/link or engine export)", "passed" if compiled else "failed",
                       b.get("compiler", "") if compiled else f"{stage}: {b.get('error', '')} {b.get('log', '')[-400:]}"))
     if compiled:
         a = b.get("audit") or {}

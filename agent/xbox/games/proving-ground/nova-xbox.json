@@ -1,0 +1,15 @@
+{
+  "engine": "godot3",
+  "name": "ProvingGround",
+  "display_name": "NOVA - Proving Ground",
+  "description": "Engine demonstration: an imported textured truck on a textured, lit terrain, with 3D audio, controller driving, crash deformation and live diagnostics.",
+  "version": "1.0.0",
+  "identity": "Nova.ProvingGround",
+  "background": "#0B0716",
+  "accent": "#FF7AB8",
+  "godot": {
+    "project": "game",
+    "native": {"library": "nova_native", "sources": ["native/*.c"], "dir": "native"},
+    "tests": "res://tests/run_tests.gd"
+  }
+}

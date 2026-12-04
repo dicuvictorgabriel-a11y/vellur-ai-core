@@ -1,0 +1,36 @@
+{
+  "id": "godot3",
+  "name": "Godot Engine",
+  "version": "3.6-stable",
+  "licence": "MIT",
+  "source": "https://github.com/godotengine/godot/tree/3.6-stable",
+  "why": "The newest official Godot release that still ships prebuilt UWP (x64) export templates. Godot 3.6.1 and Godot 4 dropped UWP; the Linux headless editor exports a UWP package without Windows or Visual Studio.",
+  "downloads": {
+    "editor": {
+      "url": "https://github.com/godotengine/godot-builds/releases/download/3.6-stable/Godot_v3.6-stable_linux_headless.64.zip",
+      "sha512": "68da1512ae336ee330b39f7333ebfcf96210fa3e289a334c10a3229f7e9ac8f4b4992d101837b8893909f6eee77c84d3ba58f053f7bc2ced5cbbe1a2493717cf",
+      "member": "Godot_v3.6-stable_linux_headless.64",
+      "install_as": "godot"
+    },
+    "templates": {
+      "url": "https://github.com/godotengine/godot-builds/releases/download/3.6-stable/Godot_v3.6-stable_export_templates.tpz",
+      "sha512": "2affd3feadd68a2d734b80dd3e6521d5edf9d931bfec4a374d65ffb859731bc25500190dc5b32ba98153f146f0488845736aa04ec9bc872e059a9960e9b3b8e8",
+      "members": {
+        "templates/uwp_x64_release.zip": "dbd2e8680369d3feea3dd50ea29572fa0c059143ada1d4120d4a3c62f652f992",
+        "templates/uwp_x64_debug.zip": "9875ac9c2961c551af5375152612a6f195f08caeda5dbd2591aae334dc64a839"
+      },
+      "note": "The official .tpz is 607 MB; only the two UWP templates (15 MB each) are fetched with HTTP range requests and checked against SHA-256 values taken from the archive whose SHA-512 matches Godot's published SHA512-SUMS.txt."
+    }
+  },
+  "native": {
+    "api": "GDNative C API (core 1.0 + NativeScript 1.0), godot-headers godot-3.5-stable (MIT), vendored in native/include",
+    "toolchain": "llvm-mingw x86_64-w64-mingw32uwp (the same pinned toolchain as the lightweight kit)",
+    "library": "native/nova_native.c (class NovaNative: info, deform, relax)"
+  },
+  "package": {
+    "application_id": "App",
+    "executable": "godot.uwp.exe",
+    "framework_dependency": "Microsoft.VCLibs.140.00 (the Visual C++ UWP runtime; the template executable and ANGLE are built with MSVC)",
+    "graphics": "ANGLE (OpenGL ES 3 on Direct3D 11), GLES3 with fallback to GLES2"
+  }
+}

@@ -79,9 +79,17 @@ def test_every_file_the_agent_image_copies_is_installed():
     """Incident 2026-12-03: agent/Dockerfile gained `COPY nova-rea-mcp`, but install.sh did not copy that file to the
     server, so the agent image could not be rebuilt and the old runner (without /tools) kept running."""
     dockerfile = open(os.path.join(ROOT, "agent", "Dockerfile")).read()
-    sources = [line.split()[1] for line in dockerfile.splitlines() if line.startswith("COPY ")]
+    sources = [src for line in dockerfile.splitlines() if line.startswith("COPY ") for src in line.split()[1:-1]]
     assert sources, "no COPY lines found"
     agent_lines = [line for line in INSTALL.splitlines() if '"$DEST/agent/"' in line]
+    trees = [line for line in agent_lines if line.split(";")[-1].strip().startswith("cp -r ")]
+
+    def installed(src: str) -> bool:
+        if any(f'"$SRC/agent/{src}"' in line for line in agent_lines):
+            return True
+        parts = src.split("/")   # a file inside a folder that install.sh copies recursively (e.g. agent/xbox)
+        return any(f'"$SRC/agent/{"/".join(parts[:i])}"' in line for line in trees for i in range(1, len(parts)))
+
     for src in sources:
-        assert any(f'"$SRC/agent/{src}"' in line for line in agent_lines), f"install.sh does not install agent/{src}"
+        assert installed(src), f"install.sh does not install agent/{src}"
         assert os.path.exists(os.path.join(ROOT, "agent", src))

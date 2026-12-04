@@ -1773,11 +1773,13 @@ def xbox_facts(t, repo, env, spec):
         except subprocess.TimeoutExpired:
             return {"ok": False, "error": f"timed out after {timeout}s"}
 
-    doc = call(["doctor"], 60)
+    doc = call(["doctor", "--project", proj], 60)     # the project's engine decides what must be installed
     if not doc.get("ok"):
         res.update(ran=False, unavailable=True, reason="Xbox toolchain incomplete: " + ", ".join(doc.get("missing") or [doc.get("error", "?")]))
         return res
-    res["toolchain"] = {k: doc.get(k) for k in ("uwp_compiler", "glslang", "openappx")}
+    res["toolchain"] = {k: doc.get(k) for k in ("uwp_compiler", "glslang", "openappx", "engine")}
+    if doc.get("engine") == "godot3":
+        res["toolchain"]["godot3"] = (doc.get("godot3") or {}).get("editor")
     res["tests"] = call(["test", proj], 300)
     build = call(["build", proj, "--build-number", str(int(spec.get("build_number") or 0)), "--out", outdir], 900)
     res["build"] = {k: v for k, v in build.items() if k != "package"}

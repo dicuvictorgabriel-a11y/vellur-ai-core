@@ -774,6 +774,17 @@
 .xb-jobs pre { margin: 0.3rem 0 0; max-block-size: 12rem; overflow: auto; font-size: 0.78rem; white-space: pre-wrap; }
 .xb-foot { margin: 0.75rem 0 0; font-size: 0.8rem; color: var(--n-ink-3, var(--cds-text-secondary)); }
 .xb-view .ws-card + .ws-card { margin-block-start: 1rem; }
+.xb-view > .ws-card:last-child { margin-block-start: 1rem; }
+.xb-engine { border-block-start: 1px solid var(--n-line, var(--cds-border-subtle)); padding-block: 0.7rem; }
+.xb-engine summary { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; cursor: pointer; min-block-size: 44px; }
+.xb-caps { list-style: none; margin: 0.6rem 0 0; padding: 0; display: grid; gap: 0.35rem 0.9rem;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 13rem), 1fr)); }
+.xb-cap { display: flex; gap: 0.55rem; align-items: flex-start; padding: 0.35rem 0.5rem; border-radius: var(--n-radius-sm, 8px); }
+.xb-cap .n-dot { margin-block-start: 0.4rem; }
+.xb-cap b { text-transform: capitalize; font-weight: 500; }
+.xb-cap.is-unavailable b, .xb-cap.is-engine_feature b { color: var(--n-ink-3, var(--cds-text-secondary)); }
+.xb-risks { list-style: disc; margin: 0.6rem 0 0; padding-inline-start: 1.1rem; display: grid; gap: 0.3rem; font-size: 0.85rem;
+  color: var(--n-ink-2, var(--cds-text-secondary)); overflow-wrap: anywhere; }
 .xb-form { display: grid; gap: 0.75rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); align-items: end; margin-block-start: 0.6rem; }
 .xb-form label { display: grid; gap: 0.3rem; font-size: 0.85rem; }
 .xb-form .xb-wide { grid-column: 1 / -1; }

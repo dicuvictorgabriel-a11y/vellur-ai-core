@@ -1,0 +1,29 @@
+; Godot 3.6 project (engine "godot3" in nova-xbox.json; docs/XBOX-ENGINES.md). Exported for Xbox by `nova-xbox build`.
+config_version=4
+
+[application]
+config/name="NOVA - Proving Ground"
+run/main_scene="res://scenes/main.tscn"
+boot_splash/bg_color=Color( 0.0431, 0.0275, 0.0863, 1 )
+
+[display]
+window/size/width=1920
+window/size/height=1080
+window/vsync/use_vsync=true
+window/stretch/mode="2d"
+window/stretch/aspect="expand"
+
+[input_devices]
+pointing/emulate_touch_from_mouse=false
+
+[physics]
+common/physics_fps=60
+common/physics_jitter_fix=0.5
+
+[rendering]
+quality/driver/driver_name="GLES3"
+quality/driver/fallback_to_gles2=true
+quality/directional_shadow/size=4096
+quality/shadows/filter_mode=1
+quality/filters/msaa=2
+environment/default_clear_color=Color( 0.55, 0.7, 0.85, 1 )
