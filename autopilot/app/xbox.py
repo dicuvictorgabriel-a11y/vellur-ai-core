@@ -394,6 +394,14 @@ class Xbox:
                                                  "device_family", "machine_name", "address", "detail", "checked_at")}
         info["console"]["detail"] = str(info["console"].get("detail") or "")[:300]
         self.db.x("UPDATE xbox_relays SET last_seen=?, info=? WHERE id=?", (time.time(), json.dumps(info), relay["id"]))
+        addr = str(info["console"].get("address") or "")
+        if not self.console()["host"] and addr.count(":") == 1:   # paired before the address was saved in NOVA
+            host, _, port = addr.partition(":")
+            try:
+                self.set_console(host, int(port) if port.isdigit() else 11443, name=str(info["console"].get("machine_name") or ""))
+                self.db.event("info", "xbox", f"console address {host} taken from the home relay")
+            except (XboxError, ValueError):
+                pass                                               # not a private address: the owner sets it by hand
         self._expire()
         jobs = []
         for j in self.db.all("SELECT * FROM xbox_jobs WHERE status='queued' ORDER BY id LIMIT 3"):
