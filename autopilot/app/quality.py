@@ -145,18 +145,19 @@ def parse_acceptance(text: str) -> dict:
     return out
 
 
-def verify_spec(checklist: dict, claims: dict, tools: bool, previous: Optional[dict] = None) -> dict:
+def verify_spec(checklist: dict, claims: dict, tools: bool, previous: Optional[dict] = None,
+                design: bool = False) -> dict:
     cites = [{"id": cid, **c} for cid, cl in claims.items() for c in cl["cites"]]
     needs = checklist.get("needs", {})
     return {"browser": bool(needs.get("browser")), "responsive": True, "tests": True, "syntax": True, "tools": tools,
-            "cites": cites[:120], "previous": previous or {}}
+            "design": design, "cites": cites[:120], "previous": previous or {}}
 
 
 def _check(cid: str, label: str, status: str, detail: str = "", mandatory: bool = True) -> dict:
     return {"id": cid, "label": label, "status": status, "detail": detail[:600], "mandatory": mandatory}
 
 
-def judge(checklist: dict, claims: dict, facts: dict, claim: str, tools: bool = False) -> dict:
+def judge(checklist: dict, claims: dict, facts: dict, claim: str, tools: bool = False, design: bool = False) -> dict:
     """Delivery verdict from trusted facts. statuses: passed | failed | missing | unavailable | skipped | warning."""
     checks: list[dict] = []
     needs = checklist.get("needs", {})
@@ -250,6 +251,9 @@ def judge(checklist: dict, claims: dict, facts: dict, claim: str, tools: bool = 
                                      "; ".join(f"{a['id']} ({a['nodes']})" for a in serious[:5]) if serious else "no serious issues",
                                      mandatory=False))
 
+    if design:
+        checks.append(_design_check(facts))
+
     if tools:
         tf = facts.get("tools") or {}
         checks.append(_check("tools", "REA was really called", "passed" if tf.get("rea_completed") else "failed",
@@ -305,6 +309,25 @@ def judge(checklist: dict, claims: dict, facts: dict, claim: str, tools: bool = 
             "browser_needed": browser_needed}
 
 
+def _design_check(facts: dict) -> dict:
+    """Impeccable's deterministic detector on the changed interface files. Advisory: a finding is a tell of a default
+    look or a craft problem, not proof the design is wrong (docs/intelligence/DESIGN_INTELLIGENCE.md)."""
+    label = "Design detector (Impeccable)"
+    df = facts.get("design")
+    if df is None and "design" in (facts.get("reused") or []):
+        return _check("design", label, "passed", "interface files unchanged since the last check", mandatory=False)
+    if not df or not df.get("ran"):
+        return _check("design", label, "skipped", (df or {}).get("reason", "the detector did not run"), mandatory=False)
+    found = df.get("findings") or []
+    if not found:
+        return _check("design", label, "passed", f"{df.get('files', 0)} interface file(s), no finding", mandatory=False)
+    counts = df.get("counts") or {}
+    top = sorted(counts.items(), key=lambda kv: -kv[1])[:5]
+    detail = (f"{df.get('total', len(found))} finding(s): " + ", ".join(f"{k} ×{n}" for k, n in top) + " — e.g. " +
+              "; ".join(f"{f['file']}:{f.get('line') or '?'} {f.get('name') or f['rule']}" for f in found[:3]))
+    return _check("design", label, "warning", detail, mandatory=False)
+
+
 def summary(verdict: dict) -> str:
     bad_checks = [c for c in verdict["checks"] if c["mandatory"] and c["status"] in ("failed", "missing", "unavailable")]
     bad_crit = [c for c in verdict["criteria"] if c["level"] == "mandatory" and c["status"] in ("failed", "missing")]
@@ -322,6 +345,9 @@ def correction_prompt(verdict: dict, attempt: int, limit: int, shots: list[str],
     for c in verdict["criteria"]:
         if c["level"] == "mandatory" and c["status"] in ("failed", "missing"):
             lines.append(f"- {c['id']} ({c['text'][:160]}) — {c['status']}: {c['why']}")
+    warn = [c for c in verdict["checks"] if c["id"] in ("design", "accessibility") and c["status"] == "warning"]
+    for c in warn:
+        lines.append(f"- (advisory) {c['label']}: {c['detail'][:300]} — fix what is a real problem; keep what the brief asks for.")
     if shots:
         lines.append("Screenshots NOVA took of the page: " + ", ".join(f".nova/verify/{s}" for s in shots[:4]) +
                      (" — open them with the read tool to see what is rendered." if vision else "."))

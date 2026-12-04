@@ -1,0 +1,223 @@
+"""Workflow & design intelligence (app/workflow.py, docs/intelligence/): classification, skill choice, prompt, the
+runner's per-task skill folder, the design detector and the quality gate's advisory design check."""
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import shutil
+from pathlib import Path
+
+import pytest
+
+from app import quality as qa
+from app import workflow as wf
+from app.tickets import TYPES
+from tests.test_agent import agents, oc, wait_final  # noqa: F401  (fixture reused)
+
+ROOT = Path(__file__).resolve().parents[2]
+RUNNER = ROOT / "agent" / "runner.py"
+SKILLS = ROOT / "agent" / "skills"
+
+
+def req(text: str, ttype: str = "development", acceptance: str = "") -> str:
+    acc = f"\n\nAcceptance criteria (the owner checks these):\n{acceptance}" if acceptance else ""
+    return f"{text}{acc}\n\nRequest NOVA-0009 · {TYPES[ttype]}. Implement the change in the repository."
+
+
+# ── classification (deterministic, no model call) ──────────────────────────────────────────────
+def test_type_labels_match_the_ticket_types():
+    assert wf.TYPE_LABELS == {label: key for key, label in TYPES.items()}
+    assert wf.ticket_type(req("x", "3d")) == "3d" and wf.ticket_type("plain task") == ""
+
+
+def test_small_ui_change_gets_only_the_light_design_skills():
+    w = wf.classify(req("Make the button on the settings page green instead of blue."))
+    assert w["class"] == "simple" and w["visual"] and w["scope"] == "small"
+    assert w["skills"] == ["nova-design", "playwright-cli", "verification-before-completion"]
+    assert "frontend-design" not in w["skills"] and "ui-ux-pro-max" not in w["skills"]
+    assert w["stages"] == ["understand", "implement", "verify", "deliver"]
+
+
+def test_3d_application_gets_the_full_design_workflow_without_tdd():
+    w = wf.classify(req("Build an audio-reactive Three.js city with particles and a control panel.", "creative"))
+    assert w["class"] == "visual_3d" and w["reason"] == "ticket type creative" and w["scope"] == "full"
+    assert {"nova-design", "frontend-design", "ui-ux-pro-max", "playwright-cli"} <= set(w["skills"])
+    assert "test-driven-development" not in w["skills"]
+    assert {"design", "refine", "verify"} <= set(w["stages"])
+
+
+def test_backend_bug_gets_debugging_skills_and_no_design():
+    w = wf.classify(req("The /api/export endpoint crashes with a traceback when the invoice list is empty."))
+    assert w["class"] == "bugfix" and not w["visual"]
+    assert w["skills"] == ["systematic-debugging", "test-driven-development", "verification-before-completion"]
+    assert "design" not in w["stages"]
+
+
+def test_analysis_and_research_never_get_design_skills():
+    a = wf.classify(req("Analyse the login page of example.com and its bundle.", "analysis"))
+    r = wf.classify(req("Compare charting libraries for our dashboard UI.", "research"))
+    assert (a["class"], r["class"]) == ("analysis", "research")
+    assert not a["visual"] and not r["visual"] and r["skills"] == []
+
+
+def test_new_website_and_large_feature_add_planning():
+    w = wf.classify(req("Create a website for a bakery with a menu, opening hours and a contact form."))
+    assert w["class"] == "new_app" and w["scope"] == "full" and "writing-plans" in w["skills"]
+    big = wf.classify(req("Add invoice export to the backend service. " * 40))
+    assert big["class"] == "feature" and big["large"] and "writing-plans" in big["skills"] and "plan" in big["stages"]
+    many = wf.classify(req("Add invoice export."), criteria=7)
+    assert many["large"]
+
+
+def test_specific_ticket_type_wins_and_generic_types_follow_the_text():
+    assert wf.classify(req("Make the button blue", "bug"))["class"] == "bugfix"
+    assert wf.classify(req("Redesign the settings page with a new look", "design"))["class"] == "redesign"
+    assert wf.classify(req("Add CSV export to the API"))["class"] == "feature"
+    assert wf.classify("Add CSV export to the API")["class"] == "feature"      # plain task without a ticket
+
+
+def test_design_intelligence_off_removes_the_visual_modifier():
+    w = wf.classify(req("Make the button on the settings page green."), design=False)
+    assert not w["visual"] and "nova-design" not in w["skills"]
+
+
+def test_every_chosen_skill_is_registered_and_vendored():
+    ids = set(wf.skill_ids())
+    data = wf.load()
+    used = {s for c in data["classes"] for s in c["skills"]}
+    used |= {s for m in ("small", "full") for s in data["modifiers"]["visual"][m]["skills"]}
+    used |= set(data["modifiers"]["large"]["skills"])
+    assert used <= ids
+    for sid in ids - {"playwright-cli"}:                    # playwright-cli is installed by @playwright/cli
+        text = (SKILLS / sid / "SKILL.md").read_text()
+        assert text.startswith("---\nname: " + sid + "\n"), sid
+        assert any((SKILLS / sid / n).exists() for n in ("LICENSE", "LICENSE.txt")) or sid == "nova-design"
+
+
+def test_docs_copies_of_the_data_files_are_identical():
+    for name in ("workflow.json", "skills-registry.json"):
+        a = (ROOT / "autopilot" / "app" / "intelligence" / name).read_bytes()
+        assert a == (ROOT / "docs" / "intelligence" / name).read_bytes(), name
+        json.loads(a)
+
+
+def test_prompt_section_is_short_and_names_skills_and_run_rules():
+    w = wf.classify(req("Create a website for a bakery with a menu and contact form."))
+    text = wf.prompt_section(w)
+    assert len(text) < 1600
+    assert "`nova-design`" in text and "`ui-ux-pro-max`" in text and "PRODUCT.md and DESIGN.md" in text
+    assert "STATUS: BLOCKED" in text and ".nova/plan.md" in text and "no subagents" in text
+    small = wf.prompt_section(wf.classify(req("Fix the crash in the export endpoint")))
+    assert "DESIGN.md first" not in small and len(small) < 1200
+
+
+# ── AgentManager wiring ────────────────────────────────────────────────────────────────────────
+async def test_runner_receives_the_chosen_skills_and_the_workflow_section(agents):
+    ctrl, router, mgr, runner, gh, admin = agents(workflow=True)
+    runner.runs = [[oc("step_start"), oc("text", text="Done.\nSTATUS: COMPLETE"), oc("step_finish", reason="stop")]]
+    tid = (await mgr.create(req("Make the button on the settings page green instead of blue."), "vellur-coder"))["id"]
+    await wait_final(mgr, tid)
+    assert runner.meta["skills"] == ["nova-design", "playwright-cli", "verification-before-completion"]
+    assert "## NOVA workflow for this task (Simple change, visual interface)" in runner.meta["prompt"]
+    assert mgr.detail(tid)["workflow"]["class"] == "simple"
+
+
+async def test_workflow_off_keeps_the_previous_payload(agents):
+    ctrl, router, mgr, runner, gh, admin = agents(workflow=False)
+    runner.runs = [[oc("step_start"), oc("text", text="Done.\nSTATUS: COMPLETE"), oc("step_finish", reason="stop")]]
+    tid = (await mgr.create(req("Make the button green."), "vellur-coder"))["id"]
+    await wait_final(mgr, tid)
+    assert "skills" not in runner.meta and "NOVA workflow for this task" not in runner.meta["prompt"]
+    assert mgr.detail(tid)["workflow"] == {}
+
+
+async def test_visual_task_asks_the_gate_for_the_design_detector(agents):
+    ctrl, router, mgr, runner, gh, admin = agents(quality=True, workflow=True)
+    cited = "## Acceptance\n- C1: done — `index.html` `green`\nSTATUS: COMPLETE"
+    runner.runs = [[oc("step_start"), oc("text", text=cited), oc("step_finish", reason="stop")]]
+    runner.verify_facts = lambda spec: {"design": {"ran": True, "files": 1, "total": 1, "counts": {"gradient-text": 1},
+                                                   "findings": [{"rule": "gradient-text", "name": "Gradient text",
+                                                                 "file": "index.html", "line": 3}]}}
+    tid = (await mgr.create(req("Make the button on the settings page green instead of blue."), "vellur-coder"))["id"]
+    await wait_final(mgr, tid)
+    assert runner.verify_specs[0]["design"] is True
+    checks = {c["id"]: c for c in mgr.quality_view(tid)["checks"]}
+    assert checks["design"]["status"] == "warning" and not checks["design"]["mandatory"]
+    assert "gradient-text ×1" in checks["design"]["detail"]
+
+
+# ── quality gate: the design check is advisory ─────────────────────────────────────────────────
+def test_design_check_never_fails_the_delivery():
+    c = qa.build_checklist("Change the backend config.")
+    claims = qa.parse_acceptance("## Acceptance\n- C1: done — `a.py` `x`")
+    facts = {"cites": [{"id": "C1", "path": "a.py", "quote": "x", "exists": True, "found": True}],
+             "design": {"ran": True, "files": 2, "total": 3, "counts": {"side-tab": 2, "dark-glow": 1},
+                        "findings": [{"rule": "side-tab", "name": "Side tab", "file": "a.css", "line": 4}]}}
+    v = qa.judge(c, claims, facts, "COMPLETE", design=True)
+    d = next(x for x in v["checks"] if x["id"] == "design")
+    assert d["status"] == "warning" and "side-tab ×2" in d["detail"] and v["delivery"] == "verified"
+    skipped = qa.judge(c, claims, {**facts, "design": {"ran": False, "reason": "no interface file was changed"}},
+                       "COMPLETE", design=True)
+    assert next(x for x in skipped["checks"] if x["id"] == "design")["status"] == "skipped"
+    assert all(x["id"] != "design" for x in qa.judge(c, claims, facts, "COMPLETE")["checks"])
+
+
+# ── runner: per-task skills folder and the real detector ───────────────────────────────────────
+@pytest.fixture
+def rn(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_WORK", str(tmp_path / "work"))
+    monkeypatch.setenv("NOVA_SKILLS", str(SKILLS))
+    spec = importlib.util.spec_from_file_location("runner_workflow", RUNNER)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_runner_exposes_only_the_chosen_installed_skills(rn, tmp_path):
+    t = {"dir": str(tmp_path / "t7")}
+    os.makedirs(t["dir"])
+    folder = rn.task_skills_dir({"skills": ["nova-design", "systematic-debugging", "../etc", "not-installed"]}, t)
+    assert sorted(os.listdir(folder)) == ["nova-design", "systematic-debugging"]
+    assert os.path.realpath(os.path.join(folder, "nova-design")) == str(SKILLS / "nova-design")
+    cfg = rn.opencode_config({"model": "vellur-coder", "proxy_url": "http://p", "proxy_token": "t",
+                              "skills": ["nova-design"]}, t)
+    assert cfg["skills"] == {"paths": [folder]} and os.listdir(folder) == ["nova-design"]
+    assert rn.task_skills_dir({"skills": []}, t) == ""
+    assert "skills" not in rn.opencode_config({"model": "vellur-coder", "proxy_url": "http://p", "proxy_token": "t",
+                                               "skills": []}, t)
+
+
+def test_runner_without_skill_choice_keeps_the_previous_behaviour(rn, tmp_path):
+    # An older controller sends no "skills" key: every installed skill stays available (playwright-cli decides).
+    expected = rn.SKILLS_DIR if os.path.isfile(os.path.join(rn.SKILLS_DIR, "playwright-cli", "SKILL.md")) else ""
+    assert rn.task_skills_dir({}, {"dir": str(tmp_path)}) == expected
+
+
+IMPECCABLE = os.environ.get("NOVA_IMPECCABLE") or shutil.which("impeccable")
+
+
+@pytest.mark.skipif(not IMPECCABLE, reason="impeccable is installed only in the agent image")
+def test_design_detector_reports_findings_on_changed_files_only(rn, tmp_path, monkeypatch):
+    monkeypatch.setattr(rn, "IMPECCABLE", IMPECCABLE)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "index.html").write_text(
+        "<!doctype html><html><head><style>h1{background:linear-gradient(90deg,#7c3aed,#3b82f6);"
+        "-webkit-background-clip:text;background-clip:text;color:transparent}</style></head>"
+        "<body><h1>Supercharge your workflow</h1></body></html>")
+    (repo / "old.html").write_text("<p style='background:linear-gradient(#a855f7,#6366f1);"
+                                   "-webkit-background-clip:text;color:transparent'>old</p>")
+    out = rn.design_facts(str(repo), dict(os.environ), ["index.html", "server.py"])
+    assert out["ran"] and out["files"] == 1 and out["total"] >= 1
+    assert {f["file"] for f in out["findings"]} == {"index.html"}
+    assert "gradient-text" in out["counts"]
+    assert rn.design_facts(str(repo), dict(os.environ), ["server.py"]) == {"ran": False,
+                                                                         "reason": "no interface file was changed"}
+
+
+def test_design_detector_missing_is_reported_not_crashed(rn, tmp_path, monkeypatch):
+    monkeypatch.setattr(rn, "IMPECCABLE", str(tmp_path / "nope"))
+    monkeypatch.setattr(rn.shutil, "which", lambda name: None)
+    out = rn.design_facts(str(tmp_path), {}, ["index.html"])
+    assert out == {"ran": False, "reason": "the design detector (impeccable) is not installed in the agent image"}

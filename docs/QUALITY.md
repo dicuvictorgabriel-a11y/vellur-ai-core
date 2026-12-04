@@ -118,6 +118,13 @@ on a second capture where everything except `<canvas>` is hidden, so a HUD or a 
      - workspace availability.
    - It stops with a recorded reason. External blockers (no browser, tests that cannot run) are never "corrected"; they
      stay `unverified`.
+7. **Design detector** (2026-12-04, docs/intelligence/DESIGN_INTELLIGENCE.md). On tasks the workflow classifier marks
+   as visual, `/verify` also runs Impeccable's deterministic detector (`impeccable detect --json`) on the **changed**
+   interface files.
+   - The judge adds the check "Design detector (Impeccable)": `passed`, `warning` (with the top rules) or `skipped`.
+   - It is **never mandatory**: taste is not an objective defect.
+   - Its warnings, like the accessibility warnings, are passed to the agent as advisory lines when a correction runs
+     for another reason.
 
 ## Service Desk
 

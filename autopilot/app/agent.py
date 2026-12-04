@@ -23,6 +23,7 @@ import httpx
 from .attachments import AttachmentStore
 from .config import ROLES
 from . import quality as qa
+from . import workflow as wfi
 from .lifecycle import Controller
 from .router import Router
 
@@ -758,6 +759,19 @@ class AgentManager:
         return ("\n(Keep the ## Acceptance section in your report: " +
                 ", ".join(c["id"] for c in q["checklist"]["criteria"]) + ", with exact citations.)")
 
+    # ── workflow & design intelligence (app/workflow.py, docs/intelligence/) ──────────────────────
+    def workflow(self, tid: int) -> dict:
+        return self.db.kv_get(f"task_workflow_{tid}") or {}
+
+    def _workflow_payload(self, tid: int) -> dict:
+        """The skills the runner exposes to OpenCode for this task (no key: the runner's previous behaviour)."""
+        w = self.workflow(tid)
+        return {"skills": w["skills"]} if w else {}
+
+    def _workflow_prompt(self, tid: int) -> str:
+        w = self.workflow(tid)
+        return wfi.prompt_section(w) if w else ""
+
     async def _verify(self, tid: int, run: int, report: dict) -> None:
         """Run NOVA's gate after a run that ended normally and judge the delivery. Updates `report` in place."""
         q = self.quality(tid)
@@ -766,7 +780,8 @@ class AgentManager:
         self._ev(tid, run, "status", text="NOVA is verifying the result (checks, tests, browser)")
         claims = qa.parse_acceptance(report.get("final_text", ""))
         tools = bool(self.task_tools(tid).get("tools"))
-        spec = qa.verify_spec(q["checklist"], claims, tools, q.get("previous"))
+        design = bool(self.workflow(tid).get("visual"))
+        spec = qa.verify_spec(q["checklist"], claims, tools, q.get("previous"), design=design)
         try:
             facts = (await self._runner("POST", f"/tasks/{tid}/verify", json=spec, timeout=900)).json()
         except AgentError as e:
@@ -779,10 +794,10 @@ class AgentManager:
             for name in facts.get("reused") or []:
                 if (q.get("facts") or {}).get(name):
                     facts[name] = q["facts"][name]
-            verdict = qa.judge(q["checklist"], claims, facts, report.get("claim", ""), tools)
+            verdict = qa.judge(q["checklist"], claims, facts, report.get("claim", ""), tools, design=design)
             passed = {c["id"] for c in verdict["checks"] if c["status"] == "passed"}
             q["previous"] = {k: {"fingerprint": fp, "passed": k in passed} for k, fp in (facts.get("fingerprints") or {}).items()}
-            q["facts"] = {k: facts[k] for k in ("tests", "browser") if facts.get(k)}
+            q["facts"] = {k: facts[k] for k in ("tests", "browser", "design") if facts.get(k)}
             verdict["seconds"] = facts.get("seconds")
             verdict["shots"] = [v["screenshot"] for v in ((facts.get("browser") or {}).get("viewports") or []) if v.get("screenshot")]
         verdict.update(run=run, at=time.time())
@@ -855,9 +870,13 @@ class AgentManager:
         if tool_spec["tools"]:
             self.db.kv_set(f"task_tools_{tid}", tool_spec)
         st = self.ctrl.settings.get()
+        checklist = qa.build_checklist(prompt)
         if st.get("agent_quality_gate", True):
-            self._save_quality(tid, {"enabled": True, "checklist": qa.build_checklist(prompt), "attempts": 0,
+            self._save_quality(tid, {"enabled": True, "checklist": checklist, "attempts": 0,
                                      "limit": int(st.get("agent_quality_corrections", 2)), "history": [], "budget_usd": 0})
+        if st.get("agent_workflow_intelligence", True):
+            self.db.kv_set(f"task_workflow_{tid}", wfi.classify(prompt, len(checklist["criteria"]),
+                                                                bool(st.get("agent_design_intelligence", True))))
         self.attachments.select([r["id"] for r in rows], task_id=tid)
         self._ev(tid, 1, "user", text=prompt, attachments=[self.attachments.public(r) for r in rows])
         if vision_note:
@@ -1067,12 +1086,13 @@ class AgentManager:
                 vision = bool(visual_inspection or (images and (st.get("agent_vision") or self.router.can_vision(t["model"]))))
                 manifest = self._attachment_manifest(tid, vision)
                 spec = self.task_tools(tid)
-                await self._runner("POST", "/tasks", json={"id": tid, "prompt": self._first_prompt(prompt, t["repo"], task_id=tid) + self._tools_prompt(spec) + self._quality_prompt(tid, True) + manifest + (VISUAL_PROMPT if visual_inspection else ""),
+                await self._runner("POST", "/tasks", json={"id": tid, "prompt": self._first_prompt(prompt, t["repo"], task_id=tid) + self._tools_prompt(spec) + self._workflow_prompt(tid) + self._quality_prompt(tid, True) + manifest + (VISUAL_PROMPT if visual_inspection else ""),
                                                            "model": t["model"], "proxy_url": self.env.agent_proxy_url,
                                                            "proxy_token": token, "max_minutes": st["agent_max_minutes"],
                                                            "vision": vision,
                                                            "auto_screenshots": auto_screenshots,
-                                                           "tools": self._allowed_tools(spec), "tool_options": spec.get("tool_options") or {}})
+                                                           "tools": self._allowed_tools(spec), "tool_options": spec.get("tool_options") or {},
+                                                           **self._workflow_payload(tid)})
                 if source is not None:
                     await self._runner("PUT", f"/tasks/{tid}/source", content=source)
                 await self._deliver_attachments(tid)
@@ -1088,7 +1108,8 @@ class AgentManager:
                     "proxy_token": token, "max_minutes": st["agent_max_minutes"],
                     "vision": vision,
                     "auto_screenshots": auto_screenshots,
-                    "tools": self._allowed_tools(spec), "tool_options": spec.get("tool_options") or {}})
+                    "tools": self._allowed_tools(spec), "tool_options": spec.get("tool_options") or {},
+                    **self._workflow_payload(tid)})
             started = time.time()
             self._set(tid, state="running", started=t["started"] or started)
             self._ev(tid, run, "status", text="Agent started" if first else "Agent continues", state="running")
@@ -1194,7 +1215,9 @@ class AgentManager:
         out = {"settings": {"agent_tools_rea": bool(st.get("agent_tools_rea", True)),
                             "agent_tools_rea_web": bool(st.get("agent_tools_rea_web", False)),
                             "agent_quality_gate": bool(st.get("agent_quality_gate", True)),
-                            "agent_quality_corrections": int(st.get("agent_quality_corrections", 2))},
+                            "agent_quality_corrections": int(st.get("agent_quality_corrections", 2)),
+                            "agent_workflow_intelligence": bool(st.get("agent_workflow_intelligence", True)),
+                            "agent_design_intelligence": bool(st.get("agent_design_intelligence", True))},
                "tools": [], "error": ""}
         try:
             r = await self.runner.request("GET", "/tools")
@@ -1423,6 +1446,7 @@ class AgentManager:
         has_events = bool(self.db.one("SELECT 1 AS x FROM task_events WHERE task_id=? LIMIT 1", (tid,)))
         return {**t, "legacy": not has_events, "log": self.db.kv_get(f"task_log_{tid}", "") or "",
                 "diff_stat": d.get("stat", ""), "diagnostics": self.diagnostics(tid), "quality": self.quality_view(tid),
+                "workflow": self.workflow(tid),
                 "can_publish": bool(t["state"] in FINAL and t["repo"] and t["files_changed"] and self.github_token()),
                 "publish_why": ("" if t["state"] in FINAL and t["repo"] and t["files_changed"] and self.github_token()
                                 else "the task is still running" if t["state"] not in FINAL

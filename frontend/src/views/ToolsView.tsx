@@ -127,6 +127,8 @@ function BrowserCard({ tool, state, onChanged }: { tool: AgentToolInfo; state: A
   const doctor = tool.doctor;
   const gate = state.settings.agent_quality_gate ?? true;
   const corrections = state.settings.agent_quality_corrections ?? 2;
+  const workflow = state.settings.agent_workflow_intelligence ?? true;
+  const design = state.settings.agent_design_intelligence ?? true;
   const run = async (name: string, fn: () => Promise<unknown>) => {
     if (busy) return;
     setBusy(name);
@@ -181,6 +183,14 @@ function BrowserCard({ tool, state, onChanged }: { tool: AgentToolInfo; state: A
                   onChange={(e) => void run("corr", () => api.updateSettings({ agent_quality_corrections: Number(e.target.value) }))}>
             {[0, 1, 2, 3].map((n) => <option key={n} value={n}>{n === 0 ? "none" : `up to ${n}`}</option>)}
           </select>
+        </label>
+        <label className="ag-check">
+          <input type="checkbox" checked={workflow} disabled={!!busy} onChange={(e) => void run("workflow", () => api.updateSettings({ agent_workflow_intelligence: e.target.checked }))} />
+          <span>Adapt the way of working to each request and give the agent only the skills it needs (recommended)</span>
+        </label>
+        <label className="ag-check">
+          <input type="checkbox" checked={design} disabled={!!busy || !workflow} onChange={(e) => void run("design", () => api.updateSettings({ agent_design_intelligence: e.target.checked }))} />
+          <span>Design rules for visual work, and NOVA's design detector on changed pages (advice, never a failure)</span>
         </label>
       </div>
       <div className="nova-row">

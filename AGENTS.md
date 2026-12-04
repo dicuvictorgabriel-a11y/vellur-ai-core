@@ -215,3 +215,25 @@ what works and what is broken, and the acceptance checklist. Precision Studio wa
   (todo-enforcer/yaml-hooks were tested and rejected). Nothing is exposed outside the agent container.
 - Proof with real processes: `python3 dev/quality_e2e.py` (scripted model). Tests: `autopilot/tests/test_quality.py`.
   UI: Verification card in the task Overview; Settings → Agent tools → Browser verification (Run browser check).
+
+## Workflow & design intelligence (2026-12-04, docs/intelligence/ — read REPORT.md first)
+
+- `app/workflow.py` classifies each request deterministically (no model call) using `app/intelligence/workflow.json`.
+  - It picks a class (analysis/research/infrastructure/bugfix/redesign/new_app/visual_3d/simple/feature), adds the
+    visual (small/full) and large modifiers, and chooses stages and skills.
+  - It adds one short "NOVA workflow for this task" section to the first prompt.
+  - The `docs/intelligence/*.json` copies must stay identical (a test checks this).
+- Skills are native OpenCode skills in `agent/skills/`:
+  - vendored unchanged with their licences: Superpowers ×4, Anthropic frontend-design, UI/UX Pro Max (sources in
+    `agent/skills/THIRD_PARTY.md`);
+  - plus NOVA's own `nova-design`.
+  - The runner exposes only the chosen ones, through a per-task folder of links (`task_skills_dir`).
+  - Never add a bootstrap skill that loads on every message, subagent skills, or MCP servers where a CLI suffices.
+- Run rules: nobody answers questions during a run (write assumptions down); after three failed fixes stop with
+  `STATUS: BLOCKED`; plans go to `.nova/plan.md`, executed inline.
+- Design: DESIGN.md (google-labs-code/design.md format) and PRODUCT.md live in the project and are published with the
+  change. Impeccable's detector (`impeccable@4.13.2`, telemetry off) runs in the quality gate on changed interface
+  files as an **advisory** check. Never make it mandatory, and never present a detector result or an agent's look at a
+  screenshot as acceptance.
+- Settings: `agent_workflow_intelligence` and `agent_design_intelligence` (default on). Off sends the previous prompt
+  and payload. Tests: `autopilot/tests/test_workflow.py`. Real-process proof: `python3 dev/workflow_e2e.py`.

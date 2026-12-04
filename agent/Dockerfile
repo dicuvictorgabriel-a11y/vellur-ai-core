@@ -16,6 +16,10 @@ ARG AGENT_BROWSER=1
 # install scripts run. Upgrade: change PLAYWRIGHT_CLI_VERSION, rebuild, run the browser check in Settings → Agent tools.
 ARG PLAYWRIGHT_CLI_VERSION=0.1.25
 ARG AXE_VERSION=4.14.1
+# Workflow & design intelligence (docs/intelligence/): Impeccable's deterministic design detector (Apache-2.0; the npm
+# launcher + its pinned platform engine as an optional dependency; no install scripts). Telemetry off below. The
+# vendored skills (agent/skills: Superpowers, Anthropic frontend-design, UI/UX Pro Max, nova-design) are copied below.
+ARG IMPECCABLE_VERSION=4.13.2
 # REA (Reverse Engineer Anything, MIT, github.com/morluto/rea), pinned; docs/REA.md. Needs Node >= 22.23.4 (rebuild
 # with `--pull` if the cached node:22 base is older). --ignore-scripts: no install scripts run, so REA's bundled
 # optional `frida` (process instrumentation) has no native binding and cannot load. Upgrade: change the version after
@@ -26,6 +30,8 @@ ENV PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers
 # The browser download is retried; if it still fails the image builds, NOVA's browser check reports "no browser" and
 # every request that needs a page ends as unverified (never as done). Nothing here is exposed outside the container.
 RUN npm install -g --no-audit --no-fund --ignore-scripts @playwright/cli@${PLAYWRIGHT_CLI_VERSION} axe-core@${AXE_VERSION} \
+      impeccable@${IMPECCABLE_VERSION} \
+ && ( IMPECCABLE_NO_TELEMETRY=1 DO_NOT_TRACK=1 impeccable --version || echo "WARNING: impeccable detector unavailable" ) \
  && PWV=$(node -p "require('$(npm root -g)/@playwright/cli/package.json').dependencies['playwright-core']") \
  && npm install -g --no-audit --no-fund --ignore-scripts playwright-core@${PWV} \
  && mkdir -p /usr/local/share/nova/skills /tmp/skills && cd /tmp/skills \
@@ -57,9 +63,10 @@ COPY vellur-screenshot /usr/local/bin/vellur-screenshot
 COPY vellur-image /usr/local/bin/vellur-image
 COPY nova-rea-mcp /usr/local/bin/nova-rea-mcp
 COPY nova-browser-check /usr/local/bin/nova-browser-check
+COPY skills /usr/local/share/nova/skills
 USER 10002
 WORKDIR /work
-ENV AGENT_WORK=/work NO_UPDATE_NOTIFIER=1
+ENV AGENT_WORK=/work NO_UPDATE_NOTIFIER=1 IMPECCABLE_NO_TELEMETRY=1 DO_NOT_TRACK=1
 EXPOSE 7070
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD python3 -c "import urllib.request,os,sys; r=urllib.request.Request('http://127.0.0.1:7070/healthz', headers={'x-runner-secret': os.environ.get('AGENT_RUNNER_SECRET','')}); sys.exit(0 if urllib.request.urlopen(r, timeout=4).status == 200 else 1)"

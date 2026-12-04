@@ -272,7 +272,21 @@ export interface AgentTask {
   cost_usd?: number;
   report?: AgentReport | null;
   quality?: TaskQuality | Record<string, never>;
+  workflow?: TaskWorkflow | Record<string, never>;
   [key: string]: unknown;
+}
+
+/** How NOVA classified the request and which skills it gave the agent (app/workflow.py, docs/intelligence/). */
+export interface TaskWorkflow {
+  class: string;
+  title: string;
+  reason: string;
+  visual: boolean;
+  scope: "full" | "small" | "";
+  large: boolean;
+  stages: string[];
+  conditional: Record<string, string>;
+  skills: string[];
 }
 
 /** NOVA's own verification of a delivery (app/quality.py), separate from the agent's claim and the owner's acceptance. */
@@ -543,7 +557,7 @@ export interface AgentToolInfo {
   catalog_size?: number;
 }
 export interface AgentToolsState {
-  settings: { agent_tools_rea: boolean; agent_tools_rea_web: boolean; agent_quality_gate?: boolean; agent_quality_corrections?: number };
+  settings: { agent_tools_rea: boolean; agent_tools_rea_web: boolean; agent_quality_gate?: boolean; agent_quality_corrections?: number; agent_workflow_intelligence?: boolean; agent_design_intelligence?: boolean };
   tools: AgentToolInfo[];
   error: string;
   runner?: "ok" | "outdated" | "unreachable" | "error";

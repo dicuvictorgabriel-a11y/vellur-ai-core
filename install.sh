@@ -106,6 +106,8 @@ install -m 644 "$SRC/opencode/"* "$DEST/opencode/"
 install -m 644 "$SRC/autopilot/Dockerfile" "$SRC/autopilot/requirements.txt" "$SRC/autopilot/.dockerignore" "$DEST/autopilot/"
 install -m 644 "$SRC/autopilot/app/"*.py "$DEST/autopilot/app/"
 install -m 644 "$SRC/autopilot/app/providers/"*.py "$DEST/autopilot/app/providers/"
+install -d -m 755 "$DEST/autopilot/app/intelligence"
+install -m 644 "$SRC/autopilot/app/intelligence/"*.json "$DEST/autopilot/app/intelligence/"   # workflow + skills registry
 # The React UI is built by CI, never on this server. Release folders are named after their commit, so a release
 # that arrives without the build (installed by an older vac-autoupdate that did not know about it) fetches the CI
 # build for exactly that commit here. Without it the classic dashboard keeps working; /autopilot/react/ says so.
@@ -129,6 +131,8 @@ chmod -R u=rwX,go=rX "$DEST/autopilot/app"
 install -d -m 755 "$DEST/agent"
 install -m 644 "$SRC/agent/Dockerfile" "$SRC/agent/runner.py" "$DEST/agent/"
 install -m 755 "$SRC/agent/vellur-screenshot" "$SRC/agent/vellur-image" "$SRC/agent/nova-rea-mcp" "$SRC/agent/nova-browser-check" "$DEST/agent/"
+rm -rf -- "$DEST/agent/skills"; cp -r "$SRC/agent/skills" "$DEST/agent/"   # vendored agent skills (docs/intelligence)
+chmod -R u=rwX,go=rX "$DEST/agent/skills"
 install -m 644 "$SRC/litellm/models.gpu.yaml" "$DEST/litellm/"
 ln -sf "$DEST/bin/vac" /usr/local/bin/vac
 ok "Installed; command: sudo vac"

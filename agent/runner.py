@@ -109,7 +109,9 @@ def task_env(t, tid):
                 # playwright-cli (the agent's browser tool): the image's headless shell, no Chromium sandbox (like
                 # vellur-screenshot: the container is the sandbox), one session per task, no update checks.
                 "PLAYWRIGHT_CLI_SESSION": f"task{int(tid)}", "PLAYWRIGHT_MCP_SANDBOX": "false",
-                "NO_UPDATE_NOTIFIER": "1"})
+                "NO_UPDATE_NOTIFIER": "1",
+                # Skills run their own scripts from here (ui-ux-pro-max search); the design detector never phones home.
+                "NOVA_SKILLS": SKILLS_DIR, "IMPECCABLE_NO_TELEMETRY": "1", "DO_NOT_TRACK": "1"})
     exe = browser_exe()
     if exe:
         env["PLAYWRIGHT_MCP_EXECUTABLE_PATH"] = exe
@@ -296,6 +298,14 @@ def browser_tool():
          "dynamic": False},
         {"id": "axe", "label": "Accessibility checks (axe-core)", "status": "available" if axe_path() else "unavailable",
          "missing": "" if axe_path() else "axe-core not installed", "dynamic": False},
+        {"id": "design", "label": "Design detector (Impeccable, 62 deterministic rules)",
+         "status": "available" if shutil.which(IMPECCABLE) else "unavailable",
+         "missing": "" if shutil.which(IMPECCABLE) else "impeccable not installed", "dynamic": False},
+        {"id": "skills", "label": "Workflow and design skills: " + (", ".join(sorted(
+            n for n in os.listdir(SKILLS_DIR) if os.path.isfile(os.path.join(SKILLS_DIR, n, "SKILL.md"))))
+            if os.path.isdir(SKILLS_DIR) else "none"),
+         "status": "available" if os.path.isdir(SKILLS_DIR) else "unavailable",
+         "missing": "" if os.path.isdir(SKILLS_DIR) else "no skills folder in this agent image", "dynamic": False},
     ]
     return {"id": "browser", "name": "Browser verification", "installed": bool(exe), "version": os.path.basename(os.path.dirname(os.path.dirname(exe))) if exe else "",
             "transport": "headless Chromium inside the agent container; nothing is exposed", "capabilities": caps,
@@ -358,6 +368,27 @@ def mcp_config(meta, t=None):
     return servers, deny
 
 
+SKILL_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
+
+
+def task_skills_dir(meta, t=None):
+    """The skills folder OpenCode sees for this task. A controller that chose skills (meta["skills"], workflow
+    intelligence) gets a per-task folder of links to exactly those installed skills, so the model only pays for the
+    listing of relevant ones; an older controller (no "skills" key) gets every installed skill, as before."""
+    if "skills" not in meta:
+        return SKILLS_DIR if os.path.isfile(os.path.join(SKILLS_DIR, "playwright-cli", "SKILL.md")) else ""
+    names = [n for n in meta.get("skills") or [] if isinstance(n, str) and SKILL_NAME.match(n)
+             and os.path.isfile(os.path.join(SKILLS_DIR, n, "SKILL.md"))]
+    if not names or t is None:
+        return ""
+    folder = os.path.join(t["dir"], "skills")
+    shutil.rmtree(folder, ignore_errors=True)
+    os.makedirs(folder, exist_ok=True)
+    for n in names:
+        os.symlink(os.path.join(SKILLS_DIR, n), os.path.join(folder, n))
+    return folder
+
+
 def opencode_config(meta, t=None):
     model = {"tool_call": True, "limit": {"context": 131072, "output": 16384}}
     if meta.get("vision"):      # the owner said this model accepts images: the agent can open its screenshots
@@ -371,8 +402,9 @@ def opencode_config(meta, t=None):
         "permission": {"edit": "allow", "bash": "allow", "webfetch": "allow"},
         "autoupdate": False, "share": "disabled",
     }
-    if os.path.isfile(os.path.join(SKILLS_DIR, "playwright-cli", "SKILL.md")):
-        cfg["skills"] = {"paths": [SKILLS_DIR]}     # native OpenCode skills: only name + description until used
+    skills = task_skills_dir(meta, t)
+    if skills:
+        cfg["skills"] = {"paths": [skills]}     # native OpenCode skills: only name + description until used
     servers, deny = mcp_config(meta, t)
     if servers:
         cfg["mcp"] = servers
@@ -1527,6 +1559,51 @@ def browser_facts(tid, t, spec, env):
     return data
 
 
+DESIGN_EXTS = (".html", ".htm", ".css", ".scss", ".jsx", ".tsx", ".vue", ".svelte", ".astro")
+IMPECCABLE = os.environ.get("NOVA_IMPECCABLE", "impeccable")
+
+
+def design_facts(repo, env, changed=None):
+    """Impeccable's deterministic design detector (62 rules: AI-default tells, typography, contrast, layout, motion)
+    on the interface files the task changed (all interface files when no list is given). Findings are advice for the
+    judge, never a pass/fail of taste."""
+    exe = shutil.which(IMPECCABLE) or (IMPECCABLE if os.path.isfile(IMPECCABLE) else "")
+    if not exe:
+        return {"ran": False, "reason": "the design detector (impeccable) is not installed in the agent image"}
+    pool = workspace_files(repo, DESIGN_EXTS) if changed is None else [
+        f for f in changed if f.lower().endswith(DESIGN_EXTS) and os.path.isfile(os.path.join(repo, f))]
+    files = [f for f in pool if not f.startswith((".nova/", ".vellur/"))][:200]
+    if not files:
+        return {"ran": False, "reason": "no interface file was changed"}
+    denv = dict(env, IMPECCABLE_NO_TELEMETRY="1", DO_NOT_TRACK="1")
+    try:
+        r = subprocess.run([exe, "detect", "--json", *files], cwd=repo, env=denv, capture_output=True, timeout=90,
+                           stdin=subprocess.DEVNULL, start_new_session=True)
+        data = json.loads(r.stdout.decode(errors="replace") or "[]")
+        if not isinstance(data, list):
+            raise ValueError("unexpected output")
+    except subprocess.TimeoutExpired:
+        return {"ran": False, "reason": "the design detector timed out after 90 s"}
+    except (OSError, ValueError) as e:
+        return {"ran": False, "reason": f"the design detector failed: {type(e).__name__}: {str(e)[:200]}"}
+    findings, seen = [], set()
+    for f in data:
+        if not isinstance(f, dict):
+            continue
+        path = os.path.relpath(str(f.get("file") or ""), repo) if os.path.isabs(str(f.get("file") or "")) else str(f.get("file") or "")
+        key = (f.get("antipattern"), path, f.get("line"))
+        if key in seen:
+            continue
+        seen.add(key)
+        findings.append({"rule": str(f.get("antipattern") or "")[:60], "name": str(f.get("name") or "")[:120],
+                         "severity": str(f.get("severity") or "")[:20], "category": str(f.get("category") or "")[:30],
+                         "file": path[:200], "line": f.get("line"), "snippet": str(f.get("snippet") or "")[:160]})
+    counts = {}
+    for f in findings:
+        counts[f["rule"]] = counts.get(f["rule"], 0) + 1
+    return {"ran": True, "files": len(files), "findings": findings[:40], "total": len(findings), "counts": counts}
+
+
 def verify_task(tid, t, spec):
     """Collect the quality-gate facts the controller asked for. Checks whose inputs did not change since a passed
     result (same fingerprint) are not run again."""
@@ -1553,6 +1630,8 @@ def verify_task(tid, t, spec):
         out["tests"] = test_facts(repo, env)
     if spec.get("browser") and not reusable("browser", fingerprint(repo, WEB_EXTS)):
         out["browser"] = browser_facts(tid, t, spec, env)
+    if spec.get("design") and not reusable("design", fingerprint(repo, DESIGN_EXTS)):
+        out["design"] = design_facts(repo, env, out["changed"])
     if spec.get("tools"):
         calls = rea_calls(t)
         ev = read_evidence(t)
@@ -1777,7 +1856,7 @@ class H(BaseHTTPRequestHandler):
                 if not t.get("session"):
                     return self.send(410, {"error": "this task has no agent session to continue"})
                 t["meta"].update({k: body[k] for k in ("prompt", "proxy_token", "proxy_url", "model", "max_minutes", "vision",
-                                                       "tools", "tool_options") if k in body})
+                                                       "tools", "tool_options", "skills") if k in body})
                 t["meta"]["auto_screenshots"] = body.get("auto_screenshots") is True
                 t.update(state="running", started=time.time(), ended=None, exit=None, error="", cancel=False,
                          run=int(t.get("run") or 1) + 1)
