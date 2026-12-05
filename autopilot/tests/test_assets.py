@@ -6,7 +6,9 @@ import http.server
 import io
 import json
 import re
+import shutil
 import struct
+import subprocess
 import threading
 import zipfile
 from pathlib import Path
@@ -128,14 +130,17 @@ def test_every_indexed_pack_is_pinned_cc0_and_godot_annotated():
     assert len(ids) == len(set(ids)) and len(ids) >= 7
     rejected = {r["sha256"] for r in index["rejected"]}
     for p in index["packs"]:
-        assert re.fullmatch(r"[0-9a-f]{64}", p["sha256"]) and p["sha256"] not in rejected, p["id"]
+        if p.get("git"):
+            assert re.fullmatch(r"[0-9a-f]{40}", p["commit"]) and p["include"] and p["git"].startswith("https://"), p["id"]
+        else:
+            assert re.fullmatch(r"[0-9a-f]{64}", p["sha256"]) and p["sha256"] not in rejected, p["id"]
         assert p["licence"] == "CC0-1.0" and p["url"].startswith("https://")
         assert p.get("licence_file") or p.get("licence_evidence"), p["id"]
         assert p["godot3"].split(":")[0] in ("ready", "needs conversion"), p["id"]
         assert p["kinds"] and p["formats"] and p["bytes"] > 0
     assert all(o["licence"] == "CC0-1.0" for o in index["online"])
     # The packs NEXUS 0.3 ships come from here (proven_in), so a new game can reuse what is known to work in Godot 3.6.
-    assert {"quaternius-space-kit", "kenney-blaster-kit", "quaternius-scifi-megakit", "kenney-scifi-sounds"} <= {
+    assert {"quaternius-space-kit", "kenney-blaster-kit", "quaternius-scifi-megakit", "kenney-scifi-sounds", "kenney-starter-kit-fps"} <= {
         p["id"] for p in index["packs"] if p["proven_in"]}
 
 
@@ -220,6 +225,12 @@ def test_check_catches_changes_missing_files_untracked_files_and_stale_credits(t
     assert tool("credits", "--project", str(tool.proj))[0] == 0
     code, res = tool("check", "--project", str(tool.proj))
     assert code == 0 and res["ok"] and res["warnings"]
+    # A file the project made itself is recorded as original work, which clears the warning.
+    code, res = tool("note", "game/assets/props/mystery.png", "--original", "--modified", "generated glow sprite", "--project", str(tool.proj))
+    assert code == 0 and res["original"]
+    code, res = tool("check", "--project", str(tool.proj))
+    assert code == 0 and res["ok"] and not res["warnings"] and "own work" in res["licences"]
+    assert "Original work in this project" in (tool.proj / "CREDITS.md").read_text()
 
 
 def test_check_without_a_ledger_reports_that_it_did_not_run(tool):
@@ -289,3 +300,41 @@ def test_the_runner_checks_the_ledger_before_building():
     i, j = src.index('res["tests"] = call(["test", proj]'), src.index('build = call(["build", proj')
     assert 'res["assets"] = asset_facts(proj, benv)' in src[i:j]
     assert '"check", "--project", proj' in src
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="git not installed")
+def test_git_packs_are_pinned_to_a_commit_and_import_only_asset_folders(tool, tmp_path, monkeypatch):
+    src = tmp_path / "kit-src"
+    src.mkdir()
+    run = lambda *a: subprocess.run(["git", "-C", str(src), *a], check=True, capture_output=True, text=True).stdout.strip()   # noqa: E731
+    run("init", "-q")
+    (src / "sounds").mkdir()
+    (src / "sounds" / "jump.ogg").write_bytes(b"OggS jump")
+    (src / "sounds" / "jump.ogg.import").write_text("[remap]")
+    (src / "scripts").mkdir()
+    (src / "scripts" / "player.gd").write_text("extends Node  # MIT code, not an asset")
+    run("add", "-A")
+    run("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "kit")
+    run("config", "uploadpack.allowReachableSHA1InWant", "true")
+    commit = run("rev-parse", "HEAD")
+    index = json.loads(Path(tool.mod.os.environ["NOVA_ASSETS_INDEX"]).read_text())
+    index["packs"].append({"id": "git-kit", "title": "Git Kit", "author": "Kenney-like", "licence": "CC0-1.0",
+                           "licence_file": "README.md", "url": "https://example.invalid/kit", "git": f"file://{src}",
+                           "commit": commit, "include": ["sounds/"], "root": "", "bytes": 9, "formats": ["ogg"],
+                           "godot3": "ready: test", "kinds": ["audio"], "tags": ["jump"], "proven_in": []})
+    Path(tool.mod.os.environ["NOVA_ASSETS_INDEX"]).write_text(json.dumps(index))
+    code, res = tool("fetch", "git-kit")
+    assert code == 0 and res["commit"] == commit and res["verified"] == "git commit", res
+    code, res = tool("list", "git-kit")
+    assert res["files"] == ["sounds/jump.ogg"]                     # code and .import files are not offered
+    code, res = tool("import", "git-kit", "jump.ogg", "--to", "game/assets/audio", "--project", str(tool.proj))
+    assert code == 0 and res["imported"] == ["game/assets/audio/jump.ogg"]
+    led = json.loads((tool.proj / "assets.lock.json").read_text())
+    assert led["files"][0]["commit"] == commit and led["files"][0]["archive_sha256"] is None
+    assert f"commit `{commit}`" in (tool.proj / "CREDITS.md").read_text()
+    code, res = tool("import", "git-kit", "scripts/player.gd", "--to", "game", "--project", str(tool.proj))
+    assert code == 2 and "not in git-kit" in res["error"]
+    index["packs"][-1]["commit"] = "0" * 40
+    Path(tool.mod.os.environ["NOVA_ASSETS_INDEX"]).write_text(json.dumps(index))
+    code, res = tool("fetch", "git-kit")
+    assert code == 1 and "failed" in res["error"]

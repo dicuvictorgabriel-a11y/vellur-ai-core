@@ -11,8 +11,10 @@ download, import and credit free assets, and NOVA's verification uses `check` to
   nova-assets import ID [MEMBER…] --to DIR [--project P] [--as NAME]
                                                                 copy files into the game (glTF: also its .bin and
                                                                 textures), write assets.lock.json and CREDITS.md
-  nova-assets note PATH --modified WHAT [--project P]           record a deliberate change (resize, rename) to an
-                                                                imported file so `check` accepts its new hash
+  nova-assets note PATH --modified WHAT [--original] [--project P]
+                                                                record a deliberate change (resize, rename) to an
+                                                                imported file so `check` accepts its new hash; with
+                                                                --original, record a file the project made itself
   nova-assets credits [--project P]                             rewrite the CREDITS.md block from the ledger
   nova-assets check [--project P]                               every ledgered file present, hashes match, licences
                                                                 allowed, credits up to date, untracked asset files
@@ -36,6 +38,7 @@ import os
 import re
 import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 import urllib.parse
@@ -162,6 +165,74 @@ def fetch_pack(p: dict) -> Path:
     finally:
         tmp.unlink(missing_ok=True)
     return target
+
+
+def fetch_git(p: dict) -> Path:
+    """A pack pinned to a git commit (e.g. a GitHub repository whose assets are CC0): shallow fetch of exactly that
+    commit; the checkout is verified with `git rev-parse` (git's own content hash) and nothing in it is run."""
+    if not re.fullmatch(r"[0-9a-f]{40}", p.get("commit", "")):
+        raise Fail(f"{p['id']}: git packs need a full 40-character commit", 2)
+    d = cache_dir() / p["id"] / p["commit"]
+    git = shutil.which("git")
+    if not git:
+        raise Fail("git is not installed")
+
+    def head() -> str:
+        try:
+            return subprocess.run([git, "-C", str(d), "rev-parse", "HEAD"], capture_output=True, text=True, timeout=30).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            return ""
+    if (d / ".git").is_dir() and head() == p["commit"]:
+        return d
+    shutil.rmtree(d, ignore_errors=True)
+    d.mkdir(parents=True)
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_CONFIG_NOSYSTEM="1")
+    for cmd in (["init", "-q"], ["fetch", "-q", "--depth", "1", "--no-tags", p["git"], p["commit"]],
+                ["-c", "core.hooksPath=/dev/null", "-c", "advice.detachedHead=false", "checkout", "-q", "FETCH_HEAD"]):
+        r = subprocess.run([git, "-C", str(d), *cmd], capture_output=True, text=True, timeout=600, env=env)
+        if r.returncode != 0:
+            shutil.rmtree(d, ignore_errors=True)
+            raise Fail(f"git {cmd[0] if cmd[0] != '-c' else 'checkout'} failed for {p['id']}: {(r.stderr or r.stdout)[-400:]}")
+    if head() != p["commit"]:
+        shutil.rmtree(d, ignore_errors=True)
+        raise Fail(f"{p['id']}: checked-out commit does not match the pin {p['commit']}")
+    return d
+
+
+class PackFiles:
+    """Read-only view of a fetched pack: a zip archive or a pinned git checkout (only its `include` folders)."""
+
+    def __init__(self, p: dict, where: Path):
+        self.p, self.where, self.zip = p, where, None
+        if where.is_file():
+            self.zip = zipfile.ZipFile(where)
+
+    def names(self) -> list[str]:
+        if self.zip:
+            return [n for n in self.zip.namelist() if not n.endswith("/")]
+        inc = tuple(self.p.get("include") or [""])
+        out = []
+        for f in sorted(self.where.rglob("*")):
+            rel = f.relative_to(self.where).as_posix()
+            if f.is_file() and not f.is_symlink() and not rel.startswith(".git/") and rel.startswith(inc) and not rel.endswith(".import"):
+                out.append(rel)
+        return out
+
+    def read(self, name: str) -> bytes:
+        if self.zip:
+            return self.zip.read(name)
+        f = (self.where / safe_rel(name)).resolve()
+        if self.where.resolve() not in f.parents or f.is_symlink():
+            raise Fail(f"refused unsafe path in a pack: {name!r}")
+        return f.read_bytes()
+
+
+def open_pack(p: dict) -> PackFiles:
+    return PackFiles(p, fetch_git(p) if p.get("git") else fetch_pack(p))
+
+
+def pin_of(p: dict) -> dict:
+    return {"commit": p["commit"]} if p.get("git") else {"sha256": p["sha256"]}
 
 
 def safe_rel(path: str) -> PurePosixPath:
@@ -328,13 +399,14 @@ def today() -> str:
 def credits_block(led: dict) -> str:
     groups: dict[tuple, list] = {}
     for e in led["files"]:
-        key = (e.get("title", ""), e.get("author", ""), e.get("licence", ""), e.get("url", ""), e.get("archive_sha256") or "")
+        pin = f"SHA-256 `{e['archive_sha256']}`" if e.get("archive_sha256") else f"commit `{e['commit']}`" if e.get("commit") else ""
+        key = (e.get("title", ""), e.get("author", ""), e.get("licence", ""), e.get("url", ""), pin)
         groups.setdefault(key, []).append(e)
     lines = [CREDITS_BEGIN, "", "| Files | Source | Author | Licence |", "|---|---|---|---|"]
-    for (title, author, lic, url, sha), es in sorted(groups.items()):
+    for (title, author, lic, url, pin), es in sorted(groups.items()):
         folders = sorted({str(PurePosixPath(e["path"]).parent) for e in es})
         where = ", ".join(f"`{f}/`" for f in folders[:4]) + (" …" if len(folders) > 4 else "")
-        src = f"{title} — {url}" + (f" (SHA-256 `{sha}`)" if sha else "")
+        src = f"{title} — {url}" + (f" ({pin})" if pin else "")
         mods = sorted({e["modified"] for e in es if e.get("modified")})
         if mods:
             src += "; changed here: " + "; ".join(mods)
@@ -370,6 +442,9 @@ def pack_text(p: dict) -> str:
 
 def cached_members(p: dict) -> list[str]:
     d = cache_dir() / p["id"]
+    if p.get("git"):
+        c = d / p.get("commit", "")
+        return [n for n in PackFiles(p, c).names() if n.startswith(p.get("root", ""))] if (c / ".git").is_dir() else []
     for z in d.glob("*.zip") if d.is_dir() else []:
         try:
             return [n for n in zipfile.ZipFile(z).namelist() if n.startswith(p.get("root", "")) and not n.endswith("/")]
@@ -469,8 +544,8 @@ def cmd_fetch(a) -> dict:
     src, name, var = parse_id(a.id)
     if src == "pack":
         p = pack(load_index(), name)
-        z = fetch_pack(p)
-        return {"ok": True, "id": p["id"], "archive": str(z), "sha256": p["sha256"], "verified": "sha256",
+        z = open_pack(p).where
+        return {"ok": True, "id": p["id"], "archive": str(z), **pin_of(p), "verified": "git commit" if p.get("git") else "sha256",
                 "licence": p["licence"], "files": len(cached_members(p))}
     d, m = fetch_polyhaven(name, var) if src == "polyhaven" else fetch_ambientcg(name, var)
     return {"ok": True, "id": m["id"], "folder": str(d), "licence": m["licence"], "verified": m["verified"]}
@@ -480,7 +555,8 @@ def ledger_entry(dest_rel: str, data_path: Path, src: dict, member: str) -> dict
     return {"path": dest_rel, "sha256": sha256_file(data_path), "bytes": data_path.stat().st_size,
             "source": src["id"], "member": member, "title": src["title"], "author": src["author"],
             "licence": src["licence"], "url": src.get("url") or src.get("page"),
-            "archive_sha256": src.get("archive_sha256"), "imported": today()}
+            "archive_sha256": src.get("archive_sha256"), **({"commit": src["commit"]} if src.get("commit") else {}),
+            "imported": today()}
 
 
 def cmd_import(a) -> dict:
@@ -506,10 +582,9 @@ def cmd_import(a) -> dict:
         p = pack(load_index(), name)
         if p["licence"] not in ALLOWED_LICENCES:
             raise Fail(f"{p['id']}: licence {p['licence']} is not allowed")
-        z = fetch_pack(p)
-        info = dict(p, archive_sha256=p["sha256"])
-        zf = zipfile.ZipFile(z)
-        names = set(zf.namelist())
+        zf = open_pack(p)
+        info = dict(p, archive_sha256=p.get("sha256"), commit=p.get("commit"))
+        names = set(zf.names())
         root = p.get("root", "")
         if not a.members:
             raise Fail("name the files to import (nova-assets list ID --glob '*mech*' shows them)", 2)
@@ -580,7 +655,17 @@ def cmd_note(a) -> dict:
             write_ledger(proj, led)
             write_credits(proj, led)
             return {"ok": True, "path": rel, "modified": a.modified}
-    raise Fail(f"{rel} is not in {LEDGER} (import it with nova-assets import first)", 2)
+    if a.original:
+        if not path.is_file():
+            raise Fail(f"{rel} does not exist")
+        ledger_put(led, {"path": rel, "sha256": sha256_file(path), "bytes": path.stat().st_size, "source": "original",
+                         "member": "", "title": "Original work in this project", "author": "this project",
+                         "licence": "own work", "url": "", "archive_sha256": None, "modified": a.modified,
+                         "imported": today()})
+        write_ledger(proj, led)
+        write_credits(proj, led)
+        return {"ok": True, "path": rel, "original": True, "modified": a.modified}
+    raise Fail(f"{rel} is not in {LEDGER} (import it with nova-assets import first, or record your own file with --original)", 2)
 
 
 def cmd_credits(a) -> dict:
@@ -605,7 +690,7 @@ def cmd_check(a) -> dict:
             continue
         if sha256_file(p) != e["sha256"]:
             problems.append(f"changed since import without a note: {e['path']} (record it: nova-assets note {e['path']} --modified \"what changed\")")
-        if e.get("licence") not in ALLOWED_LICENCES:
+        if e.get("licence") not in ALLOWED_LICENCES and not (e.get("source") == "original" and e.get("licence") == "own work"):
             problems.append(f"licence not allowed: {e['path']} ({e.get('licence')})")
         if e.get("archive_sha256") in rejected:
             problems.append(f"from a rejected source: {e['path']}")
@@ -663,7 +748,7 @@ def main(argv=None) -> int:
     s = sub.add_parser("list"); s.add_argument("id", nargs="?"); s.add_argument("--glob")
     s = sub.add_parser("fetch"); s.add_argument("id")
     s = sub.add_parser("import"); s.add_argument("id"); s.add_argument("members", nargs="*"); s.add_argument("--to", required=True); s.add_argument("--project"); s.add_argument("--as", dest="as_name")
-    s = sub.add_parser("note"); s.add_argument("path"); s.add_argument("--modified", required=True); s.add_argument("--project")
+    s = sub.add_parser("note"); s.add_argument("path"); s.add_argument("--modified", required=True); s.add_argument("--original", action="store_true"); s.add_argument("--project")
     s = sub.add_parser("credits"); s.add_argument("--project")
     s = sub.add_parser("check"); s.add_argument("--project")
     a = ap.parse_args(argv)

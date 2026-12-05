@@ -285,3 +285,19 @@ what works and what is broken, and the acceptance checklist. Precision Studio wa
   Never write `hardware_verified` into the JSON: it only comes from the owner confirming a launched build.
 - Tests: `autopilot/tests/test_xbox_engines.py` (real Godot export in CI with `NOVA_GODOT_REQUIRED=1`).
 
+
+## GAMECRAFT: playable, verified Godot games (2026-12-05, docs/GAMECRAFT.md — read it first)
+
+- Rendered playtest: `nova-xbox playtest` plays Godot 3.6 games under Xvfb (X11 runtime pinned in engine.json, never
+  packaged) with a virtual controller; gate checks `xbox_playtest` (mandatory), `xbox_visual` (advisory greybox flag).
+  A software-rendered Linux run never proves anything about the console.
+- Assets: `agent/nova-assets` + curated CC0 index `agent/xbox/assets/index.json` (SHA-256 pins, licence evidence,
+  `rejected` list). Import writes `assets.lock.json` + a CREDITS.md block; `nova-assets check` becomes `xbox_assets`.
+  Add a pack only after hashing the exact archive and reading its licence; never add non-CC0 licences silently.
+- Gameplay catalog + lessons: `app/intelligence/gamecraft.json` (identical docs copy). Lessons are seeded into
+  Knowledge (`Known Issues`, tag `gamecraft`, status implemented — never decided); `app/gamecraft.py` injects the
+  matching ones into Xbox prompts only. Skill `agent/skills/nova-gamecraft` (Godot 3 library from NEXUS, keep it
+  project-independent and Godot 3 only).
+- Xbox requests may compose REA (`tickets.py REA_COMPOSABLE`), with the same target + authorization rules.
+- Transfer evaluation: `GET /autopilot/api/xbox/evaluation/{task}` (scores verified facts only). Tests:
+  `test_xbox_playtest.py`, `test_assets.py`, `test_gamecraft.py`.
