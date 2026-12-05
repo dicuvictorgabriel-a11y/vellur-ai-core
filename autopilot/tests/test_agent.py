@@ -1023,6 +1023,35 @@ def test_runner_excludes_dependency_folders_even_in_existing_workspaces(tmp_path
     assert [f["path"] for f in runner.changed_files(str(repo))] == ["app.py"]
 
 
+def test_built_packages_never_block_publish(tmp_path):
+    """Owner report 2026-12-05: Publish failed with "changed file too large to publish: dist/NexusArena_0.2.0.0_x64.msix".
+    A built package staged during a run must leave the change set (NOVA keeps builds itself); files the project already
+    tracked at the baseline stay."""
+    spec = importlib.util.spec_from_file_location("agent_runner_pkg", Path(__file__).resolve().parents[2] / "agent" / "runner.py")
+    runner = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(runner)
+    repo = tmp_path / "repo"
+    (repo / "game").mkdir(parents=True)
+    (repo / "game" / "main.gd").write_text("extends Node")
+    (repo / "kept.pck").write_bytes(b"chosen by the project")
+    g = lambda *a: runner.git(str(repo), *a)              # noqa: E731
+    g("init", "-q", "-b", "main")                         # a cloned project that tracks its own .pck on purpose
+    g("-c", "user.email=t@t", "-c", "user.name=t", "add", "-A")
+    g("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "clone")
+    runner.base(str(repo))
+    (repo / ".git" / "info" / "exclude").write_text("node_modules/\n")   # created before packages were excluded
+    (repo / "dist").mkdir()
+    (repo / "dist" / "NexusArena_0.2.0.0_x64.msix").write_bytes(b"x" * (runner.MAX_FILE + 1))
+    (repo / "game" / "main.gd").write_text("extends Spatial")
+    runner.git(str(repo), "add", "-A")                     # the run staged the package before the fix existed
+    assert [f["path"] for f in runner.file_summary(str(repo))] == ["game/main.gd"]
+    assert [f["path"] for f in runner.changed_files(str(repo))] == ["game/main.gd"]
+    (repo / "kept.pck").write_bytes(b"updated")
+    runner.git(str(repo), "add", "-A")
+    assert sorted(f["path"] for f in runner.changed_files(str(repo))) == ["game/main.gd", "kept.pck"]
+    assert (repo / "dist" / "NexusArena_0.2.0.0_x64.msix").is_file()   # the file stays in the workspace
+
+
 async def test_publish_names_the_failing_operation_and_workflow_permission(agents):
     """Owner report: Create pull request → 403 'Resource not accessible by personal access token' (contents=write)
     although the PAT has Contents + Pull requests write. A fine-grained PAT also needs Workflows write to commit

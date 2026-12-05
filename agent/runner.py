@@ -527,7 +527,10 @@ EXCLUDES = (".nova/", ".playwright-cli/", ".playwright/", "__pycache__/", "*.pyc
             ".venv-*/", "env/", ".tox/", ".nox/", ".next/", ".nuxt/", ".turbo/", ".parcel-cache/", ".svelte-kit/", ".cache/",
             ".npm/", ".pnpm-store/", ".yarn/cache/", "bower_components/", "ms-playwright/", ".playwright/",
             "playwright-report/", "test-results/", "coverage/", ".coverage", "htmlcov/", ".gradle/", "target/debug/",
-            ".DS_Store", ".vellur/attachments/", ".vellur/shots/")
+            ".DS_Store", ".vellur/attachments/", ".vellur/shots/",
+            # Built Xbox/Windows packages and Godot exports: NOVA keeps verified builds itself (Xbox → builds), they
+            # never belong in the source change (2026-12-05: a game's dist/*.msix, over the size limit, blocked Publish).
+            "*.msix", "*.appx", "*.msixbundle", "*.appxbundle", "*.pck")
 
 
 def ensure_excludes(repo):
@@ -541,6 +544,21 @@ def ensure_excludes(repo):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "a") as f:
             f.write("\n" + "\n".join(missing) + "\n")
+
+
+def untrack_excluded(repo):
+    """Files staged earlier that the exclude list now covers (a new entry, or a run that staged a build output) leave
+    the change set. Files that were already part of the baseline stay: the project chose to keep them."""
+    ensure_excludes(repo)
+    raw = git(repo, "ls-files", "-z", "-c", "-i", "--exclude-standard", check=False).decode(errors="replace")
+    staged = [x for x in raw.split("\0") if x]
+    if not staged:
+        return []
+    kept = set(git(repo, "ls-tree", "-r", "-z", "--name-only", base(repo), check=False).decode(errors="replace").split("\0"))
+    drop = [x for x in staged if x not in kept]
+    for i in range(0, len(drop), 200):
+        git(repo, "rm", "-q", "--cached", "--ignore-unmatch", "--", *drop[i:i + 200], check=False)
+    return drop
 
 
 def initialize_repo(repo):
@@ -650,6 +668,7 @@ def activity(t):
 def file_summary(repo):
     """[{path, status, added, removed}] of the changes against the baseline (binary files: added/removed = None)."""
     git(repo, "add", "-A", check=False)
+    untrack_excluded(repo)
     st = git(repo, "diff", "--cached", "--no-renames", "--name-status", "-z", base(repo), check=False).decode(errors="replace")
     parts = [x for x in st.split("\0") if x]
     status = dict(zip(parts[1::2], parts[0::2]))
@@ -662,6 +681,8 @@ def file_summary(repo):
 
 
 def changed_files(repo, tree=None):
+    if not tree:
+        untrack_excluded(repo)
     args = (base(repo), tree) if tree else ("--cached", base(repo))
     raw = git(repo, "diff", "--no-renames", "--name-status", "-z", *args).decode(errors="replace")
     parts = [x for x in raw.split("\0") if x]
@@ -707,6 +728,7 @@ def changed_files(repo, tree=None):
 def validation_snapshot(t):
     repo = os.path.join(t["dir"], "repo")
     git(repo, "add", "-A")
+    untrack_excluded(repo)
     tree = git(repo, "write-tree").decode().strip()
     files = changed_files(repo, tree)
     if not files:
