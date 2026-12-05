@@ -140,7 +140,7 @@ TYPE_PROFILE = {"development": "development", "bug": "development", "feature": "
                 "research": "research", "infrastructure": "infrastructure", "3d": "3d", "creative": "creative",
                 "general": "development", "analysis": "analysis", "xbox": "xbox"}
 PRIORITIES = ("low", "normal", "high", "urgent")
-RUNNING = ("queued", "running", "working", "started", "publishing", "cancelling")
+RUNNING = ("queued", "running", "working", "started", "publishing", "cancelling", "recovering")
 
 
 class TicketError(Exception):

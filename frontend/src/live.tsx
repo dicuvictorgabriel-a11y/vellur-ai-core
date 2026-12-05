@@ -18,7 +18,7 @@ interface LiveValue {
 
 const LiveContext = createContext<LiveValue>({ status: null, agent: null, tickets: null, error: "", loading: true, refresh: () => {} });
 
-export const RUNNING_STATES = new Set(["running", "working", "started", "publishing", "cancelling", "queued"]);
+export const RUNNING_STATES = new Set(["running", "working", "started", "publishing", "cancelling", "queued", "recovering"]);
 
 export function LiveProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<Status | null>(null);
