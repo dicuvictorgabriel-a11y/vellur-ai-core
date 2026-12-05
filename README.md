@@ -48,7 +48,7 @@ pui o cheie). Detalii, limite și ce e testat: [`docs/AUTOPILOT.md`](docs/AUTOPI
 
 | Serviciu | Container | Port | RAM (limită) | Măsurat |
 |---|---|---|---|---|
-| GPU Autopilot | `vellur-ai-autopilot` | 127.0.0.1:3312 (+ intern `gpu-backend:8000`) | 256 MB | ~51 MB, ~0,2 % CPU |
+| GPU Autopilot | `vellur-ai-autopilot` | 127.0.0.1:3312 (+ intern `gpu-backend:8000`) | 512 MB | ~51 MB, ~0,2 % CPU |
 
 ## Jocuri pentru Xbox (NOVA Project Console)
 

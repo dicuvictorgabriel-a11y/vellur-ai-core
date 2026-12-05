@@ -14,6 +14,7 @@ automatically; a job nobody picks up expires and the build stays available.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -22,6 +23,7 @@ import os
 import re
 import secrets
 import shutil
+import sys
 import time
 from pathlib import Path
 from typing import Any, Optional
@@ -51,6 +53,8 @@ KEEP_BUILDS = 30                 # per identity; older packages are deleted (rec
 HOST_RE = re.compile(r"^(?:\d{1,3}\.){3}\d{1,3}$|^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$")
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 RELAY_KIT = Path(__file__).resolve().parent / "static" / "xbox-relay"
+SIGNER = Path(__file__).resolve().parent / "xbox_sign.py"
+SIGN_TIMEOUT = 600
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS xbox_builds (
@@ -129,23 +133,29 @@ class Xbox:
             pass
         return info
 
-    def _sign(self, src: Path, dst: Path) -> dict:
-        from openappx.sign.signer import load_pfx, sign_package
+    async def _sign(self, src: Path, dst: Path) -> dict:
+        """Sign + inspect in a separate process (app/xbox_sign.py): openappx needs several times the package size in
+        memory, which must never push the 512 MB controller over its limit (incident 2026-12-05: restart loop)."""
         cert = self.certificate(create=True)
         if cert.get("expired"):
             raise XboxError("certificate_expired", "the Xbox signing certificate expired: create a new one in "
                             "Settings → Xbox console, then trust it on the console again", 409)
-        sign_package(src, load_pfx(self._signing / "nova-xbox.pfx"), dst)
-        return self._inspect(dst)
-
-    @staticmethod
-    def _inspect(pkg: Path) -> dict:
-        from openappx.inspect import inspect_package
-        r = inspect_package(pkg)
-        sig = r.get("signature") or {}
-        return {"ok": not r.get("problems"), "problems": [str(p) for p in (r.get("problems") or [])][:10],
-                "identity": r.get("identity") or {}, "signed": bool(r.get("signed")),
-                "verified": sig.get("verified") or [], "signer": ((sig.get("certificate") or {}).get("subject"))}
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable, str(SIGNER), str(src), str(self._signing / "nova-xbox.pfx"), str(dst),
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        try:
+            out, err = await asyncio.wait_for(proc.communicate(), SIGN_TIMEOUT)
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
+            raise XboxError("sign_timeout", f"signing took longer than {SIGN_TIMEOUT // 60} minutes; stopped")
+        if proc.returncode in (-9, 137):
+            raise XboxError("sign_memory", f"signing ran out of memory ({src.stat().st_size // 1048576} MB package); "
+                            "the controller kept running. Make the package smaller or raise the controller's memory.")
+        if proc.returncode != 0:
+            tail = err.decode("utf-8", "replace").strip().splitlines()[-1:] or [f"exit code {proc.returncode}"]
+            raise XboxError("sign_failed", f"signing failed: {tail[0][:300]}")
+        return json.loads(out.decode().strip().splitlines()[-1])
 
     # ── builds ────────────────────────────────────────────────────────────────────────────────────────────────────
     def next_build_number(self) -> int:
@@ -186,9 +196,11 @@ class Xbox:
             if len(r.content) > MAX_PACKAGE:
                 raise XboxError("too_large", "the package is larger than 512 MB")
             unsigned.write_bytes(r.content)
-            if b.get("package_sha256") and hashlib.sha256(r.content).hexdigest() != b["package_sha256"]:
+            digest = hashlib.sha256(r.content).hexdigest()
+            del r                                   # do not hold the download while the signer runs
+            if b.get("package_sha256") and digest != b["package_sha256"]:
                 raise XboxError("mismatch", "the fetched package differs from the one NOVA built")
-            res = self._sign(unsigned, signed)
+            res = await self._sign(unsigned, signed)
         except XboxError as e:
             self._stage(bid, "package_validated", "failed", e.message)
             return self.build(bid)
@@ -198,9 +210,8 @@ class Xbox:
         finally:
             unsigned.unlink(missing_ok=True)
         ok = res["ok"] and res["signed"] and res["identity"].get("Publisher") == PUBLISHER
-        data = signed.read_bytes()
         self.db.x("UPDATE xbox_builds SET package=?, sha256=?, size=? WHERE id=?",
-                  (str(signed), hashlib.sha256(data).hexdigest(), len(data), bid))
+                  (str(signed), _sha256_file(signed), signed.stat().st_size, bid))
         self._stage(bid, "package_validated", "done" if ok else "failed",
                     (f"signed by {res['signer']}; digests verified: {', '.join(res['verified'])}" if ok
                      else "; ".join(res["problems"]) or "signature or publisher check failed"))
@@ -500,6 +511,14 @@ class Xbox:
         self.db.event("info" if ok else "warning", "xbox", f"relay job {jid} {j['action']}: {'ok' if ok else 'failed'}",
                       detail=res["detail"][:200])
         return self._job_public(self.db.one("SELECT * FROM xbox_jobs WHERE id=?", (jid,)))
+
+
+def _sha256_file(p: Path) -> str:
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def _version(v: Any) -> tuple:

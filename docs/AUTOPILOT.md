@@ -74,7 +74,7 @@ mai rapide. **Netestat cu un cont real** (nu exista cheie).
   SameSite=Strict, limitat la /autopilot/; 5 încercări greșite pe IP (30 în total) în 15 min = blocare temporară.
   Antetul secret al serverului e folosit doar de `vac` local; Caddy îl șterge din orice cerere venită din internet.
   Scrierile cer și antet anti-CSRF + aceeași origine. Cheile furnizorilor nu ajung în browser.
-- Container: utilizator neprivilegiat (10001), sistem de fișiere doar-citire, fără capabilități, 256 MB, 0,5 CPU,
+- Container: utilizator neprivilegiat (10001), sistem de fișiere doar-citire, fără capabilități, 512 MB, 0,5 CPU,
   fără socket Docker, port doar pe 127.0.0.1. Măsurat: ~51 MB RAM, ~0,2 % CPU.
 - SSH: cheie dedicată (`secrets/gpu_ed25519`), GPU-ul nu primește nicio cheie a VPS-ului; cheia serverului SSH e
   memorată la prima folosire și o schimbare **blochează** conexiunea (`sudo vac autopilot forget-host <host>` după o

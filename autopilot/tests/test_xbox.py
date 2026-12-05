@@ -9,6 +9,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -394,3 +395,50 @@ async def test_an_old_relay_cannot_trust_a_new_console_certificate(agents):
     assert r.status_code == 200
     job = (await admin.post("/autopilot/api/xbox/relay/poll", headers=relay, json={"version": "1.1.0", "console": changed})).json()["jobs"]
     assert job == [{"id": r.json()["id"], "action": "trust_certificate", "console": job[0]["console"], "fingerprint": fp}]
+
+
+async def test_signing_out_of_memory_fails_the_build_not_the_controller(agents, tmp_path, monkeypatch):
+    """Incident 2026-12-05: signing a 16 MB Godot package inside the 256 MB controller killed it, and every restart
+    verified (and signed) again. Signing now runs in a child process that is the first to go when memory runs out."""
+    import app.xbox as xbox_mod
+    killer = tmp_path / "oom_signer.py"
+    killer.write_text("import os, signal\nos.kill(os.getpid(), signal.SIGKILL)\n")
+    monkeypatch.setattr(xbox_mod, "SIGNER", killer)
+    ctrl, router, mgr, runner, gh, admin = agents(quality=True, workflow=True)
+    tid = await run_xbox_task(mgr, runner, tmp_path)
+    b = (await admin.get(f"/autopilot/api/xbox/tasks/{tid}", headers=ADMIN)).json()["builds"][0]
+    st = {s["key"]: s for s in b["stages"]}
+    assert st["package_validated"]["status"] == "failed" and "ran out of memory" in st["package_validated"]["detail"]
+    assert st["ready"]["status"] == "unknown" and not b["downloadable"]
+    assert (await admin.get("/autopilot/api/xbox", headers=ADMIN)).status_code == 200
+
+
+def test_signer_process_signs_and_volunteers_for_the_oom_killer(tmp_path):
+    from openappx.sign.signer import make_test_certificate
+    src = tmp_path / "u.msix"
+    src.write_bytes(unsigned_package(tmp_path, "1.0.0.3"))
+    make_test_certificate("CN=NOVA-Xbox-Developer", tmp_path / "k.pfx", tmp_path / "k.cer")
+    signer = Path(__file__).resolve().parents[1] / "app" / "xbox_sign.py"
+    out = subprocess.run([sys.executable, str(signer), str(src), str(tmp_path / "k.pfx"), str(tmp_path / "s.msix")],
+                         capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stderr
+    res = json.loads(out.stdout.strip().splitlines()[-1])
+    assert res["ok"] and res["signed"] and res["identity"]["Publisher"] == "CN=NOVA-Xbox-Developer"
+    assert 'oom_score_adj").write_text("1000")' in signer.read_text()
+
+
+async def test_verification_interrupted_by_restarts_is_not_repeated_forever(agents, tmp_path):
+    ctrl, router, mgr, runner, gh, admin = agents(quality=True, workflow=True)
+    tid = await run_xbox_task(mgr, runner, tmp_path)
+    calls = len(runner.verify_specs)
+    # two verifications of run 7 were already started and never finished (the controller restarted each time)
+    ctrl.db.kv_set(f"task_verifying_{tid}", {"run": 7, "n": 2})
+    report = {"final_text": "", "claim": "", "outcome": "completed"}
+    await mgr._verify(tid, 7, report)
+    assert len(runner.verify_specs) == calls                     # not verified (or signed) a third time
+    assert report["quality"]["delivery"] == "unverified"
+    assert "restarted 2 times" in report["quality"]["blockers"][0]
+    # one interrupted attempt: verified again, and the counter is cleared once verification finishes
+    ctrl.db.kv_set(f"task_verifying_{tid}", {"run": 8, "n": 1})
+    await mgr._verify(tid, 8, {"final_text": "", "claim": "", "outcome": "completed"})
+    assert len(runner.verify_specs) == calls + 1 and not ctrl.db.kv_get(f"task_verifying_{tid}")

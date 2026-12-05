@@ -91,3 +91,20 @@ cause) and Retry could never succeed.
   - A follow-up (Revise/Retry/question) first asks the runner whether it still has the execution and its session. If
     it does not, the request continues in a **new execution** (event `workspace_lost`), with the objective and the
     previous outcome, and says plainly that unpublished files from the lost workspace are gone.
+
+## Incident 2026-12-05: restart loop while verifying a Godot Xbox build
+
+- **Seen:** an Xbox request alternated every ~30 s between "NOVA is verifying the result" and "Execution was
+  interrupted: the NOVA controller restarted", without end.
+- **Cause (measured here, not on the server):** after verification the controller fetches the Xbox package and signs
+  and inspects it with openappx, which holds the whole package in memory several times. For the 16 MB PROVING GROUND
+  package that is ≈ +130 MB in the controller process, over the 256 MB container limit → OOM kill → restart →
+  recovery collected the finished run and verified (and signed) again. Kit packages are a few KB, so it never showed
+  before Godot. The server's boot records (Activity: "UNCLEAN stop" with memory) are the confirmation to look for.
+- **Fixed:**
+  - Signing runs in a child process (`app/xbox_sign.py`, peak 134 MB for that package) that raises its own
+    `oom_score_adj` to 1000, so if memory runs out the signer is killed, the build is recorded as failed ("signing ran
+    out of memory") and the controller keeps running. It also no longer blocks the event loop.
+  - The controller container limit is 512 MB (the VPS has 7.7 GB).
+  - Verification of one run is attempted at most twice across controller restarts (`task_verifying_<id>`); after that
+    the result is `unverified` with a blocker that explains it, and a follow-up message verifies again.

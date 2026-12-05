@@ -82,7 +82,7 @@ change them without explicit approval. No automatic request-type routing (no mea
 
 ## GPU Autopilot (autopilot/, docs/AUTOPILOT.md)
 
-FastAPI + SQLite controller in its own container (profile `autopilot`, 256 MB). LiteLLM's `vellur-coder` points to its
+FastAPI + SQLite controller in its own container (profile `autopilot`, 512 MB). LiteLLM's `vellur-coder` points to its
 inference proxy `gpu-backend:8000`; it ensures a GPU (start/attach, hold the request), streams, counts activity, and a
 watchdog handles idle / session limit / budget / unverified stops / orphans / billing sync. Providers: HyperAI
 **assisted** (no documented start/stop API — do not invent one), Vast.ai automated (endpoints copied from the official
