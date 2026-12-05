@@ -1,0 +1,4 @@
+# Godot's import cache and the native libraries are build outputs (nova-xbox build/test makes them).
+.import/
+native/*.dll
+native/*.so

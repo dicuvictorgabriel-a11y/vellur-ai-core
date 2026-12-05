@@ -649,6 +649,24 @@ export interface XboxDiagnostics {
   checked_at?: number;
 }
 
+export type EngineLevel = "unavailable" | "engine_feature" | "implemented" | "build_verified" | "hardware_verified";
+
+export interface EngineRegistry {
+  levels: Record<EngineLevel, string>;
+  engines: {
+    id: string; name: string; version: string; licence: string; role: string; use_when: string; template: string;
+    package: { application_id: string; framework_dependency: string; graphics: string };
+    risks: string[];
+    capabilities: Record<string, { status: EngineLevel; how: string }>;
+    summary: Partial<Record<EngineLevel, number>>;
+    hardware_verified: boolean;
+    evidence: { builds: number; packaged: number; launched: number; hardware_verified: number;
+      last_hardware_build: { id: number; version: string } | null;
+      toolchain: { compiler: string; engine: string; dependencies: string[] } | null };
+  }[];
+  evaluated: { id: string; name: string; licence: string; verdict: string; reason: string }[];
+}
+
 export interface XboxStatus {
   state: "no_relay" | "relay_offline" | "unreachable" | "awaiting_auth" | "certificate_changed" | "wrong_device" | "online";
   why: string;

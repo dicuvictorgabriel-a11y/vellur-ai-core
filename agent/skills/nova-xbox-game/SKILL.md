@@ -1,6 +1,6 @@
 ---
 name: nova-xbox-game
-description: Use for native Xbox game requests: build a real UWP game (Direct3D 11, controller, vibration) with the NOVA Xbox kit and `nova-xbox`, keep gameplay testable headless, design for a TV and a controller. Never a browser game.
+description: Use for native Xbox game requests: build a real UWP game with `nova-xbox`, choosing Godot 3.6 (models, textures, audio, physics) or the lightweight NOVA kit (primitives), keep gameplay testable headless, design for a TV and a controller. Never a browser game.
 ---
 
 # NOVA Xbox game development
@@ -9,7 +9,41 @@ The game runs **natively** on the owner's Xbox Series X in Developer Mode, as a 
 signs and installs over the console's Device Portal. A browser game, a WebView, streaming or a PC-only build is not an
 acceptable result, whatever is easier.
 
-## The project
+## Choose the engine first (NOVA's Game Engine Registry is in your prompt)
+
+| Need | Engine | Template |
+|---|---|---|
+| imported 3D models, textures, materials, audio, physics, vehicles, terrain, animation, mesh deformation | `godot3` (Godot 3.6, MIT) | `proving-ground` |
+| simple geometry (boxes, spheres), lights, HUD, quick prototypes | `kit` (default) | `first-contact` |
+
+Do not write your own engine, renderer or audio mixer, and do not fake a capability the chosen engine lacks.
+
+## Godot 3.6 games (`"engine": "godot3"`)
+
+```
+nova-xbox.json      name, identity, version, display_name, colours, "engine": "godot3",
+                    "godot": {"project": "game", "native": {"library": "nova_native", "sources": ["native/*.c"],
+                              "dir": "native"}, "tests": "res://tests/run_tests.gd"}
+game/project.godot  a Godot **3** project (GDScript 3 syntax: Spatial, KinematicBody, yield, export var, PoolVector3Array)
+game/assets/...     models (.glb/.gltf preferred), textures (.png), sounds (.ogg/.wav) — Godot imports them
+game/tests/run_tests.gd   headless tests: extends SceneTree, prints "N/M checks passed", quit(0 or 1)
+native/*.c          optional GDNative C library (headers: /usr/local/share/nova/xbox/engines/godot3/native/include)
+```
+
+Start with `nova-xbox init <dir> --template proving-ground --name "My Game"` and read the template first: it shows
+an imported textured truck on VehicleBody physics, terrain, lights and shadows, 3D audio, controller input built in
+code (scripts/controls.gd), vibration, crash deformation (native C + GDScript fallback), save data, a pause menu and
+the diagnostics overlay. Godot runs headless in tests: no rendering, so test logic, assets, physics and state, not
+pixels. Rules that come from the console:
+- Controller via the `__UWP_GAMEPAD__` mapping: triggers are JOY_ANALOG_L2/R2 (0..1), A/B/X/Y = JOY_XBOX_*,
+  Menu = JOY_START, View = JOY_SELECT. Never rely on an autoload singleton from code the tests load with
+  `--script` (autoloads are not created there); preload scripts instead.
+- Native code: only for hot loops (a solver, mesh processing). Probe the library with `GDNative.initialize()` before
+  `NativeScript.new()` and keep a GDScript fallback; show which one runs in the diagnostics overlay.
+- Save data goes to `user://` (the package's LocalState). Keep resolution-independent UI (stretch mode 2d).
+- The package depends on Microsoft.VCLibs.140.00 and starts with application id `App`; NOVA handles both.
+
+## Kit games (`"engine": "kit"`, the default)
 
 ```
 nova-xbox.json      name, identity, version (x.y.z; NOVA adds the build number), display_name, colours, sources, tests
@@ -25,17 +59,18 @@ interactive object, pause menu, HUD, vibration).
 
 The kit is a thin layer over the OS (CoreApplication window, Direct3D 11, Windows.Gaming.Input). Each frame the game
 fills a `nova::Frame`: camera, lit primitives (boxes, spheres; metallic, emissive, grid materials), up to 4 point
-lights, sky/sun/fog, 2D rects and text in a 1920×1080 virtual space, rumble, quit. Do not write your own engine, window
-code, swap chain or shader pipeline; extend the game within this API. If the request needs something the kit cannot
-express (textures, meshes from files, audio), say so in the report as a limitation instead of faking it.
+lights, sky/sun/fog, 2D rects and text in a 1920×1080 virtual space, rumble, quit. If the request needs meshes,
+textures or audio, use `godot3` instead.
 
 ## Commands (all print JSON with `--json`)
 
-- `nova-xbox test <dir>` — compile and run the headless tests. Run after every gameplay change.
-- `nova-xbox build <dir>` — native x64 UWP compile, link, PE audit (AppContainer, allowed imports), package (unsigned).
-- `nova-xbox doctor` — toolchain status.
+- `nova-xbox test <dir>` — run the headless tests (kit: host clang; godot3: Godot headless). After every change.
+- `nova-xbox build <dir>` — kit: compile, link; godot3: native library + Godot UWP export. Then PE audit
+  (AppContainer, allowed imports) and package (unsigned).
+- `nova-xbox doctor --project <dir>` — toolchain status for this project's engine; `nova-xbox engines` — versions.
 
-Both must pass before you report done. Fix compiler errors yourself; the kit code is not yours to change.
+Both must pass before you report done. Fix errors yourself; the kit, the engine and the templates' tooling are not
+yours to change.
 
 ## Game design rules for a TV and a controller
 

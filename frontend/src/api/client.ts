@@ -30,6 +30,7 @@ import type {
   XboxBuild,
   XboxJob,
   XboxStatus,
+  EngineRegistry,
   XboxTaskState,
 } from "./types";
 
@@ -180,6 +181,7 @@ export const api = {
   toolDoctor: (tool: string) => request<Json>(`agent/tools/${tool}/doctor`, { method: "POST", body: "{}" }),
   taskEvidence: (id: number) => request<TaskEvidence>(`agent/tasks/${id}/evidence`),
   xbox: () => request<XboxStatus>("xbox"),
+  xboxEngines: () => request<EngineRegistry>("xbox/engines"),
   xboxConsole: (body: { host: string; port: number; name?: string; pin_sha256?: string }) =>
     request<XboxStatus["console"]>("xbox/console", { method: "POST", body: JSON.stringify(body) }),
   xboxCertificate: () => request<NonNullable<XboxStatus["certificate"]>>("xbox/certificate", { method: "POST", body: "{}" }),

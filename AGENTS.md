@@ -268,3 +268,20 @@ what works and what is broken, and the acceptance checklist. Precision Studio wa
   and `owner_accepted` are set only by the owner. A build or package validation never proves it runs on the console.
 - Never uninstall apps or delete saved data on the console. Tests: `autopilot/tests/test_xbox.py`,
   `test_xbox_relay.py` (mock Device Portal); the real native build runs in CI (`NOVA_XBOX_REQUIRED=1`).
+
+## Native 3D engine for Xbox (2026-12-04, docs/XBOX-ENGINES.md — read it first)
+
+- Two engines (`"engine"` in nova-xbox.json): `godot3` = Godot 3.6-stable (MIT; the last release with official UWP
+  templates), exported by the Linux headless editor, for models/textures/audio/physics; `kit` (default) = the
+  lightweight D3D11 kit, kept unchanged. Template `agent/xbox/games/proving-ground` (Kenney CC0 assets) shows every
+  capability with headless tests (`nova-xbox test`).
+- Godot and its UWP templates are pinned in `agent/xbox/engines/godot3/engine.json` and installed by its `fetch.py`
+  (agent image `AGENT_GODOT=1`, CI). Never fetch another version without updating the pins.
+- Godot packages use application id `App` and depend on `Microsoft.VCLibs.140.00`; the PE audit allows the VC++ UWP
+  runtime only when the manifest declares it. Native code goes in GDNative C (llvm-mingw); games keep a GDScript
+  fallback and show which one runs.
+- Game Engine Registry: `autopilot/app/intelligence/engines.json` (identical docs copy) + `app/engines.py` (live
+  evidence from xbox_builds), injected into Xbox prompts, `GET /autopilot/api/xbox/engines`, Settings → Xbox console.
+  Never write `hardware_verified` into the JSON: it only comes from the owner confirming a launched build.
+- Tests: `autopilot/tests/test_xbox_engines.py` (real Godot export in CI with `NOVA_GODOT_REQUIRED=1`).
+

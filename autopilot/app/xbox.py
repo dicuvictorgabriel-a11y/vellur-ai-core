@@ -505,6 +505,12 @@ def register(app: FastAPI, ctrl, agent, admin, admin_write) -> Xbox:
     async def xbox_status():
         return {**svc.status(), "builds": svc.builds(limit=15), "stages": STAGE_LABELS}
 
+    @app.get("/autopilot/api/xbox/engines", dependencies=[Depends(admin)])
+    async def xbox_engines():
+        """Game Engine Registry: engines, versions, capability evidence and live build evidence (app/engines.py)."""
+        from . import engines
+        return engines.registry(ctrl.db)
+
     @app.post("/autopilot/api/xbox/console", dependencies=[Depends(admin_write)])
     async def xbox_console(body: ConsoleBody):
         try:

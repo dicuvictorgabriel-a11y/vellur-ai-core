@@ -43,12 +43,13 @@ Nothing in this document claims that the game runs on the Xbox. The first deploy
 | **uwp-crossbuild** | MSVC headers/CRT via xwin + Wine tools for XAML/C++/WinRT | not used: requires `--accept-license` for Microsoft's SDK/CRT; same fallback category |
 | **xbox/cli** (Microsoft) | Partner Center / Store / PlayFab operations for published titles | not applicable: no Developer Mode sideloading; needs a Partner Center seller account |
 | **XBOX-Godot-Sample** (Microsoft) | Godot 4 GDExtensions for the GDK **on PC** | not applicable: GDK console builds need licensed ID@Xbox access; this sample targets Windows PCs |
-| **Godot** | engine | not used: Godot 4 has no UWP export; Godot 3's UWP export needs Windows/MSVC templates. Building a full engine on the VPS was also out of the footprint |
+| **Godot** | engine | **used since Phase II as engine `godot3`** (docs/XBOX-ENGINES.md). Godot 4 has no UWP export, but Godot **3.6-stable ships prebuilt official UWP templates** and its Linux headless editor exports a UWP package without Windows (an earlier version of this table wrongly said Windows/MSVC templates were needed) |
 | **Tailscale** | mesh VPN | not used: the Xbox cannot run it, so a home device is needed anyway, plus a third-party account; the relay needs neither |
 
-Why a small kit instead of an engine: no suitable engine produces Xbox Developer Mode UWP packages from Linux without
-Microsoft's SDK. The kit is a thin adapter over the OS APIs (window, D3D11, gamepad, file log); games are data-driven
-`nova::Game` classes. It is not a general engine and should not grow into one: add only what games need.
+The lightweight kit stays as a separate capability (engine `kit`, the default): a thin adapter over the OS APIs
+(window, D3D11, gamepad, file log) for small primitive games; it is not a general engine and should not grow into one.
+Games that need imported meshes, textures, audio, physics or animation use the full engine `godot3` (Godot 3.6, MIT):
+see docs/XBOX-ENGINES.md for the research, the pipeline, the Game Engine Registry and the evidence.
 
 ## Components
 

@@ -22,6 +22,7 @@ import httpx
 
 from .attachments import AttachmentStore
 from .config import ROLES
+from . import engines as engine_registry
 from . import quality as qa
 from . import workflow as wfi
 from .lifecycle import Controller
@@ -771,7 +772,12 @@ class AgentManager:
 
     def _workflow_prompt(self, tid: int) -> str:
         w = self.workflow(tid)
-        return wfi.prompt_section(w) if w else ""
+        if not w:
+            return ""
+        text = wfi.prompt_section(w)
+        if w.get("class") == "xbox_game":     # the Game Engine Registry with NOVA's live evidence (app/engines.py)
+            text += "\n" + engine_registry.prompt_summary(self.db)
+        return text
 
     async def _verify(self, tid: int, run: int, report: dict) -> None:
         """Run NOVA's gate after a run that ended normally and judge the delivery. Updates `report` in place."""

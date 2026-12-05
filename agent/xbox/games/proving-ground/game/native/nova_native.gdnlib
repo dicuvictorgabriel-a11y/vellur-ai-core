@@ -1,0 +1,18 @@
+[general]
+
+singleton=false
+load_once=true
+symbol_prefix="godot_"
+reloadable=false
+
+[entry]
+
+X11.64="res://native/libnova_native.so"
+Server.64="res://native/libnova_native.so"
+UWP.64="res://native/nova_native.dll"
+
+[dependencies]
+
+X11.64=[  ]
+Server.64=[  ]
+UWP.64=[  ]
