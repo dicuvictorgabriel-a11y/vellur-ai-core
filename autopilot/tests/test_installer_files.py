@@ -93,3 +93,11 @@ def test_every_file_the_agent_image_copies_is_installed():
     for src in sources:
         assert installed(src), f"install.sh does not install agent/{src}"
         assert os.path.exists(os.path.join(ROOT, "agent", src))
+
+
+def test_an_enabled_agent_workspace_is_rebuilt_on_every_update():
+    """2026-12-05: release 12c4bac was installed but Publish still failed with the old runner: the installer skipped
+    `vac agent enable` (it needs 2.5 GB free RAM, and the running agent itself uses that memory)."""
+    src = open(os.path.join(ROOT, "install.sh")).read()
+    assert "AGENT_ON=1" in src and "COMPOSE_PROFILES=(.*,)?agent(,|$)" in src
+    assert '{ [ "$AGENT_ON" = 1 ] && [ "$DISK_NOW" -ge 3000 ]; } ||' in src
