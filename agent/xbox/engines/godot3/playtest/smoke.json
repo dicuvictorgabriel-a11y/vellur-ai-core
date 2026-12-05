@@ -1,0 +1,11 @@
+{"name": "smoke", "max_frames": 900, "default": true,
+ "about": "NOVA's default playtest for Godot games that declare none: boot, press A (start from the focused menu button), move, look, hold LT, pull RT, pause and resume. No game-specific expectations; frames must not be blank and the log must stay free of script errors.",
+ "steps": [
+  {"wait": 60}, {"shot": "boot"},
+  {"button": "a"}, {"wait": 60}, {"shot": "after-a"},
+  {"stick": "left", "x": 0, "y": -1, "frames": 45},
+  {"stick": "right", "x": 0.6, "y": 0, "frames": 20}, {"shot": "moved"},
+  {"trigger": "lt", "frames": 60, "block": false}, {"wait": 20}, {"trigger": "rt", "frames": 25}, {"shot": "action"},
+  {"wait": 30}, {"button": "menu"}, {"wait": 20}, {"shot": "menu"}, {"button": "menu"}, {"wait": 20},
+  {"scene": true}
+ ]}

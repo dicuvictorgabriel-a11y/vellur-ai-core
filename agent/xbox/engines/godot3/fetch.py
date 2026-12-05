@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Installs the pinned Godot 3.6 headless editor and its two UWP export templates (agent/xbox/engines/godot3/engine.json).
 
-  python3 fetch.py DEST        → DEST/godot (headless editor), DEST/templates/uwp_x64_{release,debug}.zip
+  python3 fetch.py DEST        → DEST/godot (headless editor), DEST/godot-render (X11 runtime for playtests),
+                                 DEST/templates/uwp_x64_{release,debug}.zip
 
 Used by agent/Dockerfile and CI. Stdlib only. The editor zip is checked against Godot's published SHA-512. From the
 607 MB export-template archive only the UWP templates are read, with HTTP range requests (the zip central directory,
@@ -90,19 +91,25 @@ def remote_members(url: str, wanted: dict) -> dict:
     return out
 
 
+def binary(key: str) -> bytes:
+    spec = SPEC["downloads"][key]
+    blob = get(spec["url"])
+    got = hashlib.sha512(blob).hexdigest()
+    if got != spec["sha512"]:
+        raise SystemExit(f"{key}: SHA-512 mismatch ({got})")
+    exe = zipfile.ZipFile(io.BytesIO(blob)).read(spec["member"])
+    print(f"ok {key} {SPEC['version']} ({len(exe) // 1048576} MB, sha512 verified)")
+    return exe
+
+
 def main(argv: list[str]) -> int:
     if len(argv) != 2:
         print(__doc__)
         return 2
     dest = Path(argv[1])
     ed = SPEC["downloads"]["editor"]
-    blob = get(ed["url"])
-    got = hashlib.sha512(blob).hexdigest()
-    if got != ed["sha512"]:
-        print(f"editor: SHA-512 mismatch ({got})", file=sys.stderr)
-        return 1
-    exe = zipfile.ZipFile(io.BytesIO(blob)).read(ed["member"])
-    print(f"ok editor {SPEC['version']} ({len(exe) // 1048576} MB, sha512 verified)")
+    exe = binary("editor")
+    render = binary("renderer") if "renderer" in SPEC["downloads"] else None
     tp = SPEC["downloads"]["templates"]
     members = remote_members(tp["url"], tp["members"])
     (dest / "templates").mkdir(parents=True, exist_ok=True)
@@ -113,6 +120,12 @@ def main(argv: list[str]) -> int:
     tmp.write_bytes(exe)
     os.chmod(tmp, 0o755)
     os.replace(tmp, dest / ed["install_as"])
+    if render is not None:
+        rd = SPEC["downloads"]["renderer"]
+        tmp = dest / f".{rd['install_as']}.tmp"
+        tmp.write_bytes(render)
+        os.chmod(tmp, 0o755)
+        os.replace(tmp, dest / rd["install_as"])
     (dest / "engine.json").write_text(json.dumps(SPEC, indent=1))
     print(f"installed Godot {SPEC['version']} in {dest}")
     return 0

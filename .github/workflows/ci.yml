@@ -63,7 +63,11 @@ jobs:
           "$RUNNER_TEMP/llvm-mingw/bin/x86_64-w64-mingw32uwp-clang++" --version | head -1
       - name: Godot 3.6 engine for Xbox (same pins as the agent image; docs/XBOX-ENGINES.md)
         # tests/test_xbox_engines.py runs PROVING GROUND's headless tests and exports, audits and packages it for Xbox.
-        run: python3 agent/xbox/engines/godot3/fetch.py "$RUNNER_TEMP/godot" && "$RUNNER_TEMP/godot/godot" --version
+        # It also installs the X11 runtime; tests/test_xbox_playtest.py plays PROVING GROUND under Xvfb (docs/GAMECRAFT.md).
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends xvfb xauth libgl1 libglx-mesa0 libgl1-mesa-dri >/dev/null
+          python3 agent/xbox/engines/godot3/fetch.py "$RUNNER_TEMP/godot" && "$RUNNER_TEMP/godot/godot" --version
       - name: Controller, agent and dashboard tests
         run: cd autopilot && python -m pytest -q
         env:

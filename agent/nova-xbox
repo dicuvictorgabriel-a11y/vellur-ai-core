@@ -603,9 +603,10 @@ def godot_playtest(a, d: Path, p: dict) -> int:
         scen = playtest_scenarios(d, p, a.scenario)
     except ProjectError as e:
         return out({"ok": False, "error": str(e)}, a.json, 2)
-    if not scen:
-        return out({"ok": None, "ran": False, "engine": "godot3", "detail": "no playtest scenario: add godot.playtest "
-                    "(e.g. [\"playtest/*.json\"]) to nova-xbox.json or pass --scenario"}, a.json, 0)
+    default = not scen
+    if default:
+        # No scenario declared: NOVA's generic smoke run still plays the game (boot, A, sticks, triggers, Menu).
+        scen = [SHARE / "engines" / "godot3" / "playtest" / "smoke.json"]
     m = re.fullmatch(r"(\d{3,4})x(\d{3,4})", a.resolution or "960x540")
     if not m:
         return out({"ok": False, "error": "--resolution must look like 960x540"}, a.json, 2)
@@ -665,7 +666,7 @@ def godot_playtest(a, d: Path, p: dict) -> int:
                                       for s in rep.get("shots", [])],
                             "scene": rep.get("scene", {}), "report": str(sdir / "report.json")})
     ok = bool(results) and all(r["ok"] for r in results)
-    summary = {"ok": ok, "ran": True, "engine": "godot3", "native": nat.get("built", False), "scenarios": results,
+    summary = {"ok": ok, "ran": True, "engine": "godot3", "native": nat.get("built", False), "default": default, "scenarios": results,
                "seconds": round(time.time() - t0, 1), "out": str(outroot),
                "note": "rendered with Mesa's software renderer in a virtual display: proves the game runs, reacts to "
                        "controller input and draws its scene; never that it runs on the console"}

@@ -12,6 +12,13 @@
       "member": "Godot_v3.6-stable_linux_headless.64",
       "install_as": "godot"
     },
+    "renderer": {
+      "url": "https://github.com/godotengine/godot-builds/releases/download/3.6-stable/Godot_v3.6-stable_x11.64.zip",
+      "sha512": "afc330a0ac62375e5b749e14a5dfeafbfa32ade939891f72e8798a45d0b144dc210fc2c035b72c905a28f2247762c79b3db5179e844b1fed6d896edea1f60d6d",
+      "member": "Godot_v3.6-stable_x11.64",
+      "install_as": "godot-render",
+      "note": "The X11 build of the same release, used only by `nova-xbox playtest` to play the game with a real renderer (Xvfb + Mesa llvmpipe). Never packaged."
+    },
     "templates": {
       "url": "https://github.com/godotengine/godot-builds/releases/download/3.6-stable/Godot_v3.6-stable_export_templates.tpz",
       "sha512": "2affd3feadd68a2d734b80dd3e6521d5edf9d931bfec4a374d65ffb859731bc25500190dc5b32ba98153f146f0488845736aa04ec9bc872e059a9960e9b3b8e8",

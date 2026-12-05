@@ -1781,6 +1781,13 @@ def xbox_facts(t, repo, env, spec):
     if doc.get("engine") == "godot3":
         res["toolchain"]["godot3"] = (doc.get("godot3") or {}).get("editor")
     res["tests"] = call(["test", proj], 300)
+    if doc.get("engine") == "godot3":
+        # Rendered playtest (docs/GAMECRAFT.md): the game is played with a virtual controller under Xvfb; the game's
+        # own scenarios, or NOVA's default smoke run when it declares none. Software rendering, never the console.
+        pt = call(["playtest", proj, "--out", os.path.join(outdir, "playtest")], 1200)
+        res["playtest"] = {k: pt.get(k) for k in ("ok", "ran", "default", "detail", "error", "stage", "seconds", "note")}
+        res["playtest"]["scenarios"] = [{k: sc.get(k) for k in ("scenario", "ok", "problems", "expects", "frames", "scene",
+                                                                 "renderer")} for sc in (pt.get("scenarios") or [])[:8]]
     build = call(["build", proj, "--build-number", str(int(spec.get("build_number") or 0)), "--out", outdir], 900)
     res["build"] = {k: v for k, v in build.items() if k != "package"}
     pkg = build.get("package") or ""
