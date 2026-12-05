@@ -85,6 +85,10 @@ class ReleaseBody(BaseModel):
     sha: str = ""
 
 
+class ReleaseAuto(BaseModel):
+    on: bool = False
+
+
 class ReleaseReport(BaseModel):
     installed: str = ""
     previous: str = ""
@@ -914,6 +918,10 @@ def register(app: FastAPI, ctrl: Controller, router: Router, agent: AgentManager
             return await release.approve(body.sha)
         except ReleaseError as e:
             return JSONResponse({"error": e.code, "message": e.message}, status_code=e.status)
+
+    @app.post("/autopilot/api/release/auto", dependencies=[Depends(admin_write)])
+    async def release_auto(body: ReleaseAuto):
+        return release.set_auto(body.on)
 
     @app.post("/autopilot/api/release/cancel", dependencies=[Depends(admin_write)])
     async def release_cancel():

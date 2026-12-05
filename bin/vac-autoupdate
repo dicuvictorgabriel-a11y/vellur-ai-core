@@ -2,9 +2,11 @@
 # vac-autoupdate — install APPROVED releases of VELLUR AI Core on this server, with checks and rollback.
 # Used through:  sudo vac autoupdate on | off | status | run | install <commit|latest> [--force] | rollback
 #
-# Nothing is ever installed just because it was pushed to GitHub. A release is installed only when the owner
-# approved that exact commit: in the dashboard (Activity → VELLUR version → "Install this version") or here on
-# the server with `vac autoupdate install`. The agent cannot install anything: it has no access to this script.
+# Nothing is installed just because it was pushed to GitHub, unless the owner chose so. A release is installed when the
+# owner approved that exact commit: in the dashboard (Activity → VELLUR version → "Install this version") or here on
+# the server with `vac autoupdate install`; or, once the owner switched on "Install new versions automatically" in the
+# dashboard, the newest commit of the branch (same rules: tests passed, no agent task running, a commit that failed
+# is not retried). The agent cannot install anything: it has no access to this script or to that switch.
 #
 #   on        check every 2 minutes whether the owner approved a release in the dashboard (systemd timer)
 #   off       stop checking (nothing else changes)
@@ -147,7 +149,8 @@ do_install() {   # do_install <sha> [--force] [approval]  (approval: dashboard t
 		for d in "$REL"/*; do     # keep only the current and the previous release
 			[ -d "$d" ] && [ "$d" != "$(cur_dir)" ] && [ "$d" != "$(prev_dir)" ] && rm -rf -- "$d"
 		done
-		note "installed ${sha:0:7} on $(date -u +'%F %H:%M UTC')" approved; say "installed ${sha:0:7}"; return 0
+		local agent_state; agent_state=$(head -c 300 "$DEST/.agent-update" 2>/dev/null | tr -d '\n')
+		note "installed ${sha:0:7} on $(date -u +'%F %H:%M UTC')${agent_state:+; $agent_state}" approved; say "installed ${sha:0:7}"; return 0
 	fi
 	echo "$sha" > "$DEST/.release-failed"; printf '%s\n' "$approval" > "$DEST/.release-failed-approval"; say "install of ${sha:0:7} FAILED"
 	rm -rf -- "${REL:?}/$sha"
@@ -163,15 +166,20 @@ do_install() {   # do_install <sha> [--force] [approval]  (approval: dashboard t
 
 run() {
 	locked
-	local pend approved approved_at request
+	local pend approved approved_at request auto
 	pend=$(local_api GET release/pending) || { say "dashboard not reachable; nothing to do (use: vac autoupdate install|rollback)"; return 0; }
 	approved=$(printf '%s' "$pend" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("approved") or "")' 2>/dev/null)
 	approved_at=$(printf '%s' "$pend" | python3 -c 'import json,sys; a=json.load(sys.stdin).get("approved_at") or ""; print(a)' 2>/dev/null)
 	request=$(printf '%s' "$pend" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("request") or "")' 2>/dev/null)
+	auto=$(printf '%s' "$pend" | python3 -c 'import json,sys; print("on" if json.load(sys.stdin).get("auto") is True else "")' 2>/dev/null)
 	if [ "$request" = rollback ]; then do_rollback; return; fi
 	if [[ $approved =~ ^[0-9a-f]{40}$ ]] && [ "$approved" != "$(cur_sha)" ]; then
 		local sha; sha=$(resolve_sha "$approved") || { note "approved version ${approved:0:7} was not found in $REPO" approved; return 1; }
 		do_install "$sha" "" "$approved_at"; return
+	fi
+	if [ "$auto" = on ]; then   # the owner's standing approval: the newest commit, with every other rule unchanged
+		local newest; newest=$(resolve_sha latest) || { say "automatic installation: $REPO ($BRANCH) unreachable"; return 0; }
+		if [ "$newest" != "$(cur_sha)" ]; then do_install "$newest" "" auto; return; fi
 	fi
 	note "$(cat "$DEST/.autoupdate-last" 2>/dev/null || echo "waiting for an approved release")"
 }

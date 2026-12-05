@@ -403,6 +403,8 @@ export interface ReleaseState {
   previous: string;
   last: string;
   seen: number;
+  auto?: boolean;
+  auto_at?: number;
   repo: string;
   branch: string;
   installer_active: boolean;

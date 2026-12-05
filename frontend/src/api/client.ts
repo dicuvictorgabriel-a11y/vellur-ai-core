@@ -234,6 +234,8 @@ export const api = {
     request<Json>(`agent/github/check?repo=${encodeURIComponent(repo)}&branch=${encodeURIComponent(branch)}`),
   approveRelease: (sha: string) =>
     request<Json>("release/approve", { method: "POST", body: JSON.stringify({ sha }) }),
+  setReleaseAuto: (on: boolean) =>
+    request<Json>("release/auto", { method: "POST", body: JSON.stringify({ on }) }),
   cancelRelease: () => request<Json>("release/cancel", { method: "POST", body: "{}" }),
   rollbackRelease: () => request<Json>("release/rollback", { method: "POST", body: "{}" }),
 };
