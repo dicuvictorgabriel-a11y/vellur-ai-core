@@ -40,6 +40,7 @@ func _initialize():
 		if not InputMap.has_action(a):
 			missing.append(a)
 	check("every controller action is bound", missing.empty(), str(missing))
+	check("menus navigate with the D-pad, A confirms, B goes back", _has_button("ui_down", JOY_DPAD_DOWN) and _has_button("ui_up", JOY_DPAD_UP) and _has_button("ui_accept", JOY_XBOX_A) and _has_button("ui_cancel", JOY_XBOX_B))
 	check("triggers drive, the stick steers", _has_axis("accelerate", JOY_ANALOG_R2) and _has_axis("brake", JOY_ANALOG_L2) and _has_axis("steer_left", JOY_AXIS_0))
 
 	check("terrain is flat on the proving ground, just below the track", abs(Terrain.height(0, 0) + Terrain.FLAT_DEPTH) < 1e-4 and abs(Terrain.height(40, 60) + Terrain.FLAT_DEPTH) < 1e-4)
@@ -133,6 +134,13 @@ func _has_axis(action: String, axis: int) -> bool:
 	return false
 
 
+func _has_button(action: String, button: int) -> bool:
+	for e in InputMap.get_action_list(action):
+		if e is InputEventJoypadButton and e.button_index == button:
+			return true
+	return false
+
+
 func _iteration(_delta):
 	frames += 1
 	var v = main.vehicle if main else null
@@ -181,11 +189,44 @@ func _iteration(_delta):
 				main.write_diagnostics()
 				check("diagnostics file is written", File.new().file_exists("user://diagnostics.json"))
 				main.hud.set_paused(true)
-				var was := paused
-				main.hud.set_paused(false)
-				check("pause menu pauses and resumes the game", was and not paused)
+				check("pause menu pauses the game", paused)
+				check("the pause menu opens with a button already selected (controller focus)", main.hud._buttons[0].has_focus())
+				step = "menu_dpad"
+				frames = 0
+		"menu_dpad":
+			if frames == 2:              # the menu's container lays out its buttons on the next frames
+				_pad_button(JOY_DPAD_DOWN)
+			elif frames >= 4:
+				check("D-pad down moves the menu selection", main.hud._buttons[1].has_focus(), _focused())
+				_pad_button(JOY_DPAD_UP)
+				step = "menu_accept"
+				frames = 0
+		"menu_accept":
+			if frames == 2:
+				check("D-pad up returns to Resume", main.hud._buttons[0].has_focus(), _focused())
+				_pad_button(JOY_XBOX_A)
+			elif frames >= 4:
+				check("A activates the selected item (Resume unpauses)", not paused)
 				return _finish()
 	return false
+
+
+# Controller input exactly as the console delivers it: joypad events through Godot's input pipeline (no mouse).
+func _pad_button(button: int):
+	for pressed in [true, false]:
+		var e := InputEventJoypadButton.new()
+		e.device = 0
+		e.button_index = button
+		e.pressed = pressed
+		Input.parse_input_event(e)
+	Input.flush_buffered_events()   # headless Godot buffers input until a window flush that never comes
+
+
+func _focused() -> String:
+	for b in main.hud._buttons:
+		if b.has_focus():
+			return "focus on " + b.text
+	return "nothing has focus"
 
 
 func _finish() -> bool:

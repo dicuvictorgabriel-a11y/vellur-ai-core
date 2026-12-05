@@ -26,7 +26,20 @@ const ACTIONS = {
 }
 
 
+# Menu navigation uses Godot's built-in ui_* actions: D-pad moves, A (ui_accept) confirms, B (ui_cancel) goes back.
+# install() makes sure those controller bindings exist. Menus must grab_focus() on a button when they open (hud.gd),
+# otherwise the controller has nothing to move and the menu looks frozen on the console.
+const UI_BUTTONS = {"ui_accept": JOY_XBOX_A, "ui_cancel": JOY_XBOX_B, "ui_up": JOY_DPAD_UP, "ui_down": JOY_DPAD_DOWN,
+		"ui_left": JOY_DPAD_LEFT, "ui_right": JOY_DPAD_RIGHT}
+
+
 static func install():
+	for name in UI_BUTTONS:
+		var b := InputEventJoypadButton.new()
+		b.device = -1
+		b.button_index = UI_BUTTONS[name]
+		if not InputMap.action_has_event(name, b):
+			InputMap.action_add_event(name, b)
 	for name in ACTIONS:
 		var spec = ACTIONS[name]
 		if InputMap.has_action(name):

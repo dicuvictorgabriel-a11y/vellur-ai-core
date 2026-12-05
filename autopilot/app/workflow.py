@@ -127,6 +127,8 @@ def operability(cls: str, low: str, visual: bool, full: bool) -> Optional[dict]:
 
 def operability_criteria(w: dict) -> list[dict]:
     """Acceptance criteria NOVA adds by itself to significant new visual applications (mandatory, owner-visible)."""
+    if w.get("class") == "xbox_game":    # console games: menus must work with the controller alone (2026-12-05)
+        return [dict(c) for c in load().get("xbox_criteria", [])]
     op = w.get("operability")
     if not op or w.get("scope") != "full" or w.get("class") not in ("new_app", "visual_3d", "redesign"):
         return []
