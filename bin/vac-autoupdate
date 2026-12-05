@@ -149,7 +149,8 @@ do_install() {   # do_install <sha> [--force] [approval]  (approval: dashboard t
 		for d in "$REL"/*; do     # keep only the current and the previous release
 			[ -d "$d" ] && [ "$d" != "$(cur_dir)" ] && [ "$d" != "$(prev_dir)" ] && rm -rf -- "$d"
 		done
-		note "installed ${sha:0:7} on $(date -u +'%F %H:%M UTC')" approved; say "installed ${sha:0:7}"; return 0
+		local agent_state; agent_state=$(head -c 300 "$DEST/.agent-update" 2>/dev/null | tr -d '\n')
+		note "installed ${sha:0:7} on $(date -u +'%F %H:%M UTC')${agent_state:+; $agent_state}" approved; say "installed ${sha:0:7}"; return 0
 	fi
 	echo "$sha" > "$DEST/.release-failed"; printf '%s\n' "$approval" > "$DEST/.release-failed-approval"; say "install of ${sha:0:7} FAILED"
 	rm -rf -- "${REL:?}/$sha"

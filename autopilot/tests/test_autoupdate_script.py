@@ -24,7 +24,8 @@ NEW, OLD = "c" * 40, "d" * 40
 def tarball(install_ok: bool) -> bytes:
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as t:
-        body = (b"#!/bin/bash\necho installed > \"$VAC_HOME/marker\"\n" if install_ok else b"#!/bin/bash\nexit 1\n")
+        body = (b"#!/bin/bash\necho installed > \"$VAC_HOME/marker\"\necho 'agent workspace rebuilt' > \"$VAC_HOME/.agent-update\"\n"
+                if install_ok else b"#!/bin/bash\nexit 1\n")
         info = tarfile.TarInfo("repo-x/install.sh")
         info.size, info.mode = len(body), 0o755
         t.addfile(info, io.BytesIO(body))
@@ -115,7 +116,7 @@ def test_switch_on_installs_the_newest_commit_after_its_tests(fake):
     assert run(fake) == OLD and fake.downloads == 0               # an agent task runs: waits
     fake.tasks = [{"id": 7, "state": "done"}]
     assert run(fake) == NEW and (fake.dest / "marker").is_file()
-    assert any(r["last"].startswith("installed ccccccc") for r in fake.reports)
+    assert any(r["last"].startswith("installed ccccccc") and r["last"].endswith("; agent workspace rebuilt") for r in fake.reports)
     assert run(fake) == NEW and fake.downloads == 1               # already installed: nothing more
 
 
