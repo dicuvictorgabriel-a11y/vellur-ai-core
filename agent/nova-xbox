@@ -744,6 +744,8 @@ def cmd_build(a) -> int:
     rep.update(name=p["name"], identity=p["identity"], version=version, publisher=PUBLISHER, engine_id=p["engine"],
                package_family=f"{p['identity']}_*", app_id="Game" if p["engine"] == "kit" else "App")
     outdir = Path(a.out).resolve() if a.out else d / ".nova" / "xbox"
+    outdir.mkdir(parents=True, exist_ok=True)
+    (outdir / ".gitignore").write_text("# nova-xbox build output: NOVA keeps verified packages itself\n*\n")
     if p["engine"] == "godot3":
         try:
             layout, exe = godot_layout(d, p, version, outdir, rep, log)
