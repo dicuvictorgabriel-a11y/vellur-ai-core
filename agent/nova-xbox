@@ -8,6 +8,8 @@ works and by NOVA's runner for the trusted verification after the run.
   nova-xbox audit EXE                                      PE checks (x64, AppContainer, UWP-allowed imports)
   nova-xbox doctor [--project DIR]                         toolchain versions and what is missing
   nova-xbox engines                                        the game engines this image can build, with versions
+  nova-xbox playtest [DIR] [--scenario F] [--out D]        play the real game (godot3): rendered frames, controller
+                                                           input through the game's own handlers, player/enemy states
 
 Two engines (nova-xbox.json "engine"; docs/XBOX-ENGINES.md):
   "kit" (default)  NOVA's lightweight Direct3D 11 kit (agent/xbox/kit): C++ games compiled with llvm-mingw. Small and
@@ -154,7 +156,12 @@ def load_project(d: Path) -> dict:
         tests = str(g.get("tests", ""))
         if tests and not re.fullmatch(r"res://[A-Za-z0-9_./-]+\.gd", tests):
             raise ProjectError("godot.tests must be a res:// path to a GDScript file that extends SceneTree")
-        p["godot"] = {"project": proj, "native": nat, "tests": tests}
+        play = g.get("playtest") or []
+        if isinstance(play, str):
+            play = [play]
+        if not isinstance(play, list) or not all(isinstance(x, str) and x.endswith(".json") for x in play):
+            raise ProjectError("godot.playtest must list scenario files like [\"playtest/*.json\"]")
+        p["godot"] = {"project": proj, "native": nat, "tests": tests, "playtest": play}
     return p
 
 
@@ -546,6 +553,137 @@ def godot_test(a, d: Path, p: dict) -> int:
                 "seconds": round(time.time() - t0, 1), "log": run_log[-6000:]}, a.json, 0 if ok else 1)
 
 
+PLAYTEST_NOISE = ("NULL RID", "visual_server_raster.cpp", "ALSA", "PulseAudio", "XInput", "xkbcomp", "Joypad",
+                  "Can't open dynamic library", "open_dynamic_library", "GDNative", "No library set for this platform",
+                  "Couldn't open audio device", "at: ", "Async. shader", "OpenGL ES", "Godot Engine v")
+
+
+def godot_renderer() -> str:
+    """The Godot 3.6 X11 runtime (same version as the headless editor) used to play games with a real renderer."""
+    p = Path(os.environ.get("NOVA_GODOT_RENDER") or (GODOT_HOME / "godot-render"))
+    return str(p) if p.is_file() and os.access(p, os.X_OK) else ""
+
+
+def playtest_scenarios(d: Path, p: dict, chosen: str | None) -> list[Path]:
+    if chosen:
+        f = Path(chosen) if Path(chosen).is_absolute() else d / chosen
+        return [f.resolve()]
+    pats = p["godot"].get("playtest") or []
+    return files(d, pats)
+
+
+def playtest_problems(rep: dict, errors: list) -> list[str]:
+    """Facts a scenario run must satisfy; the Quality Engine reads the same report (app/quality.py)."""
+    probs = []
+    if not rep.get("done"):
+        probs.append(f"scenario did not finish ({rep.get('stopped') or 'no report'})")
+    for e in rep.get("expects", []):
+        if not e.get("ok"):
+            probs.append(f"expectation failed: {e.get('name')} (got {e.get('value')})")
+    for s in rep.get("shots", []):
+        if (s.get("image") or {}).get("blank"):
+            probs.append(f"frame '{s.get('name')}' is blank or flat")
+    if errors:
+        probs.append(f"{len(errors)} runtime error(s): {errors[0][:200]}")
+    return probs
+
+
+def godot_playtest(a, d: Path, p: dict) -> int:
+    """Plays the real game: X11 Godot 3.6 under Xvfb with Mesa's software renderer, scenario input through the game's
+    own input handlers (nova_playtest.gd), rendered frames + probe states + scene facts → report.json and PNGs."""
+    t0 = time.time()
+    eng = godot_engine()
+    render = godot_renderer()
+    xvfb = shutil.which("xvfb-run")
+    if not eng["ready"] or not render or not xvfb:
+        return out({"ok": None, "ran": False, "engine": "godot3", "detail": "the rendered playtest needs Godot 3.6 (editor "
+                    f"{'ok' if eng['ready'] else 'missing'}), its X11 runtime ({'ok' if render else 'missing'}) and "
+                    f"xvfb-run ({'ok' if xvfb else 'missing'}) in this agent image"}, a.json, 2)
+    try:
+        scen = playtest_scenarios(d, p, a.scenario)
+    except ProjectError as e:
+        return out({"ok": False, "error": str(e)}, a.json, 2)
+    if not scen:
+        return out({"ok": None, "ran": False, "engine": "godot3", "detail": "no playtest scenario: add godot.playtest "
+                    "(e.g. [\"playtest/*.json\"]) to nova-xbox.json or pass --scenario"}, a.json, 0)
+    m = re.fullmatch(r"(\d{3,4})x(\d{3,4})", a.resolution or "960x540")
+    if not m:
+        return out({"ok": False, "error": "--resolution must look like 960x540"}, a.json, 2)
+    outroot = Path(a.out).resolve() if a.out else d / ".nova" / "playtest"
+    shutil.rmtree(outroot, ignore_errors=True)
+    outroot.mkdir(parents=True, exist_ok=True)
+    adapter = SHARE / "engines" / "godot3" / "playtest" / "nova_playtest.gd"
+    results, log = [], []
+    with tempfile.TemporaryDirectory() as td:
+        stage = godot_stage(d, p, Path(td) / "project")
+        try:
+            nat = godot_native(d, p, stage, log, "host")
+        except ProjectError as e:
+            return out({"ok": False, "ran": False, "stage": "native", "error": str(e)}, a.json, 1)
+        if nat.get("error"):
+            return out({"ok": False, "ran": False, "stage": "native", "log": nat["error"]}, a.json, 1)
+        (stage / ".nova_playtest").mkdir()
+        shutil.copy2(adapter, stage / ".nova_playtest" / "nova_playtest.gd")
+        pg = (stage / "project.godot").read_text()
+        line = 'NovaPlaytest="*res://.nova_playtest/nova_playtest.gd"'
+        pg = pg.replace("[autoload]\n", f"[autoload]\n\n{line}\n", 1) if "[autoload]\n" in pg else pg + f"\n[autoload]\n\n{line}\n"
+        (stage / "project.godot").write_text(pg)
+        (stage / "export_presets.cfg").write_text(godot_presets(p, f"{p['version']}.0", tests=True))
+        env = godot_env(Path(td) / "home")
+        code, imp = run([str(GODOT_HOME / "godot"), "--no-window", "--path", str(stage), "--export-pack", "UWP",
+                         str(Path(td) / "import.pck")], timeout=900, env=env)
+        if code != 0:
+            return out({"ok": False, "ran": False, "stage": "import", "log": imp[-6000:]}, a.json, 1)
+        env["LIBGL_ALWAYS_SOFTWARE"] = "1"
+        for f in scen:
+            try:
+                sc = json.loads(f.read_text())
+            except (OSError, ValueError) as e:
+                results.append({"scenario": f.name, "ok": False, "problems": [f"scenario unreadable: {e}"]})
+                continue
+            name = re.sub(r"[^A-Za-z0-9_-]", "_", f.stem)[:40]
+            sdir = outroot / name
+            sdir.mkdir(parents=True, exist_ok=True)
+            frames = int(sc.get("max_frames", 6000))
+            cmd = [xvfb, "-a", "-s", f"-screen 0 {m.group(1)}x{m.group(2)}x24", render, "--path", str(stage),
+                   "--resolution", f"{m.group(1)}x{m.group(2)}", "--audio-driver", "Dummy", "--fixed-fps", "60",
+                   "--video-driver", "GLES3", "--", f"--nova-playtest={f}", f"--nova-playtest-out={sdir}"]
+            code, text = run(cmd, timeout=min(1800, 120 + frames // 2), env=env)
+            errors = [ln.strip() for ln in text.splitlines() if re.match(r"\s*(SCRIPT ERROR|ERROR|USER ERROR)", ln)
+                      and not any(n in ln for n in PLAYTEST_NOISE)]
+            try:
+                rep = json.loads((sdir / "report.json").read_text())
+            except (OSError, ValueError):
+                rep = {"done": False, "stopped": f"no report (exit {code}): " + text[-800:]}
+            rep["errors"] = errors[:30]
+            (sdir / "report.json").write_text(json.dumps(rep, indent=1))
+            probs = playtest_problems(rep, errors)
+            results.append({"scenario": f.name, "ok": not probs, "problems": probs, "frames": rep.get("frames"),
+                            "renderer": f"{rep.get('video', '?')} {rep.get('adapter', '')}".strip(),
+                            "expects": [f"{'PASS' if e['ok'] else 'FAIL'} {e['name']}" for e in rep.get("expects", [])],
+                            "shots": [str((sdir / s["file"]).relative_to(d)) if sdir.is_relative_to(d) else str(sdir / s["file"])
+                                      for s in rep.get("shots", [])],
+                            "scene": rep.get("scene", {}), "report": str(sdir / "report.json")})
+    ok = bool(results) and all(r["ok"] for r in results)
+    summary = {"ok": ok, "ran": True, "engine": "godot3", "native": nat.get("built", False), "scenarios": results,
+               "seconds": round(time.time() - t0, 1), "out": str(outroot),
+               "note": "rendered with Mesa's software renderer in a virtual display: proves the game runs, reacts to "
+                       "controller input and draws its scene; never that it runs on the console"}
+    (outroot / "summary.json").write_text(json.dumps(summary, indent=1))
+    return out(summary, a.json, 0 if ok else 1)
+
+
+def cmd_playtest(a) -> int:
+    d = Path(a.dir).resolve()
+    try:
+        p = load_project(d)
+    except ProjectError as e:
+        return out({"ok": False, "error": str(e)}, a.json, 2)
+    if p["engine"] != "godot3":
+        return out({"ok": None, "ran": False, "detail": "the rendered playtest needs \"engine\": \"godot3\""}, a.json, 0)
+    return godot_playtest(a, d, p)
+
+
 def godot_layout(d: Path, p: dict, version: str, outdir: Path, rep: dict, log: list) -> tuple[Path, Path]:
     """Godot export → NOVA layout. Returns (layout, executable); raises BuildError(stage, message)."""
     eng = godot_engine()
@@ -844,11 +982,13 @@ def main(argv=None) -> int:
     s = sub.add_parser("audit"); s.add_argument("exe")
     s = sub.add_parser("doctor"); s.add_argument("--project")
     sub.add_parser("engines")
+    s = sub.add_parser("playtest"); s.add_argument("dir", nargs="?", default="."); s.add_argument("--scenario")
+    s.add_argument("--out"); s.add_argument("--resolution", default="960x540")
     for sp in sub.choices.values():
         sp.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     a = ap.parse_args(argv)
     return {"init": cmd_init, "test": cmd_test, "build": cmd_build, "audit": cmd_audit, "doctor": cmd_doctor,
-            "engines": cmd_engines}[a.cmd](a)
+            "engines": cmd_engines, "playtest": cmd_playtest}[a.cmd](a)
 
 
 if __name__ == "__main__":
