@@ -11,7 +11,8 @@ to NOVA, printed or written to logs.
   python nova_xbox_relay.py check     # one console diagnosis, printed
 
 What it will do: trust NOVA's signing certificate on the console, install/update NOVA's packages, launch and stop
-them, read the process list and take a screenshot. What it never does: uninstall apps, touch saved data, change
+them, read the process list and take a screenshot; when the owner approves it in NOVA, trust the console's new Device
+Portal certificate (it changes when the console restarts into Developer Mode). What it never does: uninstall apps, touch saved data, change
 console settings or modes. Jobs are executed once; failures are reported, never retried in a loop.
 """
 from __future__ import annotations
@@ -33,7 +34,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-VERSION = "1.0.1"
+VERSION = "1.1.0"
 CONFIG_DIR = Path(os.environ.get("NOVA_RELAY_HOME")
                   or (Path(os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA") or Path.home()) / "NOVA" / "xbox-relay"))
 CONFIG = CONFIG_DIR / "config.json"
@@ -158,10 +159,12 @@ class Console:
                              "Retail Mode (Device Portal exists only in Developer Mode), or its address changed")
             return out
         out["reachable"] = True
+        out["fingerprint"] = fp
         out["pin_ok"] = (fp == self.pin) if self.pin else None
         if self.pin and fp != self.pin:
             out["detail"] = (f"the Device Portal certificate changed (saved {self.pin[:12]}…, now {fp[:12]}…); nothing was "
-                             "sent to it. If you changed the console's Remote Access settings, run: nova_xbox_relay.py repin")
+                             "sent to it. This is normal after the console restarts into Developer Mode: approve the new "
+                             "certificate in NOVA (Settings -> Xbox console)")
             return out
         try:
             info = self.get_json("/api/os/info")
@@ -255,6 +258,36 @@ def run_job(job: dict, nova: Nova, console: Console, cfg: dict) -> dict:
     return {"ok": False, "detail": f"unknown action {action}"}
 
 
+def trust_certificate(cfg: dict, wanted: str, console_factory=Console) -> dict:
+    """Pin the console's new Device Portal certificate, approved by the owner in NOVA. Only the exact fingerprint the
+    owner saw is accepted, and only if the same console (machine name) answers behind it; otherwise nothing changes."""
+    c = cfg["console"]
+    wanted = wanted.strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", wanted):
+        return {"ok": False, "detail": "no valid certificate fingerprint in the request; nothing changed"}
+    try:
+        fp = device_fingerprint(c["host"], int(c.get("port") or 11443))
+    except OSError as e:
+        return {"ok": False, "detail": f"the console does not answer ({e.__class__.__name__}); nothing changed"}
+    if fp == c.get("pin_sha256"):
+        return {"ok": True, "detail": "the console's certificate is already trusted"}
+    if fp != wanted:
+        return {"ok": False, "detail": f"the console now shows another certificate ({fp[:12]}…) than the one approved "
+                                       f"({wanted[:12]}…); nothing changed. Run a diagnosis and look again."}
+    old = dict(c)
+    c["pin_sha256"] = fp
+    diag = console_factory(cfg).diagnose()
+    if diag.get("identity_ok") is False:
+        cfg["console"] = old
+        return {"ok": False, "detail": f"a different device answers with this certificate ({diag.get('machine_name')}); "
+                                       "nothing changed"}
+    if diag.get("machine_name") and not (c.get("identity") or {}).get("machine_name"):
+        c["identity"] = {"machine_name": diag["machine_name"]}
+    save_config(cfg)
+    return {"ok": True, "detail": f"trusted the console's new certificate {fp[:12]}… "
+                                  f"({diag.get('machine_name') or 'console'}: {diag.get('auth') or 'no answer'})"}
+
+
 def cycle(nova: Nova, cfg: dict, console_factory=Console) -> tuple[int, list]:
     """One poll: heartbeat with a console diagnosis, then the jobs NOVA hands out. Returns (next interval, results)."""
     try:
@@ -271,7 +304,10 @@ def cycle(nova: Nova, cfg: dict, console_factory=Console) -> tuple[int, list]:
     for job in reply.get("jobs") or []:
         log(f"job {job['id']}: {job['action']}")
         try:
-            res = run_job(job, nova, console, cfg) if console else {"ok": False, "detail": diag.get("detail", "")}
+            if job["action"] == "trust_certificate":
+                res = trust_certificate(cfg, str(job.get("fingerprint") or ""), console_factory)
+            else:
+                res = run_job(job, nova, console, cfg) if console else {"ok": False, "detail": diag.get("detail", "")}
         except Exception as e:  # noqa: BLE001 — reported once, never retried here
             res = {"ok": False, "detail": f"{e.__class__.__name__}: {str(e)[:400]}"}
         res.pop("diagnostics", None)

@@ -90,6 +90,11 @@ see docs/XBOX-ENGINES.md for the research, the pipeline, the Game Engine Registr
 - The relay pins the Device Portal certificate (SHA-256) and checks it **before** sending credentials; it checks the
   console's machine name before every job (DHCP may move the address); it verifies the SHA-256 of every package and
   the thumbprint of the certificate NOVA serves.
+- The console generates a new Device Portal certificate when it restarts into Developer Mode (seen 2026-12-05 after
+  Retail → Developer). NOVA then shows *Console certificate changed* with the new SHA-256 and, for relay 1.1.0+, a
+  **Trust the new certificate** button (`POST /autopilot/api/xbox/console/trust-certificate`, owner session + CSRF).
+  NOVA accepts only the fingerprint the relay reported; the relay re-reads the console, pins it only if it is still
+  exactly that fingerprint and the same machine name answers, otherwise nothing changes. No visit to the relay PC.
 - Relay authentication: one-time pairing code (15 min, 10 wrong guesses burn it) → a random relay token stored hashed;
   revocable in the UI. Relay endpoints do not accept the dashboard cookie (no CSRF surface); owner endpoints use the
   session + `X-Vellur-Request` header like the rest of the dashboard.

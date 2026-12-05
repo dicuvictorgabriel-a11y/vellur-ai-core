@@ -676,6 +676,8 @@ export interface XboxStatus {
   certificate: { subject: string; thumbprint: string; sha256: string; not_after: number | null; expired: boolean | null } | null;
   publisher: string;
   queue: number;
+  /** Set when the console's Device Portal certificate changed: the owner can approve the new one from here. */
+  certificate_trust?: { fingerprint: string; possible: boolean; reason: string } | null;
   builds?: XboxBuild[];
 }
 

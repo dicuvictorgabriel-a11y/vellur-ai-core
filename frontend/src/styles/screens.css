@@ -792,3 +792,10 @@
 .xb-steps { margin: 0.6rem 0; padding-inline-start: 1.2rem; display: grid; gap: 0.6rem; }
 .xb-code b { font-family: var(--n-font-mono, ui-monospace, monospace); letter-spacing: 0.08em; font-size: 1.05rem; }
 .n-mono { font-family: var(--n-font-mono, ui-monospace, monospace); overflow-wrap: anywhere; }
+
+/* Xbox console: approve the console's new Device Portal certificate */
+.xb-trust { display: grid; gap: 12px; margin-block: 12px; }
+.xb-trust .n-btn { justify-self: start; }
+.xb-fingerprint { display: grid; gap: 4px; margin: 0; }
+.xb-fingerprint span { font-size: 0.75rem; color: var(--cds-text-secondary); }
+.xb-fingerprint code { font-family: var(--cds-code-01-font-family, ui-monospace, monospace); font-size: 0.8125rem; overflow-wrap: anywhere; color: var(--cds-text-primary); }

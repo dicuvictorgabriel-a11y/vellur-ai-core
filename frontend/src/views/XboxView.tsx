@@ -27,6 +27,35 @@ export function XboxView() {
   );
 }
 
+/** The console's Device Portal certificate changed (normal after it restarts into Developer Mode): the owner approves the
+ *  new one here; the relay pins it only if the console still shows exactly this fingerprint and the same console answers. */
+function TrustCertificate({ trust, busy, run, reload }: {
+  trust: NonNullable<XboxStatus["certificate_trust"]>;
+  busy: string;
+  run: (name: string, fn: () => Promise<unknown>) => Promise<void>;
+  reload: () => void;
+}) {
+  const fp = trust.fingerprint;
+  const approve = () => run("trust", async () => {
+    await api.xboxTrustCertificate(fp);
+    window.setTimeout(reload, 15000);   // the relay picks the job up within ~10 s
+  });
+  return (
+    <div className="xb-trust" data-testid="xbox-trust">
+      <p className="n-sub">
+        This is normal right after the console restarts into Developer Mode or after Remote Access changes in Dev Home.
+        Approve it only if you just did that. The relay checks that the same console answers.
+      </p>
+      {fp ? <p className="xb-fingerprint"><span>New certificate SHA-256</span><code>{fp.match(/.{1,8}/g)?.join(" ")}</code></p> : null}
+      {trust.possible ? (
+        <button type="button" className="n-btn is-primary" id="xbox-trust-certificate" disabled={!!busy} onClick={approve}>
+          {busy === "trust" ? "Sending to the relay…" : "Trust the new certificate"}
+        </button>
+      ) : <p className="ag-hint">{trust.reason}</p>}
+    </div>
+  );
+}
+
 function Body({ s, reload }: { s: XboxStatus; reload: () => void }) {
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
@@ -73,6 +102,7 @@ function Body({ s, reload }: { s: XboxStatus; reload: () => void }) {
           <div><dt>Last check</dt><dd>{d.checked_at ? dateTime(d.checked_at) : "—"}</dd></div>
           <div><dt>Waiting jobs</dt><dd>{s.queue}</dd></div>
         </dl>
+        {s.certificate_trust ? <TrustCertificate trust={s.certificate_trust} busy={busy} run={run} reload={reload} /> : null}
         <div className="ws-quick">
           <button type="button" className="n-btn is-sm" disabled={!!busy || !s.console.host || !s.relays.length} onClick={() => run("diag", () => api.xboxDiagnose())}>
             Run diagnosis on the relay
