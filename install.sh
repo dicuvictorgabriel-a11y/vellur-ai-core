@@ -168,8 +168,13 @@ if [ "${VAC_SKIP_AUTOPILOT:-0}" != 1 ]; then
 	else warn "Skipped Autopilot: less than 500 MB RAM free."; fi
 	# Coding-agent workspace: an isolated container (image ≈ 1.5 GB on disk, ≤ 2 GB RAM only while a task runs).
 	DISK_NOW=$(df -Pm / | awk 'NR==2 {print $4}')
-	if [ "$MEM_NOW" -ge 2500 ] && [ "$DISK_NOW" -ge 8000 ]; then
+	# An agent workspace that is already on is always rebuilt on update: the free-memory rule is for turning it on the
+	# first time, and the running agent itself takes that memory (2026-12-05: an update skipped the rebuild, so the
+	# runner fix it carried never reached the agent).
+	AGENT_ON=0; grep -Eq '^COMPOSE_PROFILES=(.*,)?agent(,|$)' "$DEST/.env" 2>/dev/null && AGENT_ON=1
+	if { [ "$AGENT_ON" = 1 ] && [ "$DISK_NOW" -ge 3000 ]; } || { [ "$MEM_NOW" -ge 2500 ] && [ "$DISK_NOW" -ge 8000 ]; }; then
 		vac agent enable || warn "The agent workspace did not start; everything else works. Logs: sudo vac logs agent"
+	elif [ "$AGENT_ON" = 1 ]; then warn "The agent workspace was NOT updated: less than 3 GB disk free (sudo vac agent enable)"
 	else warn "Skipped the agent workspace (needs 2.5 GB free RAM and 8 GB disk): sudo vac agent enable"; fi
 fi
 
