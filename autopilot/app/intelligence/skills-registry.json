@@ -83,6 +83,16 @@
       "notes": "lib/assets.gd, lib/grid_nav.gd and lib/fx.gd are plain Godot 3 GDScript checked headless by NOVA's tests; the gameplay catalog and lessons (app/intelligence/gamecraft.json) are added to the prompt by app/gamecraft.py."
     },
     {
+      "id": "nova-game-feel",
+      "category": "game development",
+      "source": {"repo": "this repository", "path": "agent/skills/nova-game-feel", "license": "same as NOVA"},
+      "integration": "NOVA skill: runtime integrity before polish, controller feel, restrained damage feedback and event-driven measured audio for Godot 3.6 games; library extracted from NEXUS 0.4 (fps_motor.gd, audio.gd, integrity_monitor.gd) and a soak playtest template",
+      "listing_chars": 260,
+      "activation": "native Xbox game requests (class xbox_game) whose text mentions movement, cameras, combat, vehicles or sound (workflow.json contextual_skills)",
+      "conflicts": [],
+      "notes": "Verified lessons with eight fields live in app/intelligence/gamecraft.json; nova-xbox playtest samples runtime integrity and the quality gate reads it (xbox_runtime_integrity mandatory, xbox_audio advisory). Sources: agent/skills/nova-game-feel/REFERENCES.md."
+    },
+    {
       "id": "frontend-design",
       "category": "design",
       "source": {"repo": "https://github.com/anthropics/skills", "path": "skills/frontend-design", "revision": "6e83444", "license": "Apache-2.0"},

@@ -44,6 +44,52 @@
         "nova-gamecraft",
         "verification-before-completion"
       ],
+      "contextual_skills": [
+        {
+          "skill": "nova-game-feel",
+          "why": "movement, cameras, combat, vehicles or sound: runtime integrity first, then feel and audio",
+          "keywords": [
+            "fps",
+            "first-person",
+            "first person",
+            "third-person",
+            "third person",
+            "shooter",
+            "platformer",
+            "action",
+            "arena",
+            "walk",
+            "run",
+            "jump",
+            "movement",
+            "physics",
+            "collision",
+            "camera",
+            "aim",
+            "combat",
+            "weapon",
+            "damage",
+            "enemy",
+            "enemies",
+            "bot",
+            "vehicle",
+            "car",
+            "truck",
+            "driving",
+            "racing",
+            "respawn",
+            "spawn",
+            "audio",
+            "sound",
+            "music",
+            "footstep",
+            "game feel",
+            "feel",
+            "floor",
+            "fall"
+          ]
+        }
+      ],
       "guidance": "Native Xbox game (UWP, controller) built with `nova-xbox`, never a browser game. Pick the engine from NOVA's Game Engine Registry below: `godot3` (Godot 3.6) for models, textures, audio, physics; the lightweight `kit` for simple primitive games. Keep headless tests; `nova-xbox test` and `nova-xbox build` must pass. A build proves compilation only, never console execution."
     },
     {

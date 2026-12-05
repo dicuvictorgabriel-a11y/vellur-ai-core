@@ -52,8 +52,22 @@ def seed(knowledge) -> int:
             # and these only concern games; app/gamecraft.py adds them to Xbox requests itself.
             "namespace": "Known Issues", "status": "implemented",
             "title": les["title"], "tags": f"{TAG},{les['tags']}"[:300],
-            "body": f"{les['body']}\nEvidence: {les['evidence']}", "paths": "agent/skills/nova-gamecraft/"})
+            "body": lesson_body(les), "paths": les.get("source") or "agent/skills/nova-gamecraft/"})
     return len(lessons)
+
+
+VERIFIED_FIELDS = ("symptom", "root_cause", "wrong_assumption", "correct_pattern", "source", "regression_test", "engine",
+                   "runtime_evidence")
+
+
+def lesson_body(les: dict) -> str:
+    """Knowledge text of a lesson. Verified playtest lessons (docs/GAME-FEEL.md) lead with what to do, then the verified
+    cause and the rest of their eight fields; the prompt keeps the text before "Evidence:"."""
+    if not les.get("verified"):
+        return f"{les['body']}\nEvidence: {les['evidence']}"
+    return (f"Do: {les['correct_pattern']}\nCause (verified): {les['root_cause']}\nSymptom: {les['symptom']}\n"
+            f"Wrong assumption: {les['wrong_assumption']}\nReusable source: {les['source']}\n"
+            f"Regression test: {les['regression_test']}\nEngine: {les['engine']}\nEvidence: {les['runtime_evidence']}")
 
 
 def lessons_for(knowledge, text: str, limit: int = 6) -> list[dict]:
@@ -87,6 +101,12 @@ def prompt_section(text: str, knowledge=None) -> str:
              "CC0 first; never copy assets from elsewhere without a recorded licence.",
              "- Verify like NOVA does: `nova-xbox test`, then `nova-xbox playtest` with your own playtest/*.json "
              "scenarios (the game played with a virtual controller), then `nova-xbox build`."]
+    from . import workflow
+    if "nova-game-feel" in workflow.contextual_skills(text, "xbox_game"):
+        lines.append("- Game feel & runtime integrity: load the `nova-game-feel` skill (lib/fps_motor.gd, lib/audio.gd, "
+                     "lib/integrity_monitor.gd). Integrity before polish: floor contact, solids, camera, spawn/respawn, "
+                     "pause; then controller feel, restrained damage feedback, an event-driven measured mix "
+                     "(`nova-assets audio --write`). Prove it with runtime tests and a long scripted session.")
     cut = lambda t, n: t if len(t) <= n else t[:n - 1].rsplit(" ", 1)[0] + " …"   # noqa: E731
     pats = patterns_for(text, limit=7)
     if pats:
@@ -130,6 +150,8 @@ def find(pid: str) -> Optional[dict]:
 TOOL_RE = re.compile(r"\b(nova-xbox|nova-assets)\s+(?:--json\s+)?([a-z]+)")
 WEIGHTS = {"xbox_playtest": 30, "xbox_tests": 15, "xbox_build": 5, "xbox_audit": 5, "xbox_package": 5, "visual": 15,
            "xbox_assets": 10, "used_assets": 5, "ran_playtest": 5, "delivery": 5}
+# Scored separately (docs/GAME-FEEL.md) so earlier 100-point scorecards stay comparable.
+FEEL_WEIGHTS = {"runtime_integrity": 10, "skill_game_feel": 4, "measured_audio": 3, "audio_check": 3}
 
 
 def evaluate(agent, tid: int) -> dict:
@@ -164,11 +186,17 @@ def evaluate(agent, tid: int) -> dict:
         "xbox_package": status("xbox_package") == "passed", "visual": visual.get("status") == "passed",
         "xbox_assets": status("xbox_assets") == "passed", "used_assets": bool(usage["nova-assets"].get("import")),
         "ran_playtest": bool(usage["nova-xbox"].get("playtest")), "delivery": q.get("delivery") == "verified"}
+    feel = {"runtime_integrity": status("xbox_runtime_integrity") == "passed",
+            "skill_game_feel": any("nova-game-feel" in s for s in skills),
+            "measured_audio": bool(usage["nova-assets"].get("audio")),
+            "audio_check": status("xbox_audio") in ("passed", "warning")}
     diag = agent.diagnostics(tid)
     return {
         "task": {"id": tid, "model": t.get("model"), "state": t.get("state"), "outcome": t.get("outcome"),
                  "repo": t.get("repo"), "delivery": q.get("delivery", "pending")},
         "score": sum(WEIGHTS[k] for k, v in earned.items() if v), "max_score": sum(WEIGHTS.values()), "earned": earned,
+        "game_feel": {"score": sum(FEEL_WEIGHTS[k] for k, v in feel.items() if v), "max_score": sum(FEEL_WEIGHTS.values()),
+                      "earned": feel, "note": "audio_check is a measurement, not a judgement of the mix"},
         "checks": {cid: {"status": c["status"], "detail": c.get("detail", "")} for cid, c in checks.items()},
         "tool_use": {"tool_calls": tool_calls, "shell_commands": commands, "nova-xbox": usage["nova-xbox"],
                      "nova-assets": usage["nova-assets"], "skills_loaded": skills},

@@ -8,6 +8,10 @@ extends Node
 #   expects pass/fail of simple comparisons between snapshots
 #   scene   what the frame is made of: meshes (imported vs primitive), textured materials, skeletons, animations,
 #           lights/shadows, particles, sounds playing, camera, visible UI text
+#   integrity  sampled every physics frame while the player (group "player") is alive: below the floor, camera inside
+#           solid geometry, eye height out of range, and sounds started per frame (stacking). Scenario key
+#           "integrity": {"floor_y", "eye_min", "eye_max", "solid_mask", ...} or false (docs/GAME-FEEL.md). Event counts,
+#           not concurrent voices: with --fixed-fps audio runs in real time and voice counts are inflated.
 # and writes one JSON report. Frame time is fixed (--fixed-fps) so a scenario is reproducible on a slow software GPU.
 
 const BUTTONS = {"a": 0, "b": 1, "x": 2, "y": 3, "lb": 4, "rb": 5, "lt": 6, "rt": 7, "ls": 8, "rs": 9,
@@ -24,6 +28,13 @@ var holds := []          # [{"release": [events], "left": frames, "repeat": [eve
 var report := {"steps": [], "shots": [], "snaps": {}, "expects": [], "scene": {}, "probes_seen": [], "done": false}
 var frame := 0
 var started_msec := 0
+var integ_on := false
+var integ := {"floor_y": null, "eye_min": 0.0, "eye_max": 0.0, "solid_mask": 1}
+var integrity := {"physics_frames": 0, "player_seen": false, "alive_frames": 0, "below_floor_frames": 0,
+	"camera_in_solid_frames": 0, "eye_out_of_range_frames": 0, "first": {}, "start_y": null, "min_y": null,
+	"floor_limit": null, "sounds_started": 0, "max_same_sound_per_frame": 0, "worst_sound": "", "sounds": {}}
+var _audio_nodes := []
+var _audio_seen := {}
 
 
 func _ready():
@@ -48,6 +59,14 @@ func _ready():
 		return
 	scenario = parsed.result
 	steps = scenario.get("steps", [])
+	var ig = scenario.get("integrity", {})
+	integ_on = typeof(ig) != TYPE_BOOL or ig
+	if typeof(ig) == TYPE_DICTIONARY:
+		for k in ig.keys():
+			integ[k] = ig[k]
+	if integ_on:
+		get_tree().connect("node_added", self, "_on_node_added")
+		set_physics_process(true)
 	started_msec = OS.get_ticks_msec()
 	print("NOVA-PLAYTEST start ", scenario.get("name", "scenario"), " steps=", steps.size())
 
@@ -80,6 +99,78 @@ func _process(_delta):
 	if idx >= steps.size() and wait_frames == 0 and holds.empty():
 		report["done"] = true
 		_finish("")
+
+
+# ── runtime integrity ───────────────────────────────────────────────────────────────────────────────────────────────
+func _on_node_added(n: Node):
+	if n is AudioStreamPlayer or n is AudioStreamPlayer3D or n is AudioStreamPlayer2D:
+		_audio_nodes.append(weakref(n))
+
+
+func _physics_process(_delta):
+	if not integ_on or get_tree().paused:
+		return
+	integrity["physics_frames"] += 1
+	_sample_audio()
+	var players := get_tree().get_nodes_in_group("player")
+	if players.empty() or not (players[0] is Spatial) or not players[0].is_inside_tree():
+		return
+	var p: Spatial = players[0]
+	integrity["player_seen"] = true
+	var st: Dictionary = p.nova_state() if p.has_method("nova_state") else {}
+	if not bool(st.get("alive", true)) or bool(st.get("vehicle_mode", false)):
+		return
+	integrity["alive_frames"] += 1
+	var o := p.global_transform.origin
+	if integrity["start_y"] == null:
+		integrity["start_y"] = stepify(o.y, 0.001)
+		# Without a declared floor, "fell out of the world" = 10 m below where the player first stood.
+		integrity["floor_limit"] = float(integ["floor_y"]) if integ["floor_y"] != null else o.y - 10.0
+	integrity["min_y"] = o.y if integrity["min_y"] == null else min(float(integrity["min_y"]), o.y)
+	if o.y < float(integrity["floor_limit"]):
+		_integrity_note("below_floor_frames", o)
+	var cam = get_viewport().get_camera()
+	if cam != null and cam.is_inside_tree():
+		var c: Vector3 = cam.global_transform.origin
+		var space = p.get_world().direct_space_state
+		if not space.intersect_point(c, 4, [p], int(integ["solid_mask"])).empty():
+			_integrity_note("camera_in_solid_frames", c)
+		if float(integ["eye_max"]) > 0.0 and p.is_a_parent_of(cam):
+			var eye := c.y - o.y
+			if eye < float(integ["eye_min"]) or eye > float(integ["eye_max"]):
+				_integrity_note("eye_out_of_range_frames", o)
+
+
+func _integrity_note(key: String, at: Vector3):
+	integrity[key] += 1
+	if not integrity["first"].has(key):
+		integrity["first"][key] = {"frame": frame, "at": [stepify(at.x, 0.01), stepify(at.y, 0.01), stepify(at.z, 0.01)]}
+
+
+func _sample_audio():
+	var started := {}
+	var keep := []
+	for w in _audio_nodes:
+		var n = w.get_ref()
+		if n == null:
+			continue
+		keep.append(w)
+		var id: int = n.get_instance_id()
+		if n.playing and not _audio_seen.has(id):
+			_audio_seen[id] = true
+			var key := "?"
+			if n.stream != null:
+				key = n.stream.resource_path.get_file() if n.stream.resource_path != "" else n.stream.get_class()
+			started[key] = started.get(key, 0) + 1
+			integrity["sounds"][key] = integrity["sounds"].get(key, 0) + 1
+			integrity["sounds_started"] += 1
+		elif not n.playing and _audio_seen.has(id):
+			_audio_seen.erase(id)
+	_audio_nodes = keep
+	for k in started.keys():
+		if started[k] > integrity["max_same_sound_per_frame"]:
+			integrity["max_same_sound_per_frame"] = started[k]
+			integrity["worst_sound"] = k
 
 
 func _step(s: Dictionary):
@@ -425,6 +516,16 @@ func _finish(why: String):
 	if report["scene"].empty():
 		report["scene"] = _scene_stats()
 	report["final"] = _probe_all()
+	if integ_on:
+		var top := {}
+		var names: Array = integrity["sounds"].keys()
+		names.sort_custom(self, "_more_played")
+		for k in names.slice(0, min(11, names.size() - 1)) if not names.empty() else []:
+			top[k] = integrity["sounds"][k]
+		var out: Dictionary = integrity.duplicate(true)
+		out["sounds"] = top
+		out["settings"] = integ
+		report["integrity"] = out
 	var f := File.new()
 	if out_dir != "" and f.open(out_dir.plus_file("report.json"), File.WRITE) == OK:
 		f.store_string(JSON.print(report))
@@ -432,3 +533,7 @@ func _finish(why: String):
 	print("NOVA-PLAYTEST end ", "ok" if why == "" else why)
 	set_process(false)
 	get_tree().quit()
+
+
+func _more_played(a, b) -> bool:
+	return integrity["sounds"][a] > integrity["sounds"][b]

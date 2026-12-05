@@ -18,6 +18,9 @@ download, import and credit free assets, and NOVA's verification uses `check` to
   nova-assets credits [--project P]                             rewrite the CREDITS.md block from the ledger
   nova-assets check [--project P]                               every ledgered file present, hashes match, licences
                                                                 allowed, credits up to date, untracked asset files
+  nova-assets audio PATH… [--write FILE]                        measure sound files with ffmpeg (duration, peak,
+                                                                loudness, silence, clipping) and flag problems; with
+                                                                --write, store the levels for the game's mixer
 
 IDs: a pack id from the index (agent/xbox/assets/index.json, e.g. quaternius-space-kit), `polyhaven:<asset>[@1k]` or
 `ambientcg:<asset>[@1K-JPG]`. Every command prints one JSON object with --json. Exit codes: 0 ok, 1 a check or
@@ -361,10 +364,18 @@ def godot_hints(facts: dict) -> list[str]:
 
 
 # ── project ledger ─────────────────────────────────────────────────────────────────────────────────────────────────
-def project_root(p: str | None) -> Path:
+def project_root(p: str | None, creating: bool = False) -> Path:
     d = Path(p or ".").resolve()
     if not d.is_dir():
         raise Fail(f"project folder not found: {d}", 2)
+    if creating and not (d / LEDGER).is_file():
+        # A second ledger in a sub-folder splits the licence record in two (seen in NEXUS 0.4): use the existing one.
+        for up in d.parents:
+            if (up / LEDGER).is_file():
+                raise Fail(f"{up / LEDGER} already records this project's assets: run with --project {up} "
+                           f"(and --to relative to it) instead of starting a second ledger in {d}", 2)
+            if (up / ".git").exists():
+                break
     return d
 
 
@@ -560,7 +571,7 @@ def ledger_entry(dest_rel: str, data_path: Path, src: dict, member: str) -> dict
 
 
 def cmd_import(a) -> dict:
-    proj = project_root(a.project)
+    proj = project_root(a.project, creating=True)
     dest = inside(proj, a.to)
     src, name, var = parse_id(a.id)
     led = read_ledger(proj)
@@ -714,8 +725,101 @@ def cmd_check(a) -> dict:
             "untracked": untracked, "credits": credits_ok}
 
 
+# ── audio inspection (Game Audio Intelligence, docs/GAME-FEEL.md) ──────────────────────────────────────────────────────
+AUDIO_EXT = {".ogg", ".wav", ".mp3", ".flac", ".opus"}
+
+
+def _ffmpeg_stats(path: Path) -> dict:
+    """Deterministic measurements of one file: what ffmpeg's volumedetect, astats, ebur128 and silencedetect report."""
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        raise Fail("ffmpeg/ffprobe not installed: audio inspection unavailable", 1)
+    probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration:stream=sample_rate,channels",
+                            "-of", "json", str(path)], capture_output=True, text=True, timeout=60)
+    info = json.loads(probe.stdout or "{}")
+    st = (info.get("streams") or [{}])[0]
+    run = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-i", str(path), "-af",
+                          "volumedetect,astats=metadata=0:measure_perchannel=none,ebur128=peak=true,silencedetect=n=-50dB:d=0.25",
+                          "-f", "null", "-"], capture_output=True, text=True, timeout=120)
+    log = run.stderr
+
+    def num(pattern: str, default=None):
+        m = re.findall(pattern, log)
+        try:
+            return float(m[-1]) if m else default
+        except ValueError:
+            return default
+    dur = float((info.get("format") or {}).get("duration") or 0.0)
+    silences = [float(x) for x in re.findall(r"silence_duration: ([0-9.]+)", log)]
+    lufs = num(r"\n\s+I:\s+(-?[0-9.]+) LUFS")
+    mean = num(r"mean_volume: (-?[0-9.]+) dB")
+    return {"duration": round(dur, 3), "sample_rate": int(st.get("sample_rate") or 0), "channels": int(st.get("channels") or 0),
+            "peak_db": num(r"max_volume: (-?[0-9.]+) dB"), "mean_db": mean, "lufs": lufs,
+            "true_peak_db": num(r"Peak:\s+(-?[0-9.]+) dBFS"), "clipped_samples": int(num(r"Number of clipped samples: ([0-9.]+)", 0) or 0)
+            if "clipped" in log else None, "silence_s": round(sum(silences), 3)}
+
+
+def audio_level(m: dict) -> float | None:
+    """One loudness number per file: integrated LUFS when the file is long enough for ebur128's gate, otherwise the
+    mean level (short one-shots gate out at -70 LUFS)."""
+    if m.get("lufs") is not None and m["lufs"] > -69.0:
+        return m["lufs"]
+    return m.get("mean_db")
+
+
+def audio_flags(m: dict) -> list[str]:
+    flags = []
+    lvl = audio_level(m)
+    if m.get("peak_db") is not None and m["peak_db"] <= -60:
+        flags.append("silent: no signal above -60 dBFS")
+    elif lvl is not None and lvl < -30:
+        flags.append(f"very quiet ({lvl:.1f} dB): it will be inaudible next to normal effects unless the mixer boosts it")
+    if (m.get("true_peak_db") or -99) > 0.0 or (m.get("clipped_samples") or 0) > 0:
+        flags.append(f"possible clipping: true peak {m.get('true_peak_db') or 0:+.1f} dBTP (lower the event level or let a limiter catch it)")
+    if m["duration"] and m["duration"] < 0.08:
+        flags.append(f"very short ({m['duration']:.2f} s): reads as a click, not as a sound")
+    if m["duration"] and m.get("silence_s", 0) > max(0.3, m["duration"] * 0.5):
+        flags.append(f"{m['silence_s']:.2f} s of the {m['duration']:.2f} s file is silence")
+    return flags
+
+
+def cmd_audio(a) -> dict:
+    files: list[Path] = []
+    for p in a.paths:
+        q = Path(p)
+        if q.is_dir():
+            files += sorted(x for x in q.rglob("*") if x.suffix.lower() in AUDIO_EXT)
+        elif q.is_file():
+            files.append(q)
+        else:
+            raise Fail(f"not found: {p}", 2)
+    rows = []
+    for f in files:
+        m = _ffmpeg_stats(f)
+        m["level"] = audio_level(m)
+        m["flags"] = audio_flags(m)
+        m["path"] = str(f)
+        rows.append(m)
+    res = {"ok": True, "files": len(rows), "flagged": sum(1 for r in rows if r["flags"]), "sounds": rows,
+           "note": "Measurements, not taste: a level table lets the game's mixer give every event a deliberate loudness; "
+                   "whether the result sounds good is decided by a person listening."}
+    if a.write:
+        out = Path(a.write)
+        base = out.parent.resolve()
+        table = {}
+        for r in rows:
+            try:
+                key = str(Path(r["path"]).resolve().relative_to(base))
+            except ValueError:
+                key = Path(r["path"]).name
+            table[key] = {"level": r["level"], "peak_db": r["peak_db"], "duration": r["duration"]}
+        out.write_text(json.dumps({"version": 1, "tool": "nova-assets audio (ffmpeg)", "levels": table}, indent=1, sort_keys=True) + "\n")
+        res["written"] = str(out)
+    return res
+
+
 COMMANDS = {"search": cmd_search, "show": cmd_show, "list": cmd_list, "fetch": cmd_fetch, "import": cmd_import,
-            "note": cmd_note, "credits": cmd_credits, "check": cmd_check}
+            "note": cmd_note, "credits": cmd_credits, "check": cmd_check,
+            "audio": cmd_audio}
 
 
 def human(cmd: str, res: dict) -> str:
@@ -751,6 +855,7 @@ def main(argv=None) -> int:
     s = sub.add_parser("note"); s.add_argument("path"); s.add_argument("--modified", required=True); s.add_argument("--original", action="store_true"); s.add_argument("--project")
     s = sub.add_parser("credits"); s.add_argument("--project")
     s = sub.add_parser("check"); s.add_argument("--project")
+    s = sub.add_parser("audio"); s.add_argument("paths", nargs="+"); s.add_argument("--write")
     a = ap.parse_args(argv)
     try:
         res = COMMANDS[a.cmd](a)
