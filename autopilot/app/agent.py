@@ -792,11 +792,23 @@ class AgentManager:
         xbox = bool(self.xbox and self.xbox.task_enabled(tid))
         spec = qa.verify_spec(q["checklist"], claims, tools, q.get("previous"), design=design, operability=operability,
                               xbox={"build_number": self.xbox.next_build_number()} if xbox else None)
-        try:
-            facts = (await self._runner("POST", f"/tasks/{tid}/verify", json=spec, timeout=900)).json()
-        except AgentError as e:
-            facts = None
-            err = e.message
+        # A controller restart during verification (e.g. out of memory while signing a large package) used to repeat
+        # the whole verification after every restart, forever (incident 2026-12-05). Count the attempts per run.
+        guard_key = f"task_verifying_{tid}"
+        guard = self.db.kv_get(guard_key) or {}
+        tries = int(guard.get("n") or 0) if guard.get("run") == run else 0
+        facts, err = None, ""
+        if tries >= self.MAX_VERIFY_ATTEMPTS:
+            err = (f"NOVA restarted {tries} times while verifying this run (most likely out of memory: Settings → "
+                   "System & versions → Activity lists each restart), so it is not verified again automatically. Send a follow-up message "
+                   "to run the checks again")
+            self.db.event("warn", "agent", f"task {tid}: verification of run {run} skipped after {tries} interrupted attempts")
+        else:
+            self.db.kv_set(guard_key, {"run": run, "n": tries + 1})
+            try:
+                facts = (await self._runner("POST", f"/tasks/{tid}/verify", json=spec, timeout=900)).json()
+            except AgentError as e:
+                err = e.message
         if facts is None:
             verdict = {"delivery": "unverified", "checks": [], "criteria": [], "failed": [], "correctable": False,
                        "blockers": [f"the verification could not run: {err}"], "browser_needed": False}
@@ -825,6 +837,7 @@ class AgentManager:
         q.setdefault("history", []).append({"run": run, "delivery": verdict["delivery"], "failed": verdict["failed"][:12],
                                             "attempt": int(q.get("attempts") or 0), "at": verdict["at"]})
         self._save_quality(tid, q)
+        self.db.kv_set(guard_key, {})
         text = qa.summary(verdict)
         report["quality"] = {"delivery": verdict["delivery"], "summary": text, "blockers": verdict["blockers"]}
         if report["outcome"] in ("completed", "unverified") and verdict["delivery"] == "failed":
@@ -1706,6 +1719,7 @@ class AgentManager:
         return self.task(tid)
 
     MAX_RECOVERIES = 2           # automatic resumes per task; after that the owner decides
+    MAX_VERIFY_ATTEMPTS = 2      # verifications of one run interrupted by a controller restart before NOVA stops trying
 
     async def recover(self) -> None:
         """After a controller restart: every task that was in flight is recovered in the background (never blocking
