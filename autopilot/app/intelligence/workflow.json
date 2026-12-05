@@ -463,5 +463,11 @@
         ]
       }
     ]
-  }
+  },
+  "xbox_criteria": [
+    {
+      "text": "Every menu and screen works with the Xbox controller alone: when a menu opens one button is already selected (focus) and visibly highlighted, the D-pad moves the selection, A activates it and B goes back; a headless test presses these controller buttons and proves that the main menu starts the game",
+      "needs": []
+    }
+  ]
 }

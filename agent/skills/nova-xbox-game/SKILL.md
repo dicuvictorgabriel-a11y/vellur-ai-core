@@ -40,6 +40,16 @@ pixels. Rules that come from the console:
   `--script` (autoloads are not created there); preload scripts instead.
 - Native code: only for hot loops (a solver, mesh processing). Probe the library with `GDNative.initialize()` before
   `NativeScript.new()` and keep a GDScript fallback; show which one runs in the diagnostics overlay.
+- **Menus need focus, or the controller does nothing.** Godot's buttons follow the D-pad/A/B (`ui_*` actions) only
+  when one of them has keyboard focus, and nothing has focus by default. Every menu or screen calls `grab_focus()` on
+  its first button when it opens (and again when it is shown after another screen); set `focus_neighbour_*` where the
+  layout is not a single column; give the focused button a clearly visible style (a `focus` StyleBox) because the
+  default focus outline is hard to see on a TV. Never build a menu that only works with a mouse or touch. Seen on the
+  owner's Xbox (2026-12-05): a main menu without focus rendered fine and ignored every button.
+- Test menus with the controller, as the console delivers it: send `InputEventJoypadButton` (pressed, then released)
+  with `Input.parse_input_event(e)` followed by `Input.flush_buffered_events()` (headless Godot buffers input
+  otherwise), wait two frames after a menu opens before the first press (its container lays the buttons out first),
+  then assert `has_focus()` moved and that A on "Play" starts the game. PROVING GROUND's tests show the pattern.
 - Save data goes to `user://` (the package's LocalState). Keep resolution-independent UI (stretch mode 2d).
 - The package depends on Microsoft.VCLibs.140.00 and starts with application id `App`; NOVA handles both.
 
@@ -76,7 +86,8 @@ yours to change.
 
 - **Controller only.** Every action is reachable with the gamepad; no mouse, keyboard or touch assumptions.
   Standard mapping: left stick move, right stick look/aim, A confirm/interact, B back/cancel, Menu pause,
-  View secondary/diagnostics, D-pad menu navigation. Menus wrap and always show a visible selection.
+  View secondary/diagnostics, D-pad menu navigation. Menus open with an item already selected, wrap and always
+  show a visible selection.
 - **Pause menu** on Menu with at least Resume and Quit (Quit sets `frame.quit`); the world freezes while paused.
 - **Readable from a sofa.** Keep text and HUD inside the title-safe area (5% inset: x 96..1824, y 54..1026);
   text scale ≥ 2 (16 px glyphs) for secondary info, ≥ 3 for prompts; high contrast on a darker panel.

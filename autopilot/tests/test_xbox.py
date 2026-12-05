@@ -134,6 +134,19 @@ def test_xbox_requests_get_the_native_game_workflow_not_a_browser_one():
     assert set(wfi.TYPE_LABELS.values()) == set(TYPES) and wfi.TYPE_LABELS[TYPES["xbox"]] == "xbox"
     assert (ROOT / "agent" / "skills" / "nova-xbox-game" / "SKILL.md").is_file()
     assert "nova-xbox-game" in wfi.skill_ids()
+    # NOVA's own mandatory criterion: menus work with the controller alone (owner's Xbox, 2026-12-05)
+    crit = wfi.operability_criteria(w)
+    assert len(crit) == 1 and "focus" in crit[0]["text"] and "D-pad" in crit[0]["text"] and crit[0]["needs"] == []
+    skill = (ROOT / "agent" / "skills" / "nova-xbox-game" / "SKILL.md").read_text()
+    assert "grab_focus()" in skill and "Input.flush_buffered_events()" in skill
+
+
+async def test_an_xbox_request_carries_the_controller_menu_criterion(agents):
+    ctrl, router, mgr, runner, gh, admin = agents(quality=True, workflow=True)
+    tid = (await mgr.create(GAME, "vellur-coder"))["id"]
+    q = mgr.quality(tid)
+    assert any(c.get("source") == "operability" and "controller alone" in c["text"] and c["level"] == "mandatory"
+               for c in q["checklist"]["criteria"])
 
 
 def xbox_facts(tests_ok=True, build_ok=True, ran=True):

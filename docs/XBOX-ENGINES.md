@@ -94,7 +94,7 @@ during this work).
 | Runtime diagnostics, FPS | overlay: FPS (+5 s minimum), frame/physics ms, draw calls, renderer, adapter, native status, controller, audio, save; `user://diagnostics.json` every 5 s | tests: keys present, file written |
 | Pause menu | Menu: resume, reset, repair, diagnostics, save | test: pauses and resumes |
 
-Results in the development container: `nova-xbox test` **37/37 checks passed** (Godot 3.6 headless, native library
+Results in the development container: `nova-xbox test` **42/42 checks passed** (Godot 3.6 headless, native library
 loaded); `nova-xbox build` **packaged** `ProvingGround_1.0.0.2_x64.msix` (16.1 MB, 8.5 s): native DLL audit passed
 (x64, AppContainer, NX, ASLR, only `api-ms-win-*` imports); `godot.uwp.exe`, `libEGL.dll`, `libGLESv2.dll` and
 `nova_native.dll` audits passed; openappx validate/pack/inspect passed; signed with an openappx test certificate and
@@ -116,6 +116,16 @@ software renderer's, meaningless for the console):
 4. Read the overlay (View button) and report: the `renderer` line (GLES3 or GLES2 + adapter), the `deformation:` line
    (native or the fallback reason), the controller name, FPS. Drive, crash, hold X to repair, press Menu.
 5. Only then confirm "Hardware verified" on the build. That single confirmation upgrades the registry.
+
+**First result on the owner's Xbox Series X (2026-12-05, owner's photo of the TV):** a Godot 3.6 game built by NOVA
+(TinyBox, request #46, built from the request's workspace) installed through the relay and launched: its 3D main menu
+rendered correctly. The controller did nothing in the menu. Cause: no button had focus, and Godot's buttons follow
+the D-pad/A only when one has focus. Since then Xbox requests carry a mandatory NOVA criterion (menus work with the
+controller alone, proven by a headless test that presses controller buttons), the `nova-xbox-game` skill explains
+focus and how to test it, and PROVING GROUND tests its pause menu that way. The first deploy also failed once with
+"device certificate does not match": the console was still changing its Device Portal certificate after the switch to
+Developer Mode; approving the new certificate in Settings → Xbox console and deploying again worked. Nothing is
+marked hardware-verified until the owner confirms a build.
 
 What can fail and what it would mean: an install error naming `Microsoft.VCLibs.140.00` → the framework is missing on
 the console (send its .appx with the package, a relay change); a black screen or immediate exit → ANGLE/Godot UWP issue
