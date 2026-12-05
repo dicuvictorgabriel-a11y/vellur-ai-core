@@ -136,6 +136,9 @@ PROFILES: dict[str, dict[str, Any]] = {
     "review": {"label": "Review agent", "model": "vellur-max",
                "brief": "Review the code and report findings ordered by severity in REVIEW.md. Do not change files."},
 }
+# Profiles that may add REA analysis when the owner names an authorized target (porting a game they may analyse:
+# study the original first, then build an original native version; docs/GAMECRAFT.md).
+REA_COMPOSABLE = {"xbox"}
 TYPE_PROFILE = {"development": "development", "bug": "development", "feature": "development", "design": "creative",
                 "research": "research", "infrastructure": "infrastructure", "3d": "3d", "creative": "creative",
                 "general": "development", "analysis": "analysis", "xbox": "xbox"}
@@ -341,10 +344,11 @@ class Tickets:
     def _tool_spec(self, row: dict) -> dict:
         opts = json.loads(row.get("options") or "{}")
         profile = PROFILES.get(row["profile"], {})
-        if not profile.get("tools"):
+        tools = list(profile.get("tools") or opts.get("tools") or [])
+        if not tools:
             return {}
         a = opts.get("analysis") or {}
-        return {"tools": list(profile["tools"]), "tool_options": {"rea": {"web": bool(a.get("web"))}}, "analysis": a}
+        return {"tools": tools, "tool_options": {"rea": {"web": bool(a.get("web"))}}, "analysis": a}
 
     async def _start(self, tid: int, prompt: str, mode: str, attachments: list[str], visual: bool) -> dict:
         row = self._row(tid)
@@ -377,7 +381,10 @@ class Tickets:
         repo = str(body.get("repo") or "").strip()
         title = str(body.get("title") or "").strip()[:120] or _title_from(description)
         options: dict[str, Any] = {}
-        if PROFILES[profile].get("tools"):
+        composed = profile in REA_COMPOSABLE and bool(str(body.get("analysis_target") or "").strip())
+        if composed:
+            options["tools"] = ["rea"]
+        if PROFILES[profile].get("tools") or composed:
             target = str(body.get("analysis_target") or "").strip()
             if not 1 <= len(target) <= 600:
                 raise TicketError("invalid", "name the target to analyse (URL, uploaded file or path)")

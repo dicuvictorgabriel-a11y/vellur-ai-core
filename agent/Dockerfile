@@ -84,9 +84,14 @@ RUN ( apt-get update && apt-get install -y --no-install-recommends python3-venv 
  && useradd -m -u 10002 -s /bin/bash agent \
  && mkdir -p /work && chown agent:agent /work
 COPY xbox/engines/godot3/engine.json xbox/engines/godot3/fetch.py /tmp/godot3/
+# The rendered playtest (`nova-xbox playtest`, docs/GAMECRAFT.md) plays the game with Godot's X11 runtime of the same
+# release under Xvfb with Mesa's software renderer (llvmpipe). Nothing is exposed; the virtual display lives per run.
 RUN if [ "$AGENT_XBOX" = "1" ] && [ "$AGENT_GODOT" = "1" ]; then \
       ( python3 /tmp/godot3/fetch.py /opt/godot && /opt/godot/godot --version ) \
-      || { rm -rf /opt/godot; echo "WARNING: Godot not installed; godot3 Xbox games will be unavailable"; }; fi \
+      || { rm -rf /opt/godot; echo "WARNING: Godot not installed; godot3 Xbox games will be unavailable"; }; \
+      ( apt-get update && apt-get install -y --no-install-recommends xvfb xauth libgl1 libglx-mesa0 libgl1-mesa-dri \
+          libxcursor1 libxinerama1 libxrandr2 libxi6 libxext6 && rm -rf /var/lib/apt/lists/* ) \
+      || echo "WARNING: virtual display not installed; rendered playtests will be unavailable"; fi \
  && rm -rf /tmp/godot3 && { chmod -R a+rX /opt/godot 2>/dev/null || true; }
 COPY runner.py /usr/local/bin/vellur-runner.py
 COPY vellur-screenshot /usr/local/bin/vellur-screenshot
@@ -94,6 +99,8 @@ COPY vellur-image /usr/local/bin/vellur-image
 COPY nova-rea-mcp /usr/local/bin/nova-rea-mcp
 COPY nova-browser-check /usr/local/bin/nova-browser-check
 COPY nova-xbox /usr/local/bin/nova-xbox
+# nova-assets reads the curated CC0 index from /usr/local/share/nova/xbox/assets (copied with xbox/ below).
+COPY nova-assets /usr/local/bin/nova-assets
 COPY xbox /usr/local/share/nova/xbox
 COPY skills /usr/local/share/nova/skills
 USER 10002

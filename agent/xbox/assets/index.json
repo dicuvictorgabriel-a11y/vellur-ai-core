@@ -1,0 +1,210 @@
+{
+  "version": 1,
+  "policy": "CC0 first. Every pack here was downloaded, hashed (SHA-256 of the exact archive) and its licence read from the licence file inside the archive (or, where the archive has none, from the download page). Use a pack only through `nova-assets fetch`/`import`, which verify the hash and write assets.lock.json + CREDITS.md in the game. Packs under `rejected` must not be used. Online sources (Poly Haven, ambientCG) are CC0 by their own terms; their files are verified against the source's published MD5 or recorded with the SHA-256 seen at download.",
+  "packs": [
+    {
+      "id": "quaternius-scifi-megakit",
+      "title": "Modular SciFi MegaKit (Standard)",
+      "author": "Quaternius",
+      "licence": "CC0-1.0",
+      "licence_file": "Modular SciFi MegaKit[Standard]/License_Standard.txt",
+      "url": "https://opengameart.org/sites/default/files/modular_scifi_megakitstandard.zip",
+      "sha256": "4ca9acbc7a13e7baa48e24c4853b779889b7ab21587004c36668826e705c8a10",
+      "bytes": 48563245,
+      "root": "Modular SciFi MegaKit[Standard]/glTF/",
+      "formats": ["gltf", "png"],
+      "godot3": "ready: glTF 2.0 with external .bin and 2048 px PBR textures (shared T_*.png). Godot 3 renders metallic=1 black without reflection probes: lower metallic at runtime (gamecraft lib assets.gd tame_materials). Resize textures to 1024 for the Xbox package size.",
+      "kinds": ["environment", "modular", "walls", "floors", "props", "doors", "columns", "decals", "textures", "aliens"],
+      "tags": ["sci-fi", "scifi", "arena", "corridor", "space station", "interior", "pbr", "crate", "barrel", "computer", "vent", "light", "rail", "stairs", "ramp", "door", "pipes", "fan", "chest", "monster", "alien"],
+      "contents": {
+        "Walls": "84 modules: Wall*/ShortWall*/Top*/Bottom* straight + inner/outer corners (Astra, Band, Window, MetalPlates, DarkMetal, Triangles …)",
+        "Platforms": "38: Platform_* tiles (metal, plates, rails, ramps, stairs, windows, curves), Door_* and frames",
+        "Props": "29: Prop_Crate3/4, Prop_Barrel_Large, Prop_Computer, Prop_Chest (animated: Chest_Open/Close), Prop_Fan_Small (animated), Prop_Light_*, Prop_Vent_*, Prop_Rail_*, Prop_Cable_*",
+        "Columns": "8: Column_Astra, Column_Pipes, Column_Round, Column_MetalSupport …",
+        "Decals": "29 floor/wall decals (numbers, letters, lines, logos)",
+        "Aliens": "3 rigged creatures with an Alien_Idle clip only (no walk/attack)",
+        "textures": "T_Trim_01/02, T_PaddedWall, T_Platform … (BaseColor, Normal, ORM: AO=R, roughness=G, metallic=B)"
+      },
+      "animated": {"Props/Prop_Chest.gltf": ["Chest_Open", "Chest_Close", "Chest_Idle_Open", "Chest_Idle_Closed"], "Props/Prop_Fan_Small.gltf": ["Fan_Idle"], "Aliens/Alien_Cyclop.gltf": ["Alien_Idle"]},
+      "proven_in": ["nexus 0.3 (arena floor, walls, props, triplanar block textures)"]
+    },
+    {
+      "id": "quaternius-space-kit",
+      "title": "Ultimate Space Kit (GLB)",
+      "author": "Quaternius",
+      "licence": "CC0-1.0",
+      "licence_file": null,
+      "licence_evidence": "The archive has no licence file; the OpenGameArt download page lists the licence as CC0 (checked when the pack was added).",
+      "url": "https://opengameart.org/sites/default/files/ultimate_space_kit-glb.zip",
+      "sha256": "61ee5a5199d1abe419bb15ca580ab047449c3c4500b73962d4be01faa11bf8a0",
+      "bytes": 5785836,
+      "root": "",
+      "formats": ["glb"],
+      "godot3": "ready: self-contained GLB (vertex colours / small atlases). Rigged characters import with an AnimationPlayer; clip names are 'CharacterArmature|Run' style, so match by suffix. Locomotion clips import without loop: set loop on Idle/Run/Walk.",
+      "kinds": ["characters", "enemies", "rigged", "animated", "pickups", "buildings", "nature", "planets", "vehicles"],
+      "tags": ["sci-fi", "space", "robot", "mech", "astronaut", "enemy", "monster", "flying", "health", "ammo", "key card", "pickup", "crate", "base", "dome", "rover", "spaceship", "planet", "rock", "low poly"],
+      "contents": {
+        "characters": "Astronaut (3 colour variants), Mech (4 variants), Enemy Large, Enemy Small, Enemy Flying — all rigged",
+        "pickups": "Pickup Health, Bullets Pickup, Pickup Thunder, Pickup Crate, Pickup Key Card, Pickup Jar, Pickup Sphere",
+        "world": "Base Large, Building L, Geodesic Dome, House *, Connector, Metal Support, planets, rocks, bushes, grass, rovers, spaceships"
+      },
+      "animated": {
+        "Mech.glb": ["Idle", "Run", "Shoot_Big", "Shoot_Small", "HitRecieve_1", "HitRecieve_2", "Death", "Jump", "Kick", "Pickup", "Hello", "Dance"],
+        "Enemy Large.glb": ["Idle", "Walk", "Run", "Weapon", "Punch", "HitReact", "Death", "Jump", "Duck", "Wave"],
+        "Enemy Small.glb": ["Flying_Idle", "Fast_Flying", "Headbutt", "Punch", "HitReact", "Death"],
+        "Enemy Flying.glb": ["Flying_Idle", "Fast_Flying", "Headbutt", "Punch", "HitReact", "Death"],
+        "Astronaut.glb": ["Idle", "Idle_Gun", "Walk", "Run", "Run_Gun", "Run_Gun_Shoot", "HitReact", "Death", "Jump", "Duck", "Punch"]
+      },
+      "proven_in": ["nexus 0.3 (Mech and Enemy Large as bots; health/ammo/armour pickups)"]
+    },
+    {
+      "id": "kenney-blaster-kit",
+      "title": "Blaster Kit 2.1",
+      "author": "Kenney",
+      "licence": "CC0-1.0",
+      "licence_file": "License.txt",
+      "url": "https://opengameart.org/sites/default/files/kenney_blaster-kit_2.1.zip",
+      "sha256": "91e3093e95427d59625e7e2ce2d0399b861600160fd0b4ada7714796b67cea8c",
+      "bytes": 1724676,
+      "root": "Models/GLB format/",
+      "formats": ["glb", "png"],
+      "godot3": "ready: GLB referencing Textures/colormap.png (copy it next to the models: `nova-assets import` does). Guns point along -Z; about 0.5 m long; good first-person viewmodels.",
+      "kinds": ["weapons", "viewmodels", "attachments", "crates", "targets"],
+      "tags": ["gun", "blaster", "pistol", "rifle", "weapon", "fps", "viewmodel", "scope", "silencer", "grenade", "clip", "magazine", "target", "crate", "toy"],
+      "contents": {
+        "weapons": "blaster-a … blaster-r (18 guns)",
+        "attachments": "scope-small, scope-large-a/b, silencer-small/larger, clip-small/large",
+        "other": "grenade-a/b, bullet-foam*, crate-small/medium/wide (animated open/close), target-* (with fragments), smoke"
+      },
+      "animated": {"crate-medium.glb": ["open", "close", "open-close"]},
+      "proven_in": ["nexus 0.3 (viewmodels blaster-a/j/n/q)"]
+    },
+    {
+      "id": "kenney-scifi-sounds",
+      "title": "Sci-Fi Sounds 1.0",
+      "author": "Kenney",
+      "licence": "CC0-1.0",
+      "licence_file": "License.txt",
+      "url": "https://opengameart.org/sites/default/files/sci-fi_sounds.zip",
+      "sha256": "119340f351a5098ad814f78719438c0da355a9ce8a4c8a3af6a8d48aa3d49e04",
+      "bytes": 5875104,
+      "root": "Audio/",
+      "formats": ["ogg"],
+      "godot3": "ready: Ogg Vorbis. Godot 3 imports Ogg with loop ON: one-shot players never emit `finished` and leak unless loop is turned off (gamecraft lib fx.gd one_shot). Keep loop on only for hums/engines.",
+      "kinds": ["audio", "sfx"],
+      "tags": ["laser", "shot", "gun", "impact", "explosion", "force field", "shield", "door", "computer", "engine", "hum", "ambient", "thruster", "slime", "space", "ui"],
+      "contents": {
+        "audio": "73 sounds: laserSmall/laserLarge/laserRetro_*, impactMetal_*, explosionCrunch_*, lowFrequency_explosion_*, forceField_*, doorOpen/doorClose_*, computerNoise_*, engineCircular_*, spaceEngine*, thrusterFire_*, slime_*"
+      },
+      "proven_in": ["nexus 0.3 (weapon, impact, explosion, pickup and ambient sounds)"]
+    },
+    {
+      "id": "kenney-starter-kit-fps",
+      "title": "Starter Kit FPS (assets only)",
+      "author": "Kenney",
+      "licence": "CC0-1.0",
+      "licence_file": "README.md",
+      "licence_evidence": "README.md at the pinned commit: \"Assets included in this package (2D sprites, 3D models and sound effects) are CC0 licensed\". The kit's code is MIT and is not imported: `include` lists the asset folders only.",
+      "url": "https://github.com/KenneyNL/starter-kit-fps/tree/185fd2326d74a5cf858cffc616f87cf9696f9cc0",
+      "git": "https://github.com/KenneyNL/starter-kit-fps",
+      "commit": "185fd2326d74a5cf858cffc616f87cf9696f9cc0",
+      "include": ["sounds/", "sprites/", "models/"],
+      "bytes": 4403384,
+      "root": "",
+      "formats": ["glb", "png", "ogg"],
+      "godot3": "ready: the project targets Godot 4, but the assets are plain GLB/PNG/OGG and import in Godot 3.6 (proven in NEXUS 0.3). Ogg loop is on by default in Godot 3 (see lesson ogg-loop-leak).",
+      "kinds": ["audio", "sfx", "ui", "sprites", "weapons", "enemies", "environment"],
+      "tags": ["fps", "shooter", "crosshair", "hit marker", "muzzle flash", "burst", "shadow", "footsteps", "walking", "jump", "land", "blaster", "enemy", "flying", "drone", "skybox", "platform", "grass", "wall"],
+      "contents": {
+        "sounds": "blaster, blaster_repeater, enemy_attack, enemy_hurt, enemy_destroy, jump_a/b/c, land, walking, weapon_change",
+        "sprites": "crosshair, crosshair-repeater, hit (hit marker), burst (muzzle flash), blob_shadow, skybox",
+        "models": "blaster, blaster-repeater, enemy-flying, platform, platform-large-grass, wall-low, wall-high, grass, cloud (+ Textures/colormap.png)"
+      },
+      "proven_in": ["nexus 0.3 (crosshair, hit marker, burst, footsteps, jump/land, enemy sounds)"]
+    },
+    {
+      "id": "quaternius-animated-mechs",
+      "title": "Animated Mech Pack (March 2021)",
+      "author": "Quaternius",
+      "licence": "CC0-1.0",
+      "licence_file": "Animated Mech Pack - March 2021/License.txt",
+      "url": "https://opengameart.org/sites/default/files/animated_mech_pack_-_march_2021.zip",
+      "sha256": "14102eade586a04191fc96a4bf52bc511b91d3e90d76a87e8e621095b8d0ea26",
+      "bytes": 26379703,
+      "root": "Animated Mech Pack - March 2021/FBX/",
+      "formats": ["fbx", "obj", "blend", "png"],
+      "godot3": "needs conversion: FBX/OBJ/Blend only. Godot 3.6's FBX importer is not verified with this pack; convert to glTF with Blender when it is available, otherwise prefer quaternius-space-kit (already GLB).",
+      "kinds": ["characters", "enemies", "rigged", "animated", "mechs"],
+      "tags": ["mech", "robot", "walker", "enemy", "sci-fi"],
+      "contents": {"characters": "George, Leela, Mike, Stan (rigged, animated mechs) + textures"},
+      "proven_in": []
+    },
+    {
+      "id": "quaternius-animated-robot",
+      "title": "Animated Robot (Oct 2018)",
+      "author": "Quaternius",
+      "licence": "CC0-1.0",
+      "licence_file": "Animated Robot - Oct 2018/License.txt",
+      "url": "https://opengameart.org/sites/default/files/Animated%20Robot%20-%20Oct%202018.zip",
+      "sha256": "5128d2cf906835895b931f6c1e764296ba2e01d3a30d809035fc6c1ee8a1c1ee",
+      "bytes": 7015900,
+      "root": "Animated Robot - Oct 2018/FBX/",
+      "formats": ["fbx", "obj", "blend"],
+      "godot3": "needs conversion: FBX/OBJ/Blend only (see quaternius-animated-mechs).",
+      "kinds": ["characters", "rigged", "animated"],
+      "tags": ["robot", "character", "low poly"],
+      "contents": {"characters": "Robot (one rigged, animated robot)"},
+      "proven_in": []
+    },
+    {
+      "id": "quaternius-modular-scifi-2021",
+      "title": "Ultimate Modular Sci-Fi (Feb 2021)",
+      "author": "Quaternius",
+      "licence": "CC0-1.0",
+      "licence_file": "Ultimate Modular Sci-Fi - Feb 2021/License.txt",
+      "url": "https://opengameart.org/sites/default/files/ultimate_modular_sci-fi_-_feb_2021.zip",
+      "sha256": "65bc932f0cf00831df6d5094e115fc049f632d7ba8494b4a37eefba59ed40b43",
+      "bytes": 10534387,
+      "root": "Ultimate Modular Sci-Fi - Feb 2021/FBX/",
+      "formats": ["fbx", "obj", "blend"],
+      "godot3": "needs conversion: FBX/OBJ/Blend only. OBJ (static meshes with .mtl colours) imports in Godot 3 as a Mesh resource without conversion.",
+      "kinds": ["environment", "modular", "walls", "floors", "props", "doors"],
+      "tags": ["sci-fi", "corridor", "floor tile", "roof", "wall", "window", "door", "teleporter", "computer", "crate", "pod", "shelf", "pipes", "column"],
+      "contents": {
+        "tiles": "FloorTile_*, RoofTile_*, Column_*",
+        "walls": "Wall_1…5, Window/LongWindow/ThreeWindows/SmallWindows walls, door walls",
+        "props": "Props_Crate, Props_Computer, Props_Teleporter_1/2, Props_Pod, Props_Shelf, Props_Capsule, Props_Vessel …",
+        "details": "26 Details_* (vents, pipes, plates)"
+      },
+      "proven_in": []
+    }
+  ],
+  "online": [
+    {
+      "source": "polyhaven",
+      "title": "Poly Haven",
+      "licence": "CC0-1.0",
+      "licence_evidence": "https://polyhaven.com/license — all assets are CC0.",
+      "api": "https://api.polyhaven.com",
+      "kinds": ["models", "textures", "hdris"],
+      "godot3": "models: glTF + jpg textures per resolution (fetch 1k for the Xbox). Realistic style (scanned props, furniture, rocks); texel density is high, triangle counts can be large: check polycount in search results."
+    },
+    {
+      "source": "ambientcg",
+      "title": "ambientCG",
+      "licence": "CC0-1.0",
+      "licence_evidence": "https://docs.ambientcg.com/license/ — all assets are CC0.",
+      "api": "https://ambientcg.com/api/v2/full_json",
+      "kinds": ["materials"],
+      "godot3": "PBR material zips (Color, NormalGL, Roughness, Metalness, AmbientOcclusion jpg). Use NormalGL in Godot. Fetch 1K-JPG."
+    }
+  ],
+  "rejected": [
+    {
+      "url": "https://opengameart.org/sites/default/files/FPS%20Pack_0.zip",
+      "sha256": "1af9e37e9852dea6bb5e1db8b93a057e067e740083a5ba48e6bb13fc8d19ccaf",
+      "what": "FPS Pack (P90, Pistol, Revolver, Rifle, Shotgun, SniperRifle; FBX/OBJ/Blend)",
+      "reason": "no licence file in the archive and the licence could not be confirmed; do not use"
+    }
+  ]
+}

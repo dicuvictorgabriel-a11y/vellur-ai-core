@@ -23,6 +23,7 @@ import httpx
 from .attachments import AttachmentStore
 from .config import ROLES
 from . import engines as engine_registry
+from . import gamecraft
 from . import quality as qa
 from . import workflow as wfi
 from .lifecycle import Controller
@@ -512,6 +513,7 @@ class AgentManager:
         from .knowledge import RELEASE_RECORDS
         for source, record in RELEASE_RECORDS:
             self.knowledge.ensure(source, record)
+        gamecraft.seed(self.knowledge)            # game-development lessons as Known Issues (app/gamecraft.py)
 
     # ── helpers ─────────────────────────────────────────────────────────────────────────────────
     def available(self) -> tuple:
@@ -777,6 +779,8 @@ class AgentManager:
         text = wfi.prompt_section(w)
         if w.get("class") == "xbox_game":     # the Game Engine Registry with NOVA's live evidence (app/engines.py)
             text += "\n" + engine_registry.prompt_summary(self.db)
+            row = self.db.one("SELECT prompt FROM tasks WHERE id=?", (tid,)) or {}
+            text += "\n" + gamecraft.prompt_section(row.get("prompt") or "", self.knowledge)   # catalog + lessons
         return text
 
     async def _verify(self, tid: int, run: int, report: dict) -> None:

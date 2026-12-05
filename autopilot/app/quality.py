@@ -197,6 +197,10 @@ def _xbox_checks(xf: Optional[dict]) -> list:
     else:
         out.append(_check("xbox_tests", "Headless gameplay tests (run by NOVA)", "missing",
                           t.get("detail") or "the game has no headless tests"))
+    if "playtest" in xf:
+        out.extend(_playtest_checks(xf.get("playtest") or {}))
+    if "assets" in xf:
+        out.extend(_asset_checks(xf.get("assets") or {}, xf.get("playtest")))
     b = xf.get("build") or {}
     stage = b.get("stage", "")
     compiled = b.get("ok") or stage in ("audit", "package")
@@ -211,6 +215,57 @@ def _xbox_checks(xf: Optional[dict]) -> list:
                           f"{xf.get('package')} · {b.get('version')} · {b.get('package_bytes', 0) // 1024} KiB (unsigned)"
                           if b.get("ok") else f"{b.get('error', '')}"))
     return out
+
+
+def visual_summary(scenes: list) -> dict:
+    """Scene facts from the rendered playtest (nova_playtest.gd) → what the game draws. Largest value per field."""
+    keys = ("meshes", "imported_meshes", "primitive_meshes", "textured_materials", "skeletons", "animations_playing",
+            "lights", "shadow_lights", "particles", "audio_playing")
+    agg = {k: max([int((sc or {}).get(k) or 0) for sc in scenes] or [0]) for k in keys}
+    agg["greybox"] = agg["imported_meshes"] == 0 and agg["textured_materials"] == 0
+    return agg
+
+
+def _playtest_checks(pt: dict) -> list:
+    """Game Quality Engine (docs/GAMECRAFT.md). Functional playability: the game was played with a virtual controller
+    under Xvfb (software renderer) and its expectations held, no frame was blank and no script error was logged.
+    Visual completeness is advisory: it counts what the scene draws (imported models, textures, rigs, animations,
+    lights); it can flag a greybox, never judge art. Neither proves anything about the console."""
+    label = "Rendered playtest (virtual controller, software renderer)"
+    if not pt.get("ran"):
+        if pt.get("ok") is False:
+            return [_check("xbox_playtest", label, "failed", f"{pt.get('stage', 'playtest')}: {pt.get('error') or ''}")]
+        return [_check("xbox_playtest", label, "unavailable", pt.get("detail") or pt.get("error") or "the playtest did not run")]
+    scen = pt.get("scenarios") or []
+    probs = [f"{sc.get('scenario')}: {p}" for sc in scen for p in (sc.get("problems") or [])]
+    exp = [e for sc in scen for e in (sc.get("expects") or [])]
+    passed = sum(1 for e in exp if str(e).startswith("PASS"))
+    kind = "NOVA's default smoke run" if pt.get("default") else f"{len(scen)} scenario(s)"
+    out = [_check("xbox_playtest", label, "failed" if probs or not scen else "passed",
+                  "; ".join(probs[:5]) if probs else f"{kind}, {passed}/{len(exp)} expectations, frames not blank, no script errors")]
+    v = visual_summary([sc.get("scene") for sc in scen])
+    facts = (f"{v['imported_meshes']} imported / {v['primitive_meshes']} primitive meshes, {v['textured_materials']} textured "
+             f"materials, {v['skeletons']} rigs, {v['animations_playing']} animations playing, {v['lights']} lights")
+    out.append(_check("xbox_visual", "Visual completeness (advisory)", "warning" if v["greybox"] else "passed",
+                      ("greybox: only engine primitives and flat colours; " if v["greybox"] else "") + facts, mandatory=False))
+    return out
+
+
+def _asset_checks(a: dict, pt: Optional[dict]) -> list:
+    """Asset licences (docs/GAMECRAFT.md): with an assets.lock.json, `nova-assets check` must pass (mandatory). Without
+    one, a game whose playtest draws imported models gets an advisory warning: their licences are not traced."""
+    label = "Third-party assets: ledger, hashes, licences, credits"
+    if a.get("ran"):
+        probs = a.get("problems") or ([a["error"]] if a.get("error") else [])
+        detail = ("; ".join(probs[:4]) if probs else
+                  f"{a.get('files')} files from {len(a.get('sources') or [])} source(s), licences {', '.join(a.get('licences') or [])}, "
+                  "CREDITS.md current" + (f"; {a['warnings'][0]}" if a.get("warnings") else ""))
+        return [_check("xbox_assets", label, "failed" if probs or a.get("ok") is False else "passed", detail)]
+    imported = visual_summary([sc.get("scene") for sc in (pt or {}).get("scenarios") or []])["imported_meshes"]
+    if imported and not a.get("unavailable"):
+        return [_check("xbox_assets", label, "warning", f"the game draws {imported} imported meshes but has no assets.lock.json: "
+                       "import third-party files with nova-assets so their source and licence are recorded", mandatory=False)]
+    return []
 
 
 def _check(cid: str, label: str, status: str, detail: str = "", mandatory: bool = True) -> dict:

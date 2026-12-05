@@ -1,0 +1,214 @@
+{
+  "version": 1,
+  "about": "NOVA Game Development Intelligence for Godot 3.6 Xbox games (docs/GAMECRAFT.md). `patterns` is the gameplay implementation catalog: reusable techniques with the file that implements them in the nova-gamecraft skill (agent/skills/nova-gamecraft/lib/) and how to verify them. `lessons` are engine and platform pitfalls NOVA verified while building games; they are seeded into NOVA Knowledge (namespace Known Issues, tag gamecraft) so the owner can edit them and new ones persist. app/gamecraft.py picks the relevant entries for each Xbox request. An identical copy lives in docs/intelligence/.",
+  "patterns": [
+    {
+      "id": "fps-controller",
+      "title": "First-person controller (KinematicBody) with controller look, jump, crouch",
+      "keywords": ["fps", "first-person", "first person", "shooter", "walk", "move", "look", "jump", "crouch", "camera"],
+      "how": "KinematicBody + child Camera; left stick (JOY_AXIS_0/1, radial deadzone) moves relative to yaw, right stick (JOY_AXIS_2/3) turns with a response curve; move_and_slide(velocity, Vector3.UP) with gravity; A jumps when is_on_floor(), B toggles crouch (lower camera and capsule). Read input in _physics_process.",
+      "verify": "headless test: inject JOY_AXIS_1 = -1 for 30 frames and assert the player moved forward; walls stop it; playtest expectation on the player's position",
+      "proven_in": "nexus 0.3 (game/scripts/player.gd)"
+    },
+    {
+      "id": "ads-aim-assist",
+      "title": "Aim down sights on LT with wall-aware aim assist; RT fires in both modes",
+      "keywords": ["ads", "aim down sights", "aim assist", "aim", "lt", "rt", "trigger", "zoom", "sniper", "shooter", "fps"],
+      "how": "LT past a deadzone (JOY_ANALOG_L2) eases FOV to fov/ads_zoom and the viewmodel from a hip pose to a pose that puts its sight on the camera axis; sensitivity × ads_multiplier, slower movement, less sway. Snap on ADS press: candidates = live enemies within assist_cone degrees and assist_range metres, best = smallest angle, accepted only if a ray from the camera to its chest hits that enemy first (never through walls); keep the target while valid, release when occluded, let the right stick override. Rotational slowdown while the crosshair rests on a visible target. RT fires independently of LT.",
+      "verify": "tests: snap never picks an enemy behind a wall; target released when occluded; RT fires while LT held. Playtest: hold LT then RT and expect shots > 0 and fov < hip fov",
+      "proven_in": "nexus 0.3 (player.gd _pick_best / _update_assist; tests in run_tests.gd)",
+      "lib": "the main scene must hand the enemy list to the player (player.bots = bots): in NEXUS 0.2 it never did and aim assist silently did nothing in real matches"
+    },
+    {
+      "id": "viewmodel-feel",
+      "title": "Viewmodel recoil, sway, bob, weapon switch and wall pull-back",
+      "keywords": ["weapon", "gun", "viewmodel", "recoil", "sway", "bob", "switch", "shooter", "fps", "feel"],
+      "how": "The gun is a child of the camera at a hip pose. Per shot: add view kick (pitch) to a recoil debt that recovers over ~0.25 s and kick the viewmodel back; sway follows look delta (lerp), bob follows ground speed; lower and raise on switch; ray forward 0.8 m and pull the gun back near walls so it never clips.",
+      "verify": "test: one shot raises pitch, it returns within 0.5 s; each weapon has its own model",
+      "proven_in": "nexus 0.3 (player.gd)"
+    },
+    {
+      "id": "projectiles-hitscan",
+      "title": "Visible projectiles that land on the crosshair; hitscan enemies with spread",
+      "keywords": ["projectile", "bullet", "bolt", "rocket", "hitscan", "shoot", "damage", "splash", "explosion"],
+      "how": "Simulate the shot along the camera ray (so it lands where the crosshair points) but draw it from the muzzle and converge onto the ray within ~0.08 s. Raycast each physics frame between old and new position (no tunnelling). Enemy hitscan: spread grows with distance and target speed, the ray always stops at the first wall, draw a tracer.",
+      "verify": "test: a shot at a wall never damages an enemy behind it; splash falls off with distance",
+      "proven_in": "nexus 0.3 (projectile.gd, bot.gd launch_at)"
+    },
+    {
+      "id": "grid-navigation",
+      "title": "Enemy navigation around cover on a runtime-built map (AStar2D grid)",
+      "keywords": ["enemy", "enemies", "bot", "bots", "ai", "navigation", "pathfinding", "chase", "patrol", "cover", "maze"],
+      "how": "Build an AStar2D grid from the map's box obstacles inflated by the agent radius (cell ~0.45 m, 8 neighbours, no corner cutting); repath every ~0.7 s or when stuck; follow waypoints, engage with strafing at a preferred range when the player is visible. Do not rely on NavigationMeshGenerator at runtime (see lesson).",
+      "verify": "test: an enemy behind the centre block routes around it toward the player (distance gained, Run clip playing)",
+      "proven_in": "nexus 0.3 (lib/grid_nav.gd, bot.gd)",
+      "lib": "lib/grid_nav.gd"
+    },
+    {
+      "id": "rigged-enemies",
+      "title": "Rigged, animated glTF enemies with state-driven clips",
+      "keywords": ["enemy", "enemies", "robot", "monster", "character", "animated", "animation", "rig", "rigged", "zombie", "soldier"],
+      "how": "Instance the GLB, find its AnimationPlayer (search children), pick clips by suffix ('CharacterArmature|Run' → 'Run'), loop locomotion clips, play Idle/Run/Shoot/HitReact/Death from AI state with short blends. Collision is a separate box/capsule on the KinematicBody, not the mesh.",
+      "verify": "test: enemy has an AnimationPlayer, Run plays while moving, Death plays on kill; playtest scene facts show skeletons > 0",
+      "proven_in": "nexus 0.3 (bot.gd + lib/assets.gd)",
+      "lib": "lib/assets.gd"
+    },
+    {
+      "id": "hit-feedback",
+      "title": "Hit markers, damage direction, low-health tint, kill feed",
+      "keywords": ["hud", "hit marker", "damage", "health", "feedback", "crosshair", "kill"],
+      "how": "Player signals damaged(amount, from_position) and hit_confirmed(killed); the HUD flashes a red overlay (alpha bounded), rotates a wedge toward the attacker relative to camera yaw, shows a hit marker (kill variant) and a health bar; low health adds a persistent tint.",
+      "verify": "test: damage from the left points the wedge left; hitmarker visible after a hit",
+      "proven_in": "nexus 0.3 (hud.gd)"
+    },
+    {
+      "id": "effects",
+      "title": "Self-freeing effects: sparks, explosions, scorch marks, tracers, muzzle flash",
+      "keywords": ["effects", "vfx", "particles", "explosion", "sparks", "muzzle", "tracer", "decal", "fx"],
+      "how": "CPUParticles (GLES3 and GLES2 safe) with an additive unshaded material and a soft white glow texture; one_shot + a timer that frees the node; scorch quads offset along the normal with a capped list; OmniLight flash for 0.05 s.",
+      "verify": "playtest: node count does not grow without bound during combat",
+      "proven_in": "nexus 0.3 (lib/fx.gd)",
+      "lib": "lib/fx.gd"
+    },
+    {
+      "id": "one-shot-audio",
+      "title": "Positional one-shot sounds that free themselves",
+      "keywords": ["audio", "sound", "sfx", "footsteps", "music", "ambient"],
+      "how": "AudioStreamPlayer3D per event with loop turned off on a duplicated stream, queue_free on finished; footsteps as a looped player toggled by ground speed; ambient hum looped at low volume.",
+      "verify": "test/playtest: after 15 s of combat the number of AudioStreamPlayer nodes stays small",
+      "proven_in": "nexus 0.3 (lib/fx.gd one_shot, sound3d)",
+      "lib": "lib/fx.gd"
+    },
+    {
+      "id": "modular-dressing",
+      "title": "Dress a runtime map with modular kit pieces (MultiMesh) and triplanar PBR blocks",
+      "keywords": ["level", "map", "arena", "environment", "walls", "floor", "dressing", "modular", "sci-fi", "corridor", "art"],
+      "how": "Keep gameplay colliders as simple boxes from the map data; draw floors and boundary walls with MultiMeshInstance per kit piece (one draw call per piece type); give interior blocks a triplanar SpatialMaterial using the kit's BaseColor/Normal/ORM (AO=R, roughness=G, metallic=B); add props with their own simple colliders; accent lights sparingly.",
+      "verify": "test: counts of floor tiles, wall modules and props; playtest scene facts: imported meshes and textured materials > 0 (not a greybox)",
+      "proven_in": "nexus 0.3 (main.gd _build_arena, lib/assets.gd multimesh)",
+      "lib": "lib/assets.gd"
+    },
+    {
+      "id": "controller-menus",
+      "title": "Controller-first menus, pause and settings that go both ways",
+      "keywords": ["menu", "pause", "settings", "options", "ui", "title screen", "controller"],
+      "how": "grab_focus() on the first button whenever a screen opens; visible focus style; D-pad/A/B through ui_* actions; Menu pauses (get_tree().paused, the menu node in PAUSE_MODE_PROCESS); single-button settings wrap from max to min so every value can be lowered with one button.",
+      "verify": "test: inject D-pad and A and assert focus moved and Play started; playtest: Menu pauses and resumes",
+      "proven_in": "nexus 0.3 (hud.gd, settings.gd), proving-ground"
+    },
+    {
+      "id": "playtest-probes",
+      "title": "Make the game observable to NOVA's rendered playtest",
+      "keywords": ["playtest", "test", "probe", "scenario", "verify", "qa"],
+      "how": "Put the player in group 'player' and enemies in 'enemies', give them nova_state() → Dictionary (position, health, ammo, fov, ads, shots …); add a node in group 'nova_probe' for match state. Write playtest/*.json scenarios (wait, button, stick, trigger, shot, expect) and list them in nova-xbox.json godot.playtest.",
+      "verify": "nova-xbox playtest passes with every expectation and no blank frame",
+      "proven_in": "nexus 0.3 (playtest/combat.json, 12 expectations)"
+    },
+    {
+      "id": "pickups-spawns",
+      "title": "Pickups, respawn and spawn protection",
+      "keywords": ["pickup", "health", "ammo", "armor", "armour", "respawn", "spawn", "powerup"],
+      "how": "Area with a model that bobs and spins plus an additive ring; on body_entered apply and hide for a respawn time. After the player spawns, enemies hold fire for ~2 s (spawn_protected()) so a match never starts with a death.",
+      "verify": "test: walking into a health pickup raises health and hides it; enemies do not shoot during protection",
+      "proven_in": "nexus 0.3 (pickup.gd, player.gd spawn_protected)"
+    }
+  ],
+  "lessons": [
+    {
+      "id": "navmesh-bake-editor-only",
+      "title": "Godot 3: runtime navmesh baking returns nothing in exported games",
+      "tags": "godot3,navigation,navmesh,enemies,ai,pathfinding",
+      "critical": false,
+      "body": "NavigationMeshGenerator.bake() is editor-only in Godot 3.x: in export templates (and the headless runtime) it produces 0 polygons, so Navigation.get_simple_path returns an empty path and enemies stand still. Maps built at runtime need grid navigation with AStar2D/AStar (nova-gamecraft lib/grid_nav.gd) or a navmesh baked in the editor and saved in the scene.",
+      "evidence": "verified while building NEXUS 0.3 (2026-12-05): bake() → 0 polygons with Godot 3.6 headless"
+    },
+    {
+      "id": "ogg-loop-leak",
+      "title": "Godot 3: imported Ogg files loop by default; one-shot players leak",
+      "tags": "godot3,audio,sound,ogg,leak,performance",
+      "critical": true,
+      "body": "Godot 3 imports .ogg with loop = true. An AudioStreamPlayer(3D) for a one-shot sound never emits `finished`, so code that frees it on finished leaks a playing node per shot (33 still playing after 15 s of combat in NEXUS 0.2). Duplicate the stream and set loop = false (AudioStreamOGGVorbis.loop), or set loop off in the .import file; keep looping only for hums and engines.",
+      "evidence": "verified in NEXUS 0.3 (lib/fx.gd one_shot)"
+    },
+    {
+      "id": "metallic-black",
+      "title": "Godot 3: metallic glTF materials render black without reflection probes",
+      "tags": "godot3,rendering,gltf,materials,metallic,pbr,art",
+      "critical": true,
+      "body": "Kits exported with metallicFactor = 1 look black or very dark in Godot 3's forward renderer unless a ReflectionProbe or a sky radiance covers them. Lower metallic (×0.35) and clamp roughness ≥ 0.35 at runtime on imported materials (nova-gamecraft lib/assets.gd tame_materials), or add a ReflectionProbe per room.",
+      "evidence": "verified in NEXUS 0.3 with the Quaternius Modular SciFi MegaKit"
+    },
+    {
+      "id": "gdscript3-inference",
+      "title": "GDScript 3: `:=` cannot infer from lerp(), Variant returns or untyped calls",
+      "tags": "godot3,gdscript,script error,parse error,typing",
+      "critical": true,
+      "body": "In Godot 3, `var x := lerp(a, b, t)` fails to parse (lerp returns Variant) and a function declared `-> AnimationPlayer` that returns an untyped Node var is a parse error. A parse error in one script stops the headless tests (they hang or fail to load). Use explicit types (`var x: float = lerp(...)`) or plain `var x = ...`, and leave helper return types untyped when they return Variant.",
+      "evidence": "hit three times while building NEXUS 0.3"
+    },
+    {
+      "id": "godot4-api-confusion",
+      "title": "Godot 3 vs 4 APIs: write Godot 3 code",
+      "tags": "godot3,gdscript,api,godot4",
+      "critical": true,
+      "body": "The engine is Godot 3.6. Godot 4 names do not exist and fail at parse or run time: use Spatial (not Node3D), KinematicBody + move_and_slide(velocity, up) (not CharacterBody3D), yield (not await), export var (not @export), onready var (not @onready), PoolVector3Array, Control.get_focus_owner() (not Viewport.gui_get_focus_owner), connect(\"signal\", obj, \"method\"), instance() (not instantiate()), rand_range (not randf_range).",
+      "evidence": "NOVA's playtest adapter hit gui_get_focus_owner (Godot 4) on 2026-12-05"
+    },
+    {
+      "id": "aim-list-wiring",
+      "title": "Systems that need a list of targets must be wired in the real scene, not only in tests",
+      "tags": "gameplay,aim assist,wiring,tests,shooter",
+      "critical": false,
+      "body": "NEXUS 0.2 had aim assist that passed its tests (which passed the enemy list explicitly) but never worked in a match because main.gd never assigned player.bots. Add a test that loads the real main scene and asserts the wiring (player.bots.size() == enemies), and prefer groups (get_tree().get_nodes_in_group(\"enemies\")) over hand-passed lists.",
+      "evidence": "fixed in NEXUS 0.3; covered by a test"
+    },
+    {
+      "id": "capsule-axis",
+      "title": "Godot 3: CapsuleMesh and CapsuleShape lie along Z",
+      "tags": "godot3,physics,mesh,capsule,collision",
+      "critical": false,
+      "body": "In Godot 3 capsules are aligned to the Z axis (Godot 4: Y). Rotate the CollisionShape 90° around X for a standing character, or point -Z along the velocity for a bolt (looking_at).",
+      "evidence": "NEXUS 0.3 projectile.gd"
+    },
+    {
+      "id": "headless-input-flush",
+      "title": "Headless tests: flush buffered input and wait for layout before pressing",
+      "tags": "godot3,tests,input,menu,controller,headless",
+      "critical": false,
+      "body": "Godot buffers input events: after Input.parse_input_event(e) call Input.flush_buffered_events(), and wait two frames after a menu opens before the first press (containers lay out first). Send pressed then released events for buttons.",
+      "evidence": "PROVING GROUND tests (2026-12-05)"
+    },
+    {
+      "id": "autoload-in-script-tests",
+      "title": "Autoloads do not exist in `--script` test runs",
+      "tags": "godot3,tests,autoload,singleton",
+      "critical": false,
+      "body": "Tests run with `godot --script res://tests/run_tests.gd` do not create autoload singletons. Code the tests load must preload its dependencies instead of referring to an autoload by name.",
+      "evidence": "NOVA Xbox engine work (docs/XBOX-ENGINES.md)"
+    },
+    {
+      "id": "difficulty-balance",
+      "title": "Enemy balance: reaction time, spread and spawn protection decide whether a shooter is playable",
+      "tags": "gameplay,balance,difficulty,enemies,shooter,ai",
+      "critical": false,
+      "body": "With instant, accurate enemies the player died in ~6 s. Playable defaults from NEXUS 0.3: reaction time ~0.7 s after first sight, damage 4.5 per hit, fire interval ~1.5 s, spread 0.035 × distance + 0.08 × target speed, 2 s spawn protection. Measure with the playtest (player still alive after the combat segment) instead of guessing.",
+      "evidence": "tuned with NOVA's rendered playtest while building NEXUS 0.3"
+    },
+    {
+      "id": "package-size",
+      "title": "Keep the Xbox package small: resize textures and import only used files",
+      "tags": "xbox,package,size,textures,assets,release",
+      "critical": false,
+      "body": "A full asset kit in the repository made the .msix too large for the release upload. Import only the files the game uses (nova-assets import FILE…), resize 2048 px textures to 1024 (record it: nova-assets note PATH --modified \"resized to 1024 px\"), and keep source archives out of the repository.",
+      "evidence": "NEXUS release failures before 0.3 (msix too large)"
+    },
+    {
+      "id": "software-render-not-console",
+      "title": "A Linux playtest or a package is not console proof",
+      "tags": "xbox,verification,hardware,playtest,claims",
+      "critical": true,
+      "body": "NOVA's rendered playtest runs Godot's X11 build under Xvfb with Mesa's software renderer; a package passing openappx validation only proves structure. Neither proves the game runs on the Xbox. Only the owner sets hardware_verified after playing it on the console; never write that the game works on Xbox.",
+      "evidence": "NOVA policy (docs/XBOX.md, docs/GAMECRAFT.md)"
+    }
+  ]
+}
