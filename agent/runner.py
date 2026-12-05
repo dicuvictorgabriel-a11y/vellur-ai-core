@@ -1729,6 +1729,7 @@ def verify_task(tid, t, spec):
 
 
 XBOX_TOOL = os.environ.get("NOVA_XBOX", "nova-xbox")
+ASSETS_TOOL = os.environ.get("NOVA_ASSETS", "nova-assets")
 MAX_XBOX_PACKAGE = 512 * 1024 * 1024
 
 
@@ -1788,6 +1789,7 @@ def xbox_facts(t, repo, env, spec):
         res["playtest"] = {k: pt.get(k) for k in ("ok", "ran", "default", "detail", "error", "stage", "seconds", "note")}
         res["playtest"]["scenarios"] = [{k: sc.get(k) for k in ("scenario", "ok", "problems", "expects", "frames", "scene",
                                                                  "renderer")} for sc in (pt.get("scenarios") or [])[:8]]
+    res["assets"] = asset_facts(proj, benv)
     build = call(["build", proj, "--build-number", str(int(spec.get("build_number") or 0)), "--out", outdir], 900)
     res["build"] = {k: v for k, v in build.items() if k != "package"}
     pkg = build.get("package") or ""
@@ -1796,6 +1798,20 @@ def xbox_facts(t, repo, env, spec):
         t["xbox_package"] = os.path.realpath(pkg)
         save_state(t)
     return res
+
+
+def asset_facts(proj, env):
+    """Licence ledger of the game's third-party assets (`nova-assets check`, docs/GAMECRAFT.md): every ledgered file
+    present with its recorded hash, licences allowed, CREDITS.md block current. No ledger → ran False."""
+    tool = shutil.which(ASSETS_TOOL) or (ASSETS_TOOL if os.path.isfile(ASSETS_TOOL) else "")
+    if not tool:
+        return {"ran": False, "unavailable": True, "detail": "nova-assets is not installed in this agent image"}
+    try:
+        p = subprocess.run([tool, "--json", "check", "--project", proj], capture_output=True, text=True, timeout=120, env=env)
+        r = json.loads(p.stdout[p.stdout.index("{"):])
+    except (subprocess.TimeoutExpired, ValueError) as e:
+        return {"ran": True, "ok": False, "problems": [f"nova-assets check did not finish: {e}"]}
+    return {k: r.get(k) for k in ("ok", "ran", "detail", "files", "licences", "sources", "problems", "warnings", "credits", "error")}
 
 
 BROWSER_FIXTURE = b"""<!doctype html><html lang="en"><meta charset="utf-8"><title>NOVA browser check</title>

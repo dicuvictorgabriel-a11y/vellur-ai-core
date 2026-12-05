@@ -199,6 +199,8 @@ def _xbox_checks(xf: Optional[dict]) -> list:
                           t.get("detail") or "the game has no headless tests"))
     if "playtest" in xf:
         out.extend(_playtest_checks(xf.get("playtest") or {}))
+    if "assets" in xf:
+        out.extend(_asset_checks(xf.get("assets") or {}, xf.get("playtest")))
     b = xf.get("build") or {}
     stage = b.get("stage", "")
     compiled = b.get("ok") or stage in ("audit", "package")
@@ -247,6 +249,23 @@ def _playtest_checks(pt: dict) -> list:
     out.append(_check("xbox_visual", "Visual completeness (advisory)", "warning" if v["greybox"] else "passed",
                       ("greybox: only engine primitives and flat colours; " if v["greybox"] else "") + facts, mandatory=False))
     return out
+
+
+def _asset_checks(a: dict, pt: Optional[dict]) -> list:
+    """Asset licences (docs/GAMECRAFT.md): with an assets.lock.json, `nova-assets check` must pass (mandatory). Without
+    one, a game whose playtest draws imported models gets an advisory warning: their licences are not traced."""
+    label = "Third-party assets: ledger, hashes, licences, credits"
+    if a.get("ran"):
+        probs = a.get("problems") or ([a["error"]] if a.get("error") else [])
+        detail = ("; ".join(probs[:4]) if probs else
+                  f"{a.get('files')} files from {len(a.get('sources') or [])} source(s), licences {', '.join(a.get('licences') or [])}, "
+                  "CREDITS.md current" + (f"; {a['warnings'][0]}" if a.get("warnings") else ""))
+        return [_check("xbox_assets", label, "failed" if probs or a.get("ok") is False else "passed", detail)]
+    imported = visual_summary([sc.get("scene") for sc in (pt or {}).get("scenarios") or []])["imported_meshes"]
+    if imported and not a.get("unavailable"):
+        return [_check("xbox_assets", label, "warning", f"the game draws {imported} imported meshes but has no assets.lock.json: "
+                       "import third-party files with nova-assets so their source and licence are recorded", mandatory=False)]
+    return []
 
 
 def _check(cid: str, label: str, status: str, detail: str = "", mandatory: bool = True) -> dict:
