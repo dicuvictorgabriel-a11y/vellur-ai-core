@@ -33,7 +33,7 @@ async def test_release_is_installed_only_after_the_owner_approves_an_exact_commi
     o = (await c.get("/autopilot/api/release", headers=ADMIN)).json()
     assert o["latest"] == {"sha": SHA, "message": "Add a badge", "date": "2026-11-15T10:00:00Z", "ci": "passed"}
     assert o["approved"] == "" and o["installer_active"] is False
-    assert (await c.get("/autopilot/api/release/pending", headers=ADMIN)).json() == {"approved": "", "approved_at": 0, "request": ""}   # nothing by itself
+    assert (await c.get("/autopilot/api/release/pending", headers=ADMIN)).json() == {"approved": "", "approved_at": 0, "request": "", "auto": False}   # nothing by itself
     assert (await c.post("/autopilot/api/release/approve", json={"sha": SHA})).status_code in (401, 403)
     assert (await c.post("/autopilot/api/release/approve", headers=WRITE, json={"sha": "main"})).status_code == 400
     assert (await c.post("/autopilot/api/release/approve", headers=WRITE, json={"sha": OLD})).status_code == 404   # not in the repository
@@ -49,6 +49,20 @@ async def test_release_is_installed_only_after_the_owner_approves_an_exact_commi
     await c.post("/autopilot/api/release/report", headers=WRITE, json={"installed": "", "previous": "", "last": "rolled back", "clear": "rollback"})
     p = (await c.get("/autopilot/api/release/pending", headers=ADMIN)).json()
     assert p["approved"] == "" and p["request"] == "" and "approved_at" in p
+
+
+async def test_automatic_installation_is_the_owners_switch(rig):
+    """Owner 2026-12-05: "do it directly, without me merging and installing from NOVA". Only the owner's login can
+    switch it on; the installer then installs the newest commit (tests must pass first, see bin/vac-autoupdate)."""
+    c = await client(rig, github())
+    assert (await c.post("/autopilot/api/release/auto", json={"on": True})).status_code in (401, 403)
+    assert (await c.post("/autopilot/api/release/auto", headers=ADMIN, json={"on": True})).status_code in (401, 403)  # no CSRF header
+    r = (await c.post("/autopilot/api/release/auto", headers=WRITE, json={"on": True})).json()
+    assert r["auto"] is True and r["auto_at"] > 0
+    assert (await c.get("/autopilot/api/release/pending", headers=ADMIN)).json()["auto"] is True
+    assert (await c.get("/autopilot/api/release", headers=ADMIN)).json()["auto"] is True
+    assert (await c.post("/autopilot/api/release/auto", headers=WRITE, json={"on": False})).json()["auto"] is False
+    assert (await c.get("/autopilot/api/release/pending", headers=ADMIN)).json()["auto"] is False
 
 
 async def test_release_overview_reports_failed_and_running_tests(rig):

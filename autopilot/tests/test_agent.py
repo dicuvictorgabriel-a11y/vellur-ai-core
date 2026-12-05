@@ -1042,6 +1042,9 @@ def test_built_packages_never_block_publish(tmp_path):
     (repo / ".git" / "info" / "exclude").write_text("node_modules/\n")   # created before packages were excluded
     (repo / "dist").mkdir()
     (repo / "dist" / "NexusArena_0.2.0.0_x64.msix").write_bytes(b"x" * (runner.MAX_FILE + 1))
+    for f in ("layout/AppxManifest.xml", "layout/godot.uwp.exe", "layout/Assets/Logo.png", "build.json"):
+        (repo / "dist" / f).parent.mkdir(parents=True, exist_ok=True)       # the rest of `nova-xbox build --out dist`
+        (repo / "dist" / f).write_bytes(b"y" * (runner.MAX_FILE + 1 if f.endswith(".exe") else 10))
     (repo / "game" / "main.gd").write_text("extends Spatial")
     runner.git(str(repo), "add", "-A")                     # the run staged the package before the fix existed
     assert [f["path"] for f in runner.file_summary(str(repo))] == ["game/main.gd"]

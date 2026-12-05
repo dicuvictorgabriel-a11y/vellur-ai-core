@@ -172,10 +172,21 @@ if [ "${VAC_SKIP_AUTOPILOT:-0}" != 1 ]; then
 	# first time, and the running agent itself takes that memory (2026-12-05: an update skipped the rebuild, so the
 	# runner fix it carried never reached the agent).
 	AGENT_ON=0; grep -Eq '^COMPOSE_PROFILES=(.*,)?agent(,|$)' "$DEST/.env" 2>/dev/null && AGENT_ON=1
+	# The result goes to $DEST/.agent-update; vac-autoupdate adds it to the report shown in Versions, so a failed or
+	# skipped agent rebuild is visible to the owner instead of only in the install log (2026-12-05).
 	if { [ "$AGENT_ON" = 1 ] && [ "$DISK_NOW" -ge 3000 ]; } || { [ "$MEM_NOW" -ge 2500 ] && [ "$DISK_NOW" -ge 8000 ]; }; then
-		vac agent enable || warn "The agent workspace did not start; everything else works. Logs: sudo vac logs agent"
+		agent_log=$(mktemp)
+		if vac agent enable 2>&1 | tee "$agent_log"; then
+			printf 'agent workspace rebuilt\n' > "$DEST/.agent-update"
+		else
+			warn "The agent workspace did not start; everything else works. Logs: sudo vac logs agent"
+			printf 'agent workspace NOT updated: %s\n' "$(grep -v '^[[:space:]]*$' "$agent_log" | tail -3 | tr '\n' ' ' | tr -cd '[:print:]' | cut -c1-240)" > "$DEST/.agent-update"
+		fi
+		rm -f "$agent_log"
 	elif [ "$AGENT_ON" = 1 ]; then warn "The agent workspace was NOT updated: less than 3 GB disk free (sudo vac agent enable)"
-	else warn "Skipped the agent workspace (needs 2.5 GB free RAM and 8 GB disk): sudo vac agent enable"; fi
+		printf 'agent workspace NOT updated: only %s MB disk free (3000 needed)\n' "$DISK_NOW" > "$DEST/.agent-update"
+	else warn "Skipped the agent workspace (needs 2.5 GB free RAM and 8 GB disk): sudo vac agent enable"
+		printf 'agent workspace not enabled\n' > "$DEST/.agent-update"; fi
 fi
 
 step "5/6 Publish (HTTPS)"

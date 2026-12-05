@@ -37,6 +37,15 @@ export function ReleaseView() {
     void act("Approval recorded. The server will install this version.", () => api.approveRelease(sha));
   };
 
+  const toggleAuto = () => {
+    const on = !data?.auto;
+    const text = on
+      ? "Install every new version of NOVA automatically?\n\nThe server installs the newest version on GitHub by itself, only after its automated tests passed, never while an agent task is running, with automatic restore on failure. You can switch this off at any time."
+      : "Switch off automatic installation? New versions will again wait for your approval.";
+    if (!window.confirm(text)) return;
+    void act(on ? "Automatic installation is on." : "Automatic installation is off.", () => api.setReleaseAuto(on));
+  };
+
   if (release.loading && !data) return <Loading label="Reading release state" />;
   if (release.error) return <LoadError message={release.error} onRetry={release.reload} />;
 
@@ -45,7 +54,9 @@ export function ReleaseView() {
       <PageHeader
         kicker="NOVA · Release"
         title="Versions and rollback"
-        description="Owner approval is required before the server installs a version. Nothing on this page installs immediately by itself."
+        description={data?.auto
+          ? "Automatic installation is on: the server installs each new version after its tests pass."
+          : "Owner approval is required before the server installs a version. Nothing on this page installs immediately by itself."}
         actions={<Button kind="ghost" renderIcon={Renew} onClick={release.reload}>Refresh</Button>}
       />
       {note ? <InlineNotification kind="success" lowContrast title="Release request" subtitle={note} hideCloseButton /> : null}
@@ -61,6 +72,7 @@ export function ReleaseView() {
           <SectionTitle hint={data?.branch}>Release state</SectionTitle>
           <dl className="nova-kv">
             <div><dt>Repository</dt><dd>{data?.repo || "—"}</dd></div>
+            <div><dt>Automatic installation</dt><dd><Tag type={tagType(data?.auto ? "ok" : "idle")}>{data?.auto ? "on" : "off"}</Tag></dd></div>
             <div><dt>Approved</dt><dd>{data?.approved ? data.approved.slice(0, 12) : "—"}</dd></div>
             <div><dt>Approved at</dt><dd>{data?.approved_at ? dateOnly(data.approved_at) : "—"}</dd></div>
             <div><dt>Rollback pending</dt><dd><Tag type={tagType(data?.request === "rollback" ? "warn" : "idle")}>{data?.request || "none"}</Tag></dd></div>
@@ -72,6 +84,9 @@ export function ReleaseView() {
             </Button>
             <Button kind="ghost" disabled={!data?.approved || busy} onClick={() => void act("Approval cancelled.", () => api.cancelRelease())}>
               Cancel approval
+            </Button>
+            <Button kind="tertiary" id="release-auto" disabled={busy} onClick={toggleAuto}>
+              {data?.auto ? "Stop installing automatically" : "Install new versions automatically"}
             </Button>
             <Button
               kind="danger--tertiary"
