@@ -201,6 +201,8 @@ def _xbox_checks(xf: Optional[dict]) -> list:
         out.extend(_playtest_checks(xf.get("playtest") or {}))
     if "assets" in xf:
         out.extend(_asset_checks(xf.get("assets") or {}, xf.get("playtest")))
+    if "audio" in xf:
+        out.extend(_audio_checks(xf.get("audio") or {}, xf.get("playtest")))
     b = xf.get("build") or {}
     stage = b.get("stage", "")
     compiled = b.get("ok") or stage in ("audit", "package")
@@ -237,7 +239,7 @@ def _playtest_checks(pt: dict) -> list:
             return [_check("xbox_playtest", label, "failed", f"{pt.get('stage', 'playtest')}: {pt.get('error') or ''}")]
         return [_check("xbox_playtest", label, "unavailable", pt.get("detail") or pt.get("error") or "the playtest did not run")]
     scen = pt.get("scenarios") or []
-    probs = [f"{sc.get('scenario')}: {p}" for sc in scen for p in (sc.get("problems") or [])]
+    probs = [f"{sc.get('scenario')}: {p}" for sc in scen for p in (sc.get("problems") or []) if not p.startswith("integrity:")]
     exp = [e for sc in scen for e in (sc.get("expects") or [])]
     passed = sum(1 for e in exp if str(e).startswith("PASS"))
     kind = "NOVA's default smoke run" if pt.get("default") else f"{len(scen)} scenario(s)"
@@ -248,7 +250,58 @@ def _playtest_checks(pt: dict) -> list:
              f"materials, {v['skeletons']} rigs, {v['animations_playing']} animations playing, {v['lights']} lights")
     out.append(_check("xbox_visual", "Visual completeness (advisory)", "warning" if v["greybox"] else "passed",
                       ("greybox: only engine primitives and flat colours; " if v["greybox"] else "") + facts, mandatory=False))
+    out.extend(_integrity_checks(scen))
     return out
+
+
+def _integrity_checks(scen: list) -> list:
+    """Runtime integrity (docs/GAME-FEEL.md), sampled by the playtest adapter every physics frame while the player is
+    alive: never below the floor, the camera not inside solid geometry, eye height in range. Mandatory once the game
+    exposes its player (group "player"); without one it is a warning: integrity was not measured, so nothing passes."""
+    label = "Runtime integrity: floor, solids, camera (rendered playtest)"
+    igs = [(sc.get("scenario"), sc.get("integrity")) for sc in scen if isinstance(sc.get("integrity"), dict)]
+    seen = [(n, ig) for n, ig in igs if ig.get("player_seen") and ig.get("alive_frames")]
+    if not seen:
+        if not igs:
+            return []
+        return [_check("xbox_runtime_integrity", label, "warning", "not measured: no node in group \"player\" was alive "
+                       "during the playtest; put the player in that group with nova_state() (alive)", mandatory=False)]
+    probs = [f"{sc.get('scenario')}: {p}" for sc in scen for p in (sc.get("problems") or []) if p.startswith("integrity:")]
+    frames = sum(int(ig.get("alive_frames") or 0) for _, ig in seen)
+    if probs:
+        return [_check("xbox_runtime_integrity", label, "failed", "; ".join(probs[:4]))]
+    return [_check("xbox_runtime_integrity", label, "passed",
+                   f"{frames} physics frames sampled in {len(seen)} scenario(s): never below the floor, camera not inside "
+                   "solids (Linux runtime, software renderer; not the console)")]
+
+
+def _audio_checks(a: dict, pt: Optional[dict]) -> list:
+    """Audio measurements (advisory, docs/GAME-FEEL.md): ffmpeg levels of the game's sound files (silent, very quiet,
+    mostly silence, very short), whether a measured level table ships, and sounds stacked in one frame during the
+    playtest. Measurements, never a verdict on how the game sounds: a person listens."""
+    label = "Audio measurements (advisory: not a judgement of the mix)"
+    if not a.get("ran"):
+        return []
+    if a.get("ok") is False:
+        return [_check("xbox_audio", label, "warning", a.get("error") or "measurement failed", mandatory=False)]
+    notes = []
+    for f in (a.get("flagged") or [])[:3]:
+        notes.append(f"{f['file']}: {f['flags'][0]}")
+    stacked = []
+    for sc in (pt or {}).get("scenarios") or []:
+        ig = sc.get("integrity") or {}
+        limit = int((ig.get("settings") or {}).get("max_same_sound_per_frame", 3))
+        if int(ig.get("max_same_sound_per_frame") or 0) > limit:
+            stacked.append(f"{ig.get('worst_sound')} started {ig['max_same_sound_per_frame']}× in one frame ({sc.get('scenario')})")
+    table = a.get("level_table") or ""
+    warn = bool(notes or stacked or not table)
+    detail = f"{a.get('files', 0)} sound files measured, {a.get('flagged_count', 0)} flagged; " + (
+        f"level table {table}" if table else "no measured level table (nova-assets audio --write …)")
+    if notes:
+        detail += "; " + "; ".join(notes)
+    if stacked:
+        detail += "; stacking: " + "; ".join(stacked[:2])
+    return [_check("xbox_audio", label, "warning" if warn else "passed", detail + ". A person must listen.", mandatory=False)]
 
 
 def _asset_checks(a: dict, pt: Optional[dict]) -> list:

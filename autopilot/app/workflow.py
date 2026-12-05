@@ -86,7 +86,7 @@ def classify(prompt: str, criteria: int = 0, design: bool = True, ttype: Optiona
     visual = bool(design and chosen["id"] not in NON_VISUAL_CLASSES and
                   (ttype in VISUAL_TYPES or chosen.get("visual") or qa.NEEDS["browser"].search(text)))
     full = visual and (chosen["id"] in ("new_app", "redesign", "visual_3d") or large)
-    skills = list(chosen["skills"])
+    skills = list(chosen["skills"]) + contextual_skills(text, chosen["id"])
     stages = set(chosen["stages"])
     mods = wf["modifiers"]
     if large and chosen["id"] not in NON_VISUAL_CLASSES:
@@ -107,6 +107,14 @@ def classify(prompt: str, criteria: int = 0, design: bool = True, ttype: Optiona
             "stages": [s for s in STAGE_ORDER if s in stages], "conditional": conditional,
             "skills": list(dict.fromkeys(skills)), "guidance": chosen["guidance"],
             "operability": operability(chosen["id"], low, visual, full)}
+
+
+def contextual_skills(text: str, cls: str) -> list[str]:
+    """Skills a class adds only when the request is about what they cover (workflow.json `contextual_skills`), e.g.
+    nova-game-feel for Xbox games with movement, cameras, combat, vehicles or sound — not for a quiz or a menu demo."""
+    c = next((c for c in load()["classes"] if c["id"] == cls), None)
+    low = " " + re.sub(r"\s+", " ", (text or "").lower()) + " "
+    return [x["skill"] for x in (c or {}).get("contextual_skills", []) if any(_kw(k).search(low) for k in x["keywords"])]
 
 
 def operability(cls: str, low: str, visual: bool, full: bool) -> Optional[dict]:

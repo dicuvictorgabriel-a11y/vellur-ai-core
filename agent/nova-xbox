@@ -455,11 +455,17 @@ def godot_native(d: Path, p: dict, stage: Path, log: list, target: str) -> dict:
     return res
 
 
+DEFAULT_GODOT_INCLUDE = ["*.json"]
+
+
 def godot_presets(p: dict, version: str, tests: bool = False) -> str:
     major, minor, build, rev = version.split(".")
     e = lambda v: str(v).replace("\\", "\\\\").replace('"', '\\"')   # noqa: E731
     tpl = GODOT_HOME / "templates"
     guid = lambda k: str(uuid.uuid5(uuid.NAMESPACE_URL, f"nova-xbox:{k}"))   # noqa: E731
+    # Non-resource files the game opens at runtime (maps, loudness tables, data). Godot's "all_resources" export
+    # drops them silently: NEXUS 0.3 shipped without its JSON arena and audio level table.
+    include = ",".join(p.get("godot", {}).get("include") or DEFAULT_GODOT_INCLUDE)
     return f"""[preset.0]
 
 name="UWP"
@@ -467,7 +473,7 @@ platform="UWP"
 runnable=true
 custom_features=""
 export_filter="all_resources"
-include_filter=""
+include_filter="{e(include)}"
 exclude_filter="{'' if tests else 'tests/*'}"
 export_path=""
 script_export_mode=1
@@ -585,6 +591,30 @@ def playtest_problems(rep: dict, errors: list) -> list[str]:
             probs.append(f"frame '{s.get('name')}' is blank or flat")
     if errors:
         probs.append(f"{len(errors)} runtime error(s): {errors[0][:200]}")
+    probs += integrity_problems(rep.get("integrity"))
+    return probs
+
+
+def integrity_problems(ig: dict | None) -> list[str]:
+    """Runtime integrity sampled by nova_playtest.gd every physics frame while the player is alive (docs/GAME-FEEL.md).
+    Falling out of the world and an eye height out of the declared range are defects at once; the camera may graze a
+    solid for a couple of frames ("max_camera_in_solid", default 2). Sound stacking is advisory (the quality gate's
+    audio check), never a playability failure."""
+    if not ig or not ig.get("player_seen"):
+        return []
+    sets = ig.get("settings") or {}
+    first = ig.get("first") or {}
+    where = lambda k: f" (first at frame {first[k]['frame']}, {first[k]['at']})" if k in first else ""   # noqa: E731
+    probs = []
+    if ig.get("below_floor_frames"):
+        probs.append(f"integrity: the player was below the floor (y < {ig.get('floor_limit')}) for "
+                     f"{ig['below_floor_frames']} physics frames{where('below_floor_frames')}")
+    if ig.get("camera_in_solid_frames", 0) > int(sets.get("max_camera_in_solid", 2)):
+        probs.append(f"integrity: the camera was inside solid geometry for {ig['camera_in_solid_frames']} physics "
+                     f"frames{where('camera_in_solid_frames')}")
+    if ig.get("eye_out_of_range_frames"):
+        probs.append(f"integrity: camera height outside {sets.get('eye_min')}..{sets.get('eye_max')} m for "
+                     f"{ig['eye_out_of_range_frames']} physics frames{where('eye_out_of_range_frames')}")
     return probs
 
 
@@ -664,7 +694,8 @@ def godot_playtest(a, d: Path, p: dict) -> int:
                             "expects": [f"{'PASS' if e['ok'] else 'FAIL'} {e['name']}" for e in rep.get("expects", [])],
                             "shots": [str((sdir / s["file"]).relative_to(d)) if sdir.is_relative_to(d) else str(sdir / s["file"])
                                       for s in rep.get("shots", [])],
-                            "scene": rep.get("scene", {}), "report": str(sdir / "report.json")})
+                            "scene": rep.get("scene", {}), "integrity": rep.get("integrity"),
+                            "report": str(sdir / "report.json")})
     ok = bool(results) and all(r["ok"] for r in results)
     summary = {"ok": ok, "ran": True, "engine": "godot3", "native": nat.get("built", False), "default": default, "scenarios": results,
                "seconds": round(time.time() - t0, 1), "out": str(outroot),

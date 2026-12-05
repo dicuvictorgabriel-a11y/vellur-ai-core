@@ -302,3 +302,16 @@ what works and what is broken, and the acceptance checklist. Precision Studio wa
 - Xbox requests may compose REA (`tickets.py REA_COMPOSABLE`), with the same target + authorization rules.
 - Transfer evaluation: `GET /autopilot/api/xbox/evaluation/{task}` (scores verified facts only). Tests:
   `test_xbox_playtest.py`, `test_assets.py`, `test_gamecraft.py`.
+
+## Game feel & runtime integrity (2026-12-05, docs/GAME-FEEL.md — read it first)
+
+- Skill `agent/skills/nova-game-feel` (Godot 3.6 `fps_motor.gd`, `audio.gd`, `integrity_monitor.gd`, soak template),
+  added to Xbox game requests by keyword (`workflow.contextual_skills`). Integrity before polish; measure, then fix.
+- Lessons in `gamecraft.json` need all eight verified fields (symptom, cause, wrong assumption, pattern, source,
+  regression test, engine, numeric evidence). Never store a hypothesis as a lesson.
+- The playtest samples integrity every physics frame (below floor, camera in solids, eye height, stacked sounds);
+  `xbox_runtime_integrity` is mandatory once a player is measured, a warning otherwise. No artificial reset may hide a
+  defect: out-of-bounds rescues are counted and tests require zero.
+- `nova-assets audio` (ffmpeg) measures files; `xbox_audio` is advisory, never a judgement of the mix.
+- Godot exports include `*.json` by default (`DEFAULT_GODOT_INCLUDE`). Evaluation adds a separate `game_feel` block.
+  Tests: `autopilot/tests/test_game_feel.py`.

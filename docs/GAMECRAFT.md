@@ -4,6 +4,8 @@ Status: implemented 2026-12-05. Builds on `docs/XBOX.md` (platform, relay, state
 UWP export). Everything here extends what already existed: the agent image, `nova-xbox`, the quality gate, the
 workflow classifier, skills, Knowledge and REA. No new service, database or browser engine was added.
 
+Follow-up after the first console playtest: `docs/GAME-FEEL.md` (runtime integrity, controller feel, audio mix).
+
 Reference game: **NEXUS Arena 0.3** (github.com/dicuvictorgabriel-a11y/nexus, PR #2): a Godot 3.6 FPS with CC0 art
 (105-file asset ledger written with `nova-assets`),
 rigged enemies, ADS with wall-aware aim assist, effects, HUD feedback, 75 headless checks and a 12-expectation rendered

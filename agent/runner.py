@@ -1817,8 +1817,9 @@ def xbox_facts(t, repo, env, spec):
         pt = call(["playtest", proj, "--out", os.path.join(outdir, "playtest")], 1200)
         res["playtest"] = {k: pt.get(k) for k in ("ok", "ran", "default", "detail", "error", "stage", "seconds", "note")}
         res["playtest"]["scenarios"] = [{k: sc.get(k) for k in ("scenario", "ok", "problems", "expects", "frames", "scene",
-                                                                 "renderer")} for sc in (pt.get("scenarios") or [])[:8]]
+                                                                 "renderer", "integrity")} for sc in (pt.get("scenarios") or [])[:8]]
     res["assets"] = asset_facts(proj, benv)
+    res["audio"] = audio_facts(proj, benv)
     build = call(["build", proj, "--build-number", str(int(spec.get("build_number") or 0)), "--out", outdir], 900)
     res["build"] = {k: v for k, v in build.items() if k != "package"}
     pkg = build.get("package") or ""
@@ -1841,6 +1842,41 @@ def asset_facts(proj, env):
     except (subprocess.TimeoutExpired, ValueError) as e:
         return {"ran": True, "ok": False, "problems": [f"nova-assets check did not finish: {e}"]}
     return {k: r.get(k) for k in ("ok", "ran", "detail", "files", "licences", "sources", "problems", "warnings", "credits", "error")}
+
+
+def audio_facts(proj, env):
+    """Measurements of the game's sound files (`nova-assets audio`, ffmpeg; docs/GAME-FEEL.md): level, peak, silence and
+    flags per file, and whether the game ships a measured level table. Measurements only, never a verdict on the mix."""
+    tool = shutil.which(ASSETS_TOOL) or (ASSETS_TOOL if os.path.isfile(ASSETS_TOOL) else "")
+    if not tool or not shutil.which("ffmpeg"):
+        return {"ran": False, "unavailable": True, "detail": "nova-assets or ffmpeg is not installed in this agent image"}
+    files = []
+    for root, dirs, names in os.walk(proj):
+        dirs[:] = [d for d in dirs if not d.startswith(".") and d not in ("build", "node_modules")]
+        files += [os.path.join(root, n) for n in names if n.lower().endswith((".ogg", ".wav", ".mp3", ".flac"))]
+    if not files:
+        return {"ran": False, "files": 0, "detail": "the game has no sound files"}
+    try:
+        p = subprocess.run([tool, "--json", "audio", *sorted(files)[:400]], capture_output=True, text=True, timeout=300, env=env)
+        r = json.loads(p.stdout[p.stdout.index("{"):])
+    except (subprocess.TimeoutExpired, ValueError) as e:
+        return {"ran": True, "ok": False, "error": f"nova-assets audio did not finish: {e}"}
+    flagged = [{"file": os.path.relpath(x["path"], proj), "flags": x["flags"]} for x in r.get("sounds", []) if x.get("flags")]
+    table = ""
+    for root, dirs, names in os.walk(proj):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        for n in names:
+            if n.endswith(".json") and "level" in n:
+                fp = os.path.join(root, n)
+                try:
+                    if os.path.getsize(fp) < 4_000_000:
+                        with open(fp, encoding="utf-8") as fh:
+                            if str(json.load(fh).get("tool", "")).startswith("nova-assets audio"):
+                                table = os.path.relpath(fp, proj)
+                except (OSError, ValueError, AttributeError):
+                    pass
+    return {"ran": True, "ok": True, "files": r.get("files", 0), "flagged": flagged[:40], "flagged_count": len(flagged),
+            "level_table": table}
 
 
 BROWSER_FIXTURE = b"""<!doctype html><html lang="en"><meta charset="utf-8"><title>NOVA browser check</title>

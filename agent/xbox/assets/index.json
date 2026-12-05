@@ -177,7 +177,9 @@
         "details": "26 Details_* (vents, pipes, plates)"
       },
       "proven_in": []
-    }
+    },
+    {"id": "kenney-rpg-audio", "title": "RPG Audio (50 sounds)", "author": "Kenney", "licence": "CC0-1.0", "licence_file": "license.txt", "url": "https://opengameart.org/sites/default/files/RPGsounds_Kenney.zip", "sha256": "3ae398ad63e293f9c450bda22d5d81c3af69c74df66fc1400f33c012c0bbc231", "bytes": 690952, "root": "OGG/", "formats": ["ogg"], "godot3": "ready: Ogg Vorbis (ignore the .sfk files). footstep00-09 are short (0.2-0.3 s) dry steps: play one per stride with random choice and slight pitch variation, never as a loop. Loop is ON at import: turn it off for one-shots.", "kinds": ["audio", "sfx"], "tags": ["footstep", "footsteps", "steps", "walk", "run", "land", "landing", "cloth", "leather", "metal", "click", "door", "book", "coins", "foley", "movement"], "contents": {"audio": "50 foley sounds: footstep00-09, cloth1-4, dropLeather, metalClick/Latch/Pot, door/book/handle sounds"}, "proven_in": ["nexus 0.4 (footsteps, landing, weapon handling)"]},
+    {"id": "kenney-interface-sounds", "title": "Interface Sounds 1.0", "author": "Kenney", "licence": "CC0-1.0", "licence_file": "License.txt", "url": "https://opengameart.org/sites/default/files/kenney_interfaceSounds.zip", "sha256": "f2193d072726d6758a5f7871b2dcc54dcce0d5c35c6f0a62f92549b327c81232", "bytes": 834536, "root": "Audio/", "formats": ["ogg"], "godot3": "ready: Ogg Vorbis. Short UI one-shots (click/select/back/confirmation/toggle/tick): route them to a UI bus that keeps playing while the game is paused.", "kinds": ["audio", "sfx", "ui"], "tags": ["ui", "menu", "click", "select", "focus", "back", "confirm", "confirmation", "toggle", "tick", "error", "switch", "scroll", "interface"], "contents": {"audio": "100 interface sounds: back/click/close/confirmation/error/glitch/open/select/switch/toggle/tick_*"}, "proven_in": ["nexus 0.4 (menu focus, accept, back)"]}
   ],
   "online": [
     {

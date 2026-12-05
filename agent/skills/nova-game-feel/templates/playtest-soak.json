@@ -1,0 +1,312 @@
+{
+ "name": "soak",
+ "max_frames": 4200,
+ "integrity": {
+  "floor_y": -0.05,
+  "eye_min": 0.4,
+  "eye_max": 2.0,
+  "max_camera_in_solid": 2,
+  "max_same_sound_per_frame": 3
+ },
+ "about": "Long scripted session with frames at several match points. NOVA samples integrity every physics frame (player below floor_y, camera inside solid geometry, eye height, sounds stacked in one frame). Adjust floor_y/eye range to the game; set \"integrity\": false only for games without a player body.",
+ "steps": [
+  {
+   "wait": 45
+  },
+  {
+   "button": "a"
+  },
+  {
+   "wait": 60
+  },
+  {
+   "expect": "player.position",
+   "op": "changed",
+   "name": "the match spawned the player"
+  },
+  {
+   "shot": "t00-spawn"
+  },
+  {
+   "snap": "start"
+  },
+  {
+   "trigger": "rt",
+   "frames": 150,
+   "block": false
+  },
+  {
+   "stick": "left",
+   "x": 0,
+   "y": -1,
+   "frames": 70
+  },
+  {
+   "button": "a"
+  },
+  {
+   "stick": "right",
+   "x": 0.55,
+   "y": 0.0,
+   "frames": 30
+  },
+  {
+   "trigger": "lt",
+   "frames": 60,
+   "block": false
+  },
+  {
+   "stick": "left",
+   "x": 1,
+   "y": 0,
+   "frames": 60
+  },
+  {
+   "button": "a"
+  },
+  {
+   "wait": 20
+  },
+  {
+   "shot": "t01-play"
+  },
+  {
+   "trigger": "rt",
+   "frames": 150,
+   "block": false
+  },
+  {
+   "stick": "left",
+   "x": 0.8,
+   "y": -0.6,
+   "frames": 70
+  },
+  {
+   "button": "a"
+  },
+  {
+   "stick": "right",
+   "x": -0.55,
+   "y": 0.0,
+   "frames": 30
+  },
+  {
+   "trigger": "lt",
+   "frames": 60,
+   "block": false
+  },
+  {
+   "stick": "left",
+   "x": 0.6,
+   "y": 0.8,
+   "frames": 60
+  },
+  {
+   "button": "a"
+  },
+  {
+   "wait": 20
+  },
+  {
+   "shot": "t02-play"
+  },
+  {
+   "trigger": "rt",
+   "frames": 150,
+   "block": false
+  },
+  {
+   "stick": "left",
+   "x": -0.9,
+   "y": -0.4,
+   "frames": 70
+  },
+  {
+   "button": "a"
+  },
+  {
+   "stick": "right",
+   "x": 0.55,
+   "y": 0.0,
+   "frames": 30
+  },
+  {
+   "trigger": "lt",
+   "frames": 60,
+   "block": false
+  },
+  {
+   "stick": "left",
+   "x": 0.4,
+   "y": -0.9,
+   "frames": 60
+  },
+  {
+   "button": "a"
+  },
+  {
+   "wait": 20
+  },
+  {
+   "shot": "t03-play"
+  },
+  {
+   "trigger": "rt",
+   "frames": 150,
+   "block": false
+  },
+  {
+   "stick": "left",
+   "x": 0.6,
+   "y": 0.7,
+   "frames": 70
+  },
+  {
+   "button": "a"
+  },
+  {
+   "stick": "right",
+   "x": -0.55,
+   "y": 0.0,
+   "frames": 30
+  },
+  {
+   "trigger": "lt",
+   "frames": 60,
+   "block": false
+  },
+  {
+   "stick": "left",
+   "x": -0.7,
+   "y": 0.6,
+   "frames": 60
+  },
+  {
+   "button": "a"
+  },
+  {
+   "wait": 20
+  },
+  {
+   "shot": "t04-play"
+  },
+  {
+   "trigger": "rt",
+   "frames": 150,
+   "block": false
+  },
+  {
+   "stick": "left",
+   "x": -0.7,
+   "y": -0.7,
+   "frames": 70
+  },
+  {
+   "button": "a"
+  },
+  {
+   "stick": "right",
+   "x": 0.55,
+   "y": 0.0,
+   "frames": 30
+  },
+  {
+   "trigger": "lt",
+   "frames": 60,
+   "block": false
+  },
+  {
+   "stick": "left",
+   "x": 0.7,
+   "y": -0.7,
+   "frames": 60
+  },
+  {
+   "button": "a"
+  },
+  {
+   "wait": 20
+  },
+  {
+   "shot": "t05-play"
+  },
+  {
+   "trigger": "rt",
+   "frames": 150,
+   "block": false
+  },
+  {
+   "stick": "left",
+   "x": 0,
+   "y": -1,
+   "frames": 70
+  },
+  {
+   "button": "a"
+  },
+  {
+   "stick": "right",
+   "x": -0.55,
+   "y": 0.0,
+   "frames": 30
+  },
+  {
+   "trigger": "lt",
+   "frames": 60,
+   "block": false
+  },
+  {
+   "stick": "left",
+   "x": 1,
+   "y": 0,
+   "frames": 60
+  },
+  {
+   "button": "a"
+  },
+  {
+   "wait": 20
+  },
+  {
+   "shot": "t06-play"
+  },
+  {
+   "snap": "end"
+  },
+  {
+   "expect": "player.position",
+   "op": "moved",
+   "from": "start",
+   "min": 3,
+   "name": "player travelled through the level"
+  },
+  {
+   "button": "menu"
+  },
+  {
+   "wait": 30
+  },
+  {
+   "shot": "pause"
+  },
+  {
+   "expect": "tree.paused",
+   "op": "true",
+   "name": "Menu pauses"
+  },
+  {
+   "button": "menu"
+  },
+  {
+   "wait": 20
+  },
+  {
+   "expect": "tree.paused",
+   "op": "false",
+   "name": "Menu resumes"
+  },
+  {
+   "scene": true
+  }
+ ]
+}
