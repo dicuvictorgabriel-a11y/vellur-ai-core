@@ -106,8 +106,9 @@ Tests: `cd autopilot && pytest -q` (no network: guarded). Never let tests reach 
 ## Working on VELLUR from inside VELLUR (self-development)
 
 - You work on a copy of this repository in an isolated workspace. The live server changes only when the owner
-  publishes to `main` and then approves that exact version in the dashboard (Activity → VELLUR version); the server
-  installs it only if the `tests` workflow passed for that commit, and restores the previous release on failure.
+  publishes to `main` and then approves that exact version in the dashboard (Activity → VELLUR version), or has
+  switched on "Install new versions automatically" there (owner decision 2026-12-05); the server installs it only if
+  the `tests` workflow passed for that commit, never while an agent task runs, and restores the previous release on failure.
   You cannot install anything and must not try to.
 - Live preview: `.vellur/preview.json` starts `dev/preview.sh`, which runs the real dashboard from your checkout with
   an empty demo database (`dev/preview_server.py`, never installed on the server). The frontend is the React app in

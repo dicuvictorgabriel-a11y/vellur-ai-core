@@ -552,10 +552,17 @@ def untrack_excluded(repo):
     ensure_excludes(repo)
     raw = git(repo, "ls-files", "-z", "-c", "-i", "--exclude-standard", check=False).decode(errors="replace")
     staged = [x for x in raw.split("\0") if x]
+    # A whole `nova-xbox build --out DIR` folder (DIR/layout/AppxManifest.xml + the exported executable, assets and
+    # DIR/build.json) is build output too, wherever the agent put it (2026-12-05: dist/layout/godot.uwp.exe).
+    tracked = [x for x in git(repo, "ls-files", "-z", "-c", check=False).decode(errors="replace").split("\0") if x]
+    outs = {x[:-len("layout/AppxManifest.xml")] for x in tracked
+            if x == "layout/AppxManifest.xml" or x.endswith("/layout/AppxManifest.xml")}
+    staged += [x for x in tracked if any(x.startswith(o + "layout/") or x in (o + "build.json", o + "gen") or
+                                        x.startswith(o + "gen/") for o in outs)]
     if not staged:
         return []
     kept = set(git(repo, "ls-tree", "-r", "-z", "--name-only", base(repo), check=False).decode(errors="replace").split("\0"))
-    drop = [x for x in staged if x not in kept]
+    drop = list(dict.fromkeys(x for x in staged if x not in kept))
     for i in range(0, len(drop), 200):
         git(repo, "rm", "-q", "--cached", "--ignore-unmatch", "--", *drop[i:i + 200], check=False)
     return drop

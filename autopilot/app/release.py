@@ -1,7 +1,9 @@
 """Releases of VELLUR itself: the owner approves an exact commit in the dashboard; a small root script on the server
 (bin/vac-autoupdate, outside every container) installs it after the commit's tests passed, and rolls back on failure.
 
-This module only records the owner's decision and shows information. It cannot install anything: the controller has
+The owner can also switch on automatic installation once (`auto`): the installer then installs the newest commit of
+the release branch by itself, still only after its tests passed, never while an agent task runs, and never a commit
+that already failed to install. This module only records the owner's decision and shows information. It cannot install anything: the controller has
 no access to the host. The agent has no access to these endpoints (they need the owner's login).
 """
 from __future__ import annotations
@@ -27,7 +29,8 @@ class Release:
         self.db, self.repo, self.branch, self.token, self.transport = db, repo, branch, token, transport
 
     def state(self) -> dict:
-        s = {"approved": "", "approved_at": 0, "request": "", "installed": "", "previous": "", "last": "", "seen": 0}
+        s = {"approved": "", "approved_at": 0, "request": "", "installed": "", "previous": "", "last": "", "seen": 0,
+             "auto": False, "auto_at": 0}
         s.update(self.db.kv_get("release") or {})
         return s
 
@@ -85,6 +88,15 @@ class Release:
         self.db.event("info", "release", f"owner approved release {sha[:7]}")
         return self._save(approved=sha, approved_at=time.time(), request="")
 
+    def set_auto(self, on: bool) -> dict:
+        """Owner decision: install every new commit of the release branch automatically (tests must pass first)."""
+        on = bool(on)
+        if on != bool(self.state()["auto"]):
+            self.db.event("warn" if on else "info", "release",
+                          "owner switched ON automatic installation of new versions" if on
+                          else "owner switched OFF automatic installation; versions need approval again")
+        return self._save(auto=on, auto_at=time.time())
+
     def cancel(self) -> dict:
         return self._save(approved="", request="")
 
@@ -95,7 +107,7 @@ class Release:
     # ── called by the server-side installer (secret header) ─────────────────────────────────────
     def pending(self) -> dict:
         s = self._save(seen=time.time())
-        return {"approved": s["approved"], "approved_at": s["approved_at"], "request": s["request"]}
+        return {"approved": s["approved"], "approved_at": s["approved_at"], "request": s["request"], "auto": bool(s["auto"])}
 
     def report(self, installed: str, previous: str, last: str, clear: str) -> dict:
         changes = {"installed": installed[:40], "previous": previous[:60], "last": last[:300], "seen": time.time()}
