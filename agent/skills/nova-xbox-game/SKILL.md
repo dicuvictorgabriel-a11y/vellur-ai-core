@@ -76,7 +76,8 @@ textures or audio, use `godot3` instead.
 
 - `nova-xbox test <dir>` — run the headless tests (kit: host clang; godot3: Godot headless). After every change.
 - `nova-xbox build <dir>` — kit: compile, link; godot3: native library + Godot UWP export. Then PE audit
-  (AppContainer, allowed imports) and package (unsigned).
+  (AppContainer, allowed imports) and package (unsigned). Leave `--out` at its default (`.nova/`): built packages
+  (`.msix`, `.appx`, `.pck`) never go into the project's files, because NOVA builds and keeps the verified package itself.
 - `nova-xbox doctor --project <dir>` — toolchain status for this project's engine; `nova-xbox engines` — versions.
 
 Both must pass before you report done. Fix errors yourself; the kit, the engine and the templates' tooling are not
