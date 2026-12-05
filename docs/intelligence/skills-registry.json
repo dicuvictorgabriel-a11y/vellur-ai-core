@@ -73,6 +73,16 @@
       "notes": "Game loop as a nova::Game, deterministic headless tests (nova/sim.h), TV readability, controller-only UI, performance budget, nova-xbox commands, and what a build does and does not prove."
     },
     {
+      "id": "nova-gamecraft",
+      "category": "game development",
+      "source": {"repo": "this repository", "path": "agent/skills/nova-gamecraft", "license": "same as NOVA"},
+      "integration": "NOVA skill: order of work, CC0 asset import (nova-assets), Godot 3.6 gameplay library extracted from the NEXUS reference game, playtest scenario template",
+      "listing_chars": 240,
+      "activation": "native Xbox game requests (workflow class xbox_game), next to nova-xbox-game",
+      "conflicts": [],
+      "notes": "lib/assets.gd, lib/grid_nav.gd and lib/fx.gd are plain Godot 3 GDScript checked headless by NOVA's tests; the gameplay catalog and lessons (app/intelligence/gamecraft.json) are added to the prompt by app/gamecraft.py."
+    },
+    {
       "id": "frontend-design",
       "category": "design",
       "source": {"repo": "https://github.com/anthropics/skills", "path": "skills/frontend-design", "revision": "6e83444", "license": "Apache-2.0"},

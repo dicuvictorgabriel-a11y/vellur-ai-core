@@ -589,6 +589,19 @@ def register(app: FastAPI, ctrl, agent, admin, admin_write) -> Xbox:
         from . import engines
         return engines.registry(ctrl.db)
 
+    @app.get("/autopilot/api/xbox/gamecraft", dependencies=[Depends(admin)])
+    async def xbox_gamecraft():
+        """Gameplay catalog and game-development lessons, with the lessons as stored in Knowledge (app/gamecraft.py)."""
+        from . import gamecraft
+        return gamecraft.catalog(getattr(svc.agent, "knowledge", None))
+
+    @app.get("/autopilot/api/xbox/evaluation/{tid}", dependencies=[Depends(admin)])
+    async def xbox_evaluation(tid: int):
+        """Transfer-evaluation scorecard for one Xbox game task (app/gamecraft.py evaluate)."""
+        from . import gamecraft
+        res = gamecraft.evaluate(svc.agent, tid)
+        return JSONResponse(res, status_code=404) if res.get("error") else res
+
     @app.post("/autopilot/api/xbox/console", dependencies=[Depends(admin_write)])
     async def xbox_console(body: ConsoleBody):
         try:

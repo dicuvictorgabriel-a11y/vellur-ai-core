@@ -303,8 +303,10 @@ export function NewRequest() {
     };
   }, [repo, branchAsked]);
 
-  // REA's availability is asked for only when the owner picks an analysis request.
-  const analysis = rtype === "analysis";
+  // REA's availability is asked for only when the owner picks an analysis request, or an Xbox game that first studies
+  // an existing game the owner may analyse (REA composes with Xbox requests; docs/GAMECRAFT.md).
+  const [xboxStudy, setXboxStudy] = useState(false);
+  const analysis = rtype === "analysis" || (rtype === "xbox" && xboxStudy);
   useEffect(() => {
     if (!analysis || toolState) return;
     let active = true;
@@ -407,6 +409,12 @@ export function NewRequest() {
             onChange={(e) => setPrompt(e.target.value)}
             required
           />
+          {rtype === "xbox" ? (
+            <label className="ag-check">
+              <input id="req-xbox-study" type="checkbox" checked={xboxStudy} onChange={(e) => setXboxStudy(e.target.checked)} />
+              <span>Study an existing game first with REA (optional): for a port or a game inspired by one you may analyse. The result is still original native code.</span>
+            </label>
+          ) : null}
           {analysis ? (
             <fieldset className="ag-analysis n-quiet" aria-label="Application analysis">
               <legend className="ag-label">Analysis with REA</legend>

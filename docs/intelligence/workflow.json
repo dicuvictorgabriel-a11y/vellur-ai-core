@@ -41,6 +41,7 @@
       },
       "skills": [
         "nova-xbox-game",
+        "nova-gamecraft",
         "verification-before-completion"
       ],
       "guidance": "Native Xbox game (UWP, controller) built with `nova-xbox`, never a browser game. Pick the engine from NOVA's Game Engine Registry below: `godot3` (Godot 3.6) for models, textures, audio, physics; the lightweight `kit` for simple primitive games. Keep headless tests; `nova-xbox test` and `nova-xbox build` must pass. A build proves compilation only, never console execution."
