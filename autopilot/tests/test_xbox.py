@@ -370,3 +370,27 @@ async def test_console_address_comes_from_the_relay_when_not_saved(agents):
     other = {"console": dict(ONLINE["console"], address="192.168.1.200:11443")}
     await admin.post("/autopilot/api/xbox/relay/poll", json=other, headers=auth)
     assert (await admin.get("/autopilot/api/xbox", headers=ADMIN)).json()["console"]["host"] == "192.168.1.134"   # never overwritten
+
+
+async def test_an_old_relay_cannot_trust_a_new_console_certificate(agents):
+    ctrl, router, mgr, runner, gh, admin = agents(quality=True, workflow=True)
+    await admin.post("/autopilot/api/xbox/console", headers=WRITE, json={"host": "192.168.1.134"})
+    relay = await relay_pair(admin)
+    fp = "ab" * 32
+    changed = {"reachable": True, "pin_ok": False, "fingerprint": fp, "detail": "the Device Portal certificate changed"}
+    await admin.post("/autopilot/api/xbox/relay/poll", headers=relay, json={"version": "1.0.1", "console": changed})
+    st = (await admin.get("/autopilot/api/xbox", headers=ADMIN)).json()
+    assert st["state"] == "certificate_changed" and st["certificate_trust"]["possible"] is False
+    assert "xbox-relay.ps1" in st["certificate_trust"]["reason"]
+    r = await admin.post("/autopilot/api/xbox/console/trust-certificate", headers=WRITE, json={"fingerprint": fp})
+    assert r.status_code == 409 and r.json()["error"] == "relay_update"
+    assert (await admin.post("/autopilot/api/xbox/console/trust-certificate", json={"fingerprint": fp})).status_code in (401, 403)
+    # a relay that reports garbage as a fingerprint gets no trust button
+    await admin.post("/autopilot/api/xbox/relay/poll", headers=relay, json={"version": "1.1.0", "console": dict(changed, fingerprint="x")})
+    st = (await admin.get("/autopilot/api/xbox", headers=ADMIN)).json()
+    assert st["certificate_trust"]["possible"] is False and st["certificate_trust"]["fingerprint"] == ""
+    await admin.post("/autopilot/api/xbox/relay/poll", headers=relay, json={"version": "1.1.0", "console": changed})
+    r = await admin.post("/autopilot/api/xbox/console/trust-certificate", headers=WRITE, json={"fingerprint": fp})
+    assert r.status_code == 200
+    job = (await admin.post("/autopilot/api/xbox/relay/poll", headers=relay, json={"version": "1.1.0", "console": changed})).json()["jobs"]
+    assert job == [{"id": r.json()["id"], "action": "trust_certificate", "console": job[0]["console"], "fingerprint": fp}]

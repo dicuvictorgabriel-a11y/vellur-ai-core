@@ -188,6 +188,8 @@ export const api = {
   xboxPairing: () => request<{ code: string; expires: number }>("xbox/pairing", { method: "POST", body: "{}" }),
   xboxRevoke: (id: number) => request<{ ok: boolean }>(`xbox/relays/${id}`, { method: "DELETE" }),
   xboxDiagnose: () => request<XboxJob>("xbox/diagnose", { method: "POST", body: "{}" }),
+  xboxTrustCertificate: (fingerprint: string) =>
+    request<XboxJob>("xbox/console/trust-certificate", { method: "POST", body: JSON.stringify({ fingerprint }) }),
   xboxTask: (tid: number) => request<XboxTaskState>(`xbox/tasks/${tid}`),
   xboxBuild: (tid: number, deploy = false) =>
     request<XboxBuild>(`xbox/tasks/${tid}/build${deploy ? "?deploy=true" : ""}`, { method: "POST", body: "{}" }),

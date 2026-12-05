@@ -38,7 +38,8 @@ STAGE_LABELS = {"implementation": "Implementation complete", "native_build": "Na
                 "launched": "Launched", "hardware_verified": "Hardware verified", "owner_accepted": "Owner accepted"}
 OWNER_STAGES = ("hardware_verified", "owner_accepted")
 ACTIONS = ("deploy", "launch", "stop", "screenshot", "diagnose")
-RELAY_ACTIONS = ACTIONS + ("install_cert",)
+RELAY_ACTIONS = ACTIONS + ("install_cert", "trust_certificate")
+TRUST_RELAY_VERSION = (1, 1, 0)  # first relay that can trust the console's new certificate when the owner approves it
 JOB_CLAIM_TTL = 15 * 60          # a claimed job without a result expires (no automatic retry)
 JOB_QUEUE_TTL = 24 * 3600        # a queued job nobody picked up expires (console or relay offline)
 RELAY_ONLINE_S = 90              # heartbeat age after which the relay counts as offline
@@ -90,6 +91,8 @@ class Xbox:
         self.ctrl, self.agent, self.db = ctrl, agent, ctrl.db
         self.root = Path(ctrl.env.data_dir) / "xbox"
         self.db._c.executescript(SCHEMA)   # additive tables, same pattern as tickets/selfdev
+        if "params" not in {c["name"] for c in self.db.all("PRAGMA table_info(xbox_jobs)")}:
+            self.db._c.execute("ALTER TABLE xbox_jobs ADD COLUMN params TEXT NOT NULL DEFAULT '{}'")
 
     # ── signing certificate (per installation; the private key never leaves the controller's data volume) ─────────
     @property
@@ -296,8 +299,20 @@ class Xbox:
             state, why = "wrong_device", "The device at this address is not the paired console (address changed?)."
         else:
             state, why = "online", "The console's Device Portal answered through the relay (Developer Mode)."
+        trust = None
+        if state == "certificate_changed":
+            ver = _version(online[0]["info"].get("version"))
+            trust = {"fingerprint": str(diag.get("fingerprint") or ""), "possible": False, "reason": ""}
+            if ver < TRUST_RELAY_VERSION:
+                trust["reason"] = ("the home relay is too old to do this from NOVA: run xbox-relay.ps1 from a new relay kit "
+                                   "once on the PC (it keeps the pairing), then approve here")
+            elif not trust["fingerprint"]:
+                trust["reason"] = "the relay did not report the new certificate yet: run a diagnosis"
+            else:
+                trust["possible"] = True
         self._expire()
         return {"state": state, "why": why, "console": self.console(), "diagnostics": diag, "relays": relays,
+                "certificate_trust": trust,
                 "certificate": self.certificate(), "publisher": PUBLISHER,
                 "queue": self.db.one("SELECT COUNT(*) n FROM xbox_jobs WHERE status IN ('queued','claimed')")["n"]}
 
@@ -322,6 +337,27 @@ class Xbox:
                         (bid, action, "queued", time.time())).lastrowid
         if bid and action in ("deploy", "launch"):
             self._stage(bid, "deployed" if action == "deploy" else "launched", "pending", f"{action} queued for the home relay")
+        return self._job_public(self.db.one("SELECT * FROM xbox_jobs WHERE id=?", (jid,)))
+
+    def trust_console_certificate(self, fingerprint: str) -> dict:
+        """The owner approves the console's new Device Portal certificate (it changes when the console restarts into
+        Developer Mode). Only the exact fingerprint the relay reported, and the relay checks it again on the console."""
+        fp = (fingerprint or "").strip().lower().replace(":", "")
+        if not SHA_RE.match(fp):
+            raise XboxError("invalid", "the certificate fingerprint must be 64 hex characters (SHA-256)")
+        st = self.status()
+        trust = st.get("certificate_trust")
+        if not trust:
+            raise XboxError("not_needed", "the console's certificate has not changed", 409)
+        if trust["fingerprint"] != fp:
+            raise XboxError("stale", "the relay now reports another certificate: refresh the page and look again", 409)
+        if not trust["possible"]:
+            raise XboxError("relay_update", trust["reason"], 409)
+        if self.db.one("SELECT id FROM xbox_jobs WHERE status IN ('queued','claimed') AND action='trust_certificate'"):
+            raise XboxError("busy", "the same action is already waiting for the relay", 409)
+        jid = self.db.x("INSERT INTO xbox_jobs(build_id,action,status,created,params) VALUES(NULL,?,?,?,?)",
+                        ("trust_certificate", "queued", time.time(), json.dumps({"fingerprint": fp}))).lastrowid
+        self.db.event("info", "xbox", f"owner approved the console's new certificate {fp[:12]}…")
         return self._job_public(self.db.one("SELECT * FROM xbox_jobs WHERE id=?", (jid,)))
 
     def _expire(self) -> None:
@@ -391,7 +427,10 @@ class Xbox:
         info = {k: body.get(k) for k in ("version", "platform", "openappx", "cert_installed")}
         c = body.get("console") if isinstance(body.get("console"), dict) else {}
         info["console"] = {k: c.get(k) for k in ("reachable", "auth", "pin_ok", "identity_ok", "dev_mode", "os_version",
-                                                 "device_family", "machine_name", "address", "detail", "checked_at")}
+                                                 "device_family", "machine_name", "address", "detail", "checked_at",
+                                                 "fingerprint")}
+        if not SHA_RE.match(str(info["console"].get("fingerprint") or "")):
+            info["console"]["fingerprint"] = None
         info["console"]["detail"] = str(info["console"].get("detail") or "")[:300]
         self.db.x("UPDATE xbox_relays SET last_seen=?, info=? WHERE id=?", (time.time(), json.dumps(info), relay["id"]))
         addr = str(info["console"].get("address") or "")
@@ -409,6 +448,10 @@ class Xbox:
                          (time.time(), relay["id"], j["id"])).rowcount != 1:
                 continue
             job = {"id": j["id"], "action": j["action"], "console": self.console()}
+            if j["action"] == "trust_certificate":
+                job["fingerprint"] = _loads(j.get("params"), {}).get("fingerprint", "")
+                jobs.append(job)
+                continue
             if j["build_id"]:
                 b = self.db.one("SELECT * FROM xbox_builds WHERE id=?", (j["build_id"],))
                 facts = _loads(b["facts"], {})
@@ -441,6 +484,11 @@ class Xbox:
         self.db.x("UPDATE xbox_jobs SET status=?, finished=?, result=? WHERE id=?",
                   ("done" if ok else "failed", time.time(), json.dumps(res), jid))
         bid = j["build_id"]
+        if ok and j["action"] == "trust_certificate":
+            c = self.db.kv_get("xbox_console", {}) or {}
+            if c.get("pin_sha256"):    # NOVA's copy (checked when a relay pairs) follows the console's new certificate
+                c["pin_sha256"] = _loads(j.get("params"), {}).get("fingerprint") or c["pin_sha256"]
+                self.db.kv_set("xbox_console", c)
         if bid and j["action"] == "deploy":
             self._stage(bid, "deployed", "done" if ok else "failed", res["detail"] or ("installed" if ok else "install failed"),
                         package_full_name=res["package_full_name"])
@@ -452,6 +500,13 @@ class Xbox:
         self.db.event("info" if ok else "warning", "xbox", f"relay job {jid} {j['action']}: {'ok' if ok else 'failed'}",
                       detail=res["detail"][:200])
         return self._job_public(self.db.one("SELECT * FROM xbox_jobs WHERE id=?", (jid,)))
+
+
+def _version(v: Any) -> tuple:
+    try:
+        return tuple(int(x) for x in str(v or "0").split(".")[:3])
+    except ValueError:
+        return (0,)
 
 
 def _private_ip(ip: str) -> bool:
@@ -481,6 +536,10 @@ class ConsoleBody(BaseModel):
 
 class ActionBody(BaseModel):
     action: str
+
+
+class TrustBody(BaseModel):
+    fingerprint: str
 
 
 class ConfirmBody(BaseModel):
@@ -599,6 +658,13 @@ def register(app: FastAPI, ctrl, agent, admin, admin_write) -> Xbox:
     async def xbox_diagnose():
         try:
             return svc.queue(None, "diagnose")
+        except XboxError as e:
+            return err(e)
+
+    @app.post("/autopilot/api/xbox/console/trust-certificate", dependencies=[Depends(admin_write)])
+    async def xbox_trust_certificate(body: TrustBody):
+        try:
+            return svc.trust_console_certificate(body.fingerprint)
         except XboxError as e:
             return err(e)
 

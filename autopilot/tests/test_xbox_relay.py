@@ -235,3 +235,56 @@ def test_only_one_relay_runs_and_it_reloads_changed_settings(relay, portal, monk
     with pytest.raises(Stop):
         relay.cmd_run(SimpleNamespace(once=False))
     assert seen == ["0" * 64, "1" * 64]
+
+
+async def test_owner_trusts_the_consoles_new_certificate_from_nova(agents, relay, portal):
+    """After a restart into Developer Mode the console shows a new Device Portal certificate. The owner approves the
+    exact fingerprint in NOVA (no visit to the relay PC); the relay pins it only if the console still shows it and the
+    same console answers behind it."""
+    ctrl, router, mgr, runner, gh, admin = agents(quality=True, workflow=True)
+    await admin.post("/autopilot/api/xbox/console", headers=WRITE, json={"host": "192.168.1.134", "pin_sha256": "0" * 64})
+    code = (await admin.post("/autopilot/api/xbox/pairing", headers=WRITE)).json()["code"]
+    token = (await admin.post("/autopilot/api/xbox/relay/pair", json={"code": code})).json()["token"]
+    cfg = config(relay, portal, token, pin="0" * 64)          # the certificate the relay pinned is no longer the console's
+    real = relay.device_fingerprint("127.0.0.1", portal.port)
+    nova = relay.Nova("https://ai.example", token, opener=AsgiOpener(admin, asyncio.get_running_loop()))
+
+    async def cycle():
+        return (await asyncio.to_thread(relay.cycle, nova, cfg))[1]
+
+    await cycle()
+    st = (await admin.get("/autopilot/api/xbox", headers=ADMIN)).json()
+    assert st["state"] == "certificate_changed"
+    assert st["certificate_trust"] == {"fingerprint": real, "possible": True, "reason": ""}
+    stale = await admin.post("/autopilot/api/xbox/console/trust-certificate", headers=WRITE, json={"fingerprint": "1" * 64})
+    assert stale.status_code == 409 and stale.json()["error"] == "stale"
+    ok = await admin.post("/autopilot/api/xbox/console/trust-certificate", headers=WRITE, json={"fingerprint": real})
+    assert ok.status_code == 200 and ok.json()["action"] == "trust_certificate"
+    again = await admin.post("/autopilot/api/xbox/console/trust-certificate", headers=WRITE, json={"fingerprint": real})
+    assert again.status_code == 409 and again.json()["error"] == "busy"
+
+    res = await cycle()
+    assert res[0]["ok"] and real[:12] in res[0]["detail"], res
+    assert relay.load_config()["console"]["pin_sha256"] == real
+    await cycle()
+    st = (await admin.get("/autopilot/api/xbox", headers=ADMIN)).json()
+    assert st["state"] == "online" and st["certificate_trust"] is None
+    assert st["console"]["pin_sha256"] == real                # NOVA's copy follows
+    gone = await admin.post("/autopilot/api/xbox/console/trust-certificate", headers=WRITE, json={"fingerprint": real})
+    assert gone.status_code == 409 and gone.json()["error"] == "not_needed"
+
+
+def test_relay_refuses_a_certificate_the_owner_did_not_approve_or_another_device(relay, portal):
+    real = relay.device_fingerprint("127.0.0.1", portal.port)
+    cfg = config(relay, portal, "t", pin="0" * 64)
+    res = relay.trust_certificate(cfg, "1" * 64)
+    assert not res["ok"] and "nothing changed" in res["detail"] and relay.load_config()["console"]["pin_sha256"] == "0" * 64
+    res = relay.trust_certificate(cfg, "not-a-fingerprint")
+    assert not res["ok"] and relay.load_config()["console"]["pin_sha256"] == "0" * 64
+    portal.machine = "SOMEONE-ELSES-PC"
+    res = relay.trust_certificate(cfg, real)
+    assert not res["ok"] and "different device" in res["detail"]
+    assert relay.load_config()["console"]["pin_sha256"] == "0" * 64 and cfg["console"]["pin_sha256"] == "0" * 64
+    portal.machine = "XBOX"
+    assert relay.trust_certificate(cfg, real)["ok"] and relay.load_config()["console"]["pin_sha256"] == real
+    assert relay.trust_certificate(cfg, real)["detail"] == "the console's certificate is already trusted"
