@@ -789,7 +789,7 @@ class AgentManager:
     async def _verify(self, tid: int, run: int, report: dict) -> None:
         """Run NOVA's gate after a run that ended normally and judge the delivery. Updates `report` in place."""
         q = self.quality(tid)
-        if not q or not q.get("enabled"):
+        if not q or not q.get("enabled") or self.task(tid)["state"] == "cancelling":
             return
         self._ev(tid, run, "status", text="NOVA is verifying the result (checks, tests, browser)")
         claims = qa.parse_acceptance(report.get("final_text", ""))
@@ -1239,6 +1239,10 @@ class AgentManager:
         report = self._report(tid, run, final, error, files, self.router.tag_cost(tag) - cost0)
         if final == "done" and report["outcome"] in ("completed", "unverified", "partial", "needs_attention"):
             await self._verify(tid, run, report)
+        if final == "done" and self.task(tid)["state"] == "cancelling":
+            # the owner stopped the task while its result was being collected or verified: it stays stopped
+            final = "cancelled"
+            report.update(outcome="cancelled", why="You stopped this task.", process="cancelled")
         state = "publishing" if final == "done" and report["outcome"] == "completed" else final
         self._set(tid, state=state, outcome=report["outcome"], report=json.dumps(report),
                   files_changed=len(files) or int(info.get("changed") or 0), ended=time.time(), error=error)

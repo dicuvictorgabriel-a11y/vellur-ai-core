@@ -108,3 +108,10 @@ cause) and Retry could never succeed.
   - The controller container limit is 512 MB (the VPS has 7.7 GB).
   - Verification of one run is attempted at most twice across controller restarts (`task_verifying_<id>`); after that
     the result is `unverified` with a blocker that explains it, and a follow-up message verifies again.
+- **Follow-up (same day): Cancel did not reach the task, and the fix could not install.** During recovery a task is
+  in state `recovering`, which the request's Cancel and the task page's Stop button did not count as running, so the
+  request showed *cancelled* while the task kept looping. The release installer waits while any task is unfinished,
+  so the release with the fix waited too. Now `recovering` counts as running (Cancel and Stop reach it), a task
+  stopped while its result is collected or verified ends `cancelled` (no verification, no correction), and the
+  installer's note names the unfinished task ids. Way out for a server that has the old code: on the VPS,
+  `sudo vac autoupdate install <commit> --force` (manual approval; skips the wait).
