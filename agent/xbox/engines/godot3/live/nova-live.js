@@ -31,6 +31,27 @@
   hideIfThrows(window.Navigator && Navigator.prototype, "serviceWorker");
 
   /* ── console capture (bounded) ─────────────────────────────────────────────────────────────────────────────── */
+  // Errors and warnings are also sent to the Live page, aggregated: once a second at most, one entry per distinct
+  // message with its count (docs/RUNTIME-INTEGRITY.md). Godot prints "ERROR: …" and its "   at: f (file:line)" location
+  // as two lines: they are joined. Nothing is dropped from the counts, only repeated texts.
+  var pending = {}, pendingN = 0, lastKey = "";
+  function queue(level, text) {
+    if (/^\s+at: /.test(text) && pending[lastKey] && pending[lastKey].text.indexOf("\n") < 0) {
+      pending[lastKey].text = (pending[lastKey].text + "\n" + text).slice(0, 800);
+      return;
+    }
+    if (/^(WARNING|USER WARNING):/.test(text)) level = "warning";
+    var key = level + "|" + text.split("\n")[0].slice(0, 300);
+    if (pending[key]) pending[key].count++;
+    else if (pendingN < 50) { pending[key] = { level: level, text: text.slice(0, 800), count: 1 }; pendingN++; }
+    lastKey = key;
+  }
+  setInterval(function () {
+    if (!pendingN) return;
+    var items = Object.keys(pending).map(function (k) { return pending[k]; });
+    pending = {}; pendingN = 0; lastKey = "";
+    post({ event: "console", items: items });
+  }, 1000);
   ["log", "warn", "error"].forEach(function (level) {
     var orig = console[level];
     console[level] = function () {
@@ -39,14 +60,17 @@
         live.logs.push({ t: Date.now() - live.started, level: level, text: text.slice(0, 500) });
         if (level === "error") live.errors++;
         if (live.logs.length > KEEP_LOGS) live.logs.splice(0, live.logs.length - KEEP_LOGS);
+        if (level !== "log") queue(level === "warn" ? "warning" : "error", text);
       } catch (e) { /* never break the game for a log line */ }
       return orig.apply(console, arguments);
     };
   });
   window.addEventListener("error", function (e) {
+    var stack = e.error && e.error.stack ? String(e.error.stack).split("\n").slice(0, 4).join("\n") : "";
+    var where = e.filename ? " (" + String(e.filename).split("/").pop() + ":" + (e.lineno || 0) + ")" : "";
     live.logs.push({ t: Date.now() - live.started, level: "error", text: String(e.message || e).slice(0, 500) });
     live.errors++;
-    post({ event: "error", text: String(e.message || e).slice(0, 300) });
+    post({ event: "error", text: (String(e.message || e) + where + (stack ? "\n" + stack : "")).slice(0, 600) });
   });
 
   /* ── game snapshots (sent by the nova_live.gd autoload) ───────────────────────────────────────────────────── */

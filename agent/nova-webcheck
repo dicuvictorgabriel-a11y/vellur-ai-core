@@ -1,0 +1,317 @@
+#!/usr/bin/env node
+// nova-webcheck — sustained runtime check of a game's real browser build (docs/RUNTIME-INTEGRITY.md). Trusted code run
+// by NOVA's runner after `nova-xbox web` (and usable by the agent while it works). Prints one JSON object on stdout.
+//
+// usage: nova-webcheck '<json>'  with {"dir": web export folder, "outdir", "exe", "idle_s": 20, "play_s": 30,
+//                                      "script": [steps] (optional, else the game's nova-webcheck.json or the default),
+//                                      "video": bool}
+//
+// The build is served exactly like Live Game serves it (a sandboxed frame with an opaque origin, CSP sandbox, embedded
+// by a page on another origin with the same allow= list) and played with the virtual controller through nova-live.js.
+// It runs for a while instead of stopping once the game has started: a game that boots, renders, and passes its unit
+// tests can still throw errors every frame (PROJECT CHAOS build #72: +16-17 errors per second on its main menu).
+//
+// Observed per phase (boot, menu idle, gameplay steps, pause/resume, background, controller reconnect, final idle):
+//   every console error/warning and uncaught exception, grouped by signature (numbers and ids normalised) with counts,
+//   first/last time and source (game | engine | bridge | browser); the game's own telemetry from nova_live.gd
+//   (fps, frame and physics ms, objects, nodes, orphan nodes, static memory, invalid numbers); screenshots.
+// Verdict: error_storm | recurring_errors | unresponsive | crashed | growth | invalid_numbers | warnings | healthy.
+// Software rendering in a container: fps and frame times are recorded but are not a performance measurement.
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const http = require('http');
+
+function load() {
+  try { return require('playwright-core'); } catch (e) { return require('playwright'); }
+}
+
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm', '.pck': 'application/octet-stream',
+  '.png': 'image/png', '.json': 'application/json' };
+// The headers Live Game sends with every game file (autopilot/app/xbox.py LIVE_HEADERS).
+const LIVE_HEADERS = { 'Content-Security-Policy': 'sandbox allow-scripts allow-pointer-lock', 'Access-Control-Allow-Origin': '*' };
+// Kept in step with frontend/src/views/LiveView.tsx (a test compares them).
+const FRAME_SANDBOX = 'allow-scripts allow-pointer-lock';
+const FRAME_ALLOW = 'gamepad *; autoplay *; fullscreen *';
+
+// Standard gamepad indices (W3C): A B X Y LB RB LT RT View Menu LS RS Up Down Left Right.
+const BTN = { A: 0, B: 1, X: 2, Y: 3, LB: 4, RB: 5, LT: 6, RT: 7, View: 8, Menu: 9, LS: 10, RS: 11, Up: 12, Down: 13, Left: 14, Right: 15 };
+
+// A generic session for any game: menus are driven with A/Down/B, gameplay with both sticks, jump, triggers and pause.
+// Games declare their own in nova-webcheck.json ({"script": [...]}) when this does not reach their gameplay.
+const DEFAULT_SCRIPT = [
+  { phase: 'menu_idle', wait: 'idle' },
+  { phase: 'enter_gameplay', press: 'A', hold: 0.2, after: 2 },
+  { press: 'A', hold: 0.2, after: 2 },
+  { phase: 'gameplay_idle', wait: 6 },
+  { phase: 'locomotion', axes: [0, -1, 0, 0], hold: 4, after: 0.5 },
+  { axes: [0.8, 0.3, 0, 0], hold: 2, after: 0.5 },
+  { phase: 'camera', axes: [0, 0, 1, 0], hold: 2, after: 0.5 },
+  { axes: [0, 0, -1, 0.4], hold: 2, after: 0.5 },
+  { phase: 'interaction', press: 'A', hold: 0.15, after: 1 },
+  { press: 'RT', hold: 1.5, after: 1 },
+  { press: 'X', hold: 0.15, after: 1 },
+  { press: 'Y', hold: 0.15, after: 1 },
+  { phase: 'pause_resume', press: 'Menu', hold: 0.2, after: 2 },
+  { press: 'Menu', hold: 0.2, after: 2 },
+  { phase: 'background', background: 3, after: 2 },
+  { phase: 'controller_reconnect', disconnect: 2, after: 2 },
+  { phase: 'final_idle', wait: 'play_rest' },
+];
+
+function signature(text) {
+  const first = String(text || '').split('\n')[0].trim();
+  return first
+    .replace(/0x[0-9a-f]+/gi, '#')
+    .replace(/\b\d+(\.\d+)?\b/g, '#')
+    .replace(/\[[A-Za-z]+:#\]/g, '[obj]')
+    .replace(/@[A-Za-z_]*@#/g, '@node')
+    .slice(0, 220);
+}
+
+// Where an error comes from, when the text says so deterministically; otherwise "browser".
+function source(text, stack) {
+  const t = String(text || ''), s = String(stack || '');
+  if (/nova-live\.js/.test(t + s) || /__novaLive/.test(t)) return 'bridge';
+  if (/^(SCRIPT ERROR|USER ERROR|USER WARNING)/m.test(t) || /res:\/\/[^\s]+\.gd/.test(t)) return 'game';
+  if (/^(ERROR|WARNING):/m.test(t) || /\bat: [\w:]+ \(/.test(t)) return 'engine';
+  return 'browser';
+}
+
+function serve(dir) {
+  return new Promise((resolve) => {
+    const srv = http.createServer((req, res) => {
+      const name = decodeURIComponent((req.url || '/').split('?')[0]).replace(/^\/+/, '') || 'index.html';
+      const p = path.join(dir, path.basename(name));
+      if (!fs.existsSync(p) || !fs.statSync(p).isFile()) { res.writeHead(404, LIVE_HEADERS); return res.end('not found'); }
+      res.writeHead(200, { ...LIVE_HEADERS, 'Content-Type': TYPES[path.extname(p)] || 'application/octet-stream' });
+      fs.createReadStream(p).pipe(res);
+    });
+    srv.listen(0, '127.0.0.1', () => resolve(srv));
+  });
+}
+
+function parentPage(src) {
+  return `<!doctype html><html><body style="margin:0;background:#000">
+<iframe id="g" src="${src}" sandbox="${FRAME_SANDBOX}" allow="${FRAME_ALLOW}" style="width:960px;height:540px;border:0"></iframe>
+<script>
+const f = document.getElementById('g'); let seq = 0; const wait = {}; window.states = []; window.bridgeErrors = [];
+window.addEventListener('message', e => { if (e.source !== f.contentWindow) return; const m = e.data; if (!m || m.nova !== 'live') return;
+  if (m.event === 'state') { window.states.push(Object.assign({ at: performance.now() }, m.state)); if (window.states.length > 4000) window.states.shift(); return; }
+  if (m.event === 'error') { window.bridgeErrors.push({ at: performance.now(), text: m.text }); return; }
+  const w = wait[m.id]; if (w) { delete wait[m.id]; m.ok ? w[0](m.result) : w[1](new Error(m.error)); } });
+window.live = (cmd, ...args) => new Promise((res, rej) => { const id = ++seq; wait[id] = [res, rej];
+  setTimeout(() => { if (wait[id]) { delete wait[id]; rej(new Error('no answer: ' + cmd)); } }, 10000);
+  f.contentWindow.postMessage({ nova: 'live', id, cmd, args }, '*'); });
+window.send = (cmd, ...args) => f.contentWindow.postMessage({ nova: 'live', id: 0, cmd, args }, '*');
+</script></body></html>`;
+}
+
+const pct = (xs, p) => { if (!xs.length) return null; const s = [...xs].sort((a, b) => a - b); return s[Math.min(s.length - 1, Math.floor(p * (s.length - 1)))]; };
+const round = (v, n = 2) => (v == null || !isFinite(v) ? null : Math.round(v * 10 ** n) / 10 ** n);
+
+async function main() {
+  const opts = JSON.parse(process.argv[2] || '{}');
+  const dir = path.resolve(opts.dir || '.');
+  const outdir = path.resolve(opts.outdir || path.join(dir, '..', 'webcheck'));
+  fs.mkdirSync(outdir, { recursive: true });
+  const idle = Math.max(3, Number(opts.idle_s || 20)), play = Math.max(5, Number(opts.play_s || 30));
+  let script = Array.isArray(opts.script) && opts.script.length ? opts.script : null;
+  const res = { ok: false, ran: false, tool: 'nova-webcheck 1', dir, idle_s: idle, play_s: play,
+    limitations: ['Chromium with software rendering in a container: fps and frame times are recorded, not a performance '
+      + 'measurement of any real device', 'the browser build is not the Xbox build: nothing here is evidence about the console'] };
+  if (!fs.existsSync(path.join(dir, 'index.html')) || !fs.existsSync(path.join(dir, 'nova-live.js'))) {
+    res.detail = 'no browser build with the Live Game bridge in ' + dir + ' (run nova-xbox web first)';
+    return res;
+  }
+  if (!script) {
+    const own = path.join(dir, 'nova-webcheck.json');
+    try { if (fs.existsSync(own)) { const j = JSON.parse(fs.readFileSync(own, 'utf8')); if (Array.isArray(j.script) && j.script.length) { script = j.script; res.script = 'game'; } } } catch (e) { res.script_error = String(e.message || e); }
+  }
+  if (!script) { script = DEFAULT_SCRIPT; res.script = 'default'; }
+
+  let pw;
+  try { pw = load(); } catch (e) { res.detail = 'playwright-core is not installed'; return res; }
+  const game = await serve(dir);
+  const page0 = http.createServer((req, r) => { r.writeHead(200, { 'Content-Type': 'text/html' });
+    r.end(parentPage(`http://127.0.0.1:${game.address().port}/index.html`)); });
+  await new Promise((r) => page0.listen(0, '127.0.0.1', r));
+  const exe = opts.exe || process.env.VELLUR_BROWSER || process.env.PW_CHROMIUM || undefined;
+  let browser;
+  const events = [];         // {t, phase, level, text, source, sig}
+  let phase = 'boot';
+  const phases = [];         // {name, start, end}
+  const t0 = Date.now();
+  const now = () => (Date.now() - t0) / 1000;
+  const mark = (name) => { if (phases.length) phases[phases.length - 1].end = now(); phases.push({ name, start: now(), end: null }); phase = name; };
+  mark('boot');
+  const add = (level, text, stack) => {
+    const t = String(text || '');
+    if (!t.trim()) return;
+    // Godot prints an error and its "   at: function (file:line)" location as two console lines: one event.
+    const last = events[events.length - 1];
+    if (/^\s+at: /.test(t) && last && now() - last.t < 0.5 && !/\n\s+at: /.test(last.text)) {
+      last.text = (last.text + '\n' + t).slice(0, 600);
+      if (last.source === 'browser') last.source = source(last.text);
+      return;
+    }
+    // The engine's own prefix decides the level (it prints warnings through console.error too).
+    if (/^(WARNING|USER WARNING):/.test(t)) level = 'warning';
+    else if (/^(ERROR|SCRIPT ERROR|USER ERROR):/.test(t)) level = 'error';
+    events.push({ t: now(), phase, level, text: t.slice(0, 600), source: source(t, stack), sig: signature(t) });
+  };
+  try {
+    browser = await pw.chromium.launch({ executablePath: exe, headless: true,
+      args: ['--no-sandbox', '--disable-dev-shm-usage', '--use-angle=swiftshader', '--enable-unsafe-swiftshader',
+        '--autoplay-policy=no-user-gesture-required'] });
+    const ctx = await browser.newContext({ viewport: { width: 960, height: 540 },
+      ...(opts.video ? { recordVideo: { dir: outdir, size: { width: 960, height: 540 } } } : {}) });
+    const page = await ctx.newPage();
+    page.on('console', (m) => {
+      const ty = m.type();
+      if (ty !== 'error' && ty !== 'warning') return;
+      // The harness page logs nothing itself; everything here comes from the game frame.
+      // Not the console location: nova-live.js wraps console.* (for the evidence), so every line would point at it.
+      add(ty === 'error' ? 'error' : 'warning', m.text());
+    });
+    page.on('pageerror', (e) => add('error', 'Uncaught ' + (e && e.message ? e.message : String(e)), e && e.stack));
+    page.on('crash', () => { res.crashed = true; add('error', 'the page crashed'); });
+    res.ran = true;
+    await page.goto(`http://127.0.0.1:${page0.address().port}/`);
+    const bootLimit = Math.max(30, Number(opts.boot_s || 150)) * 1000;
+    try {
+      await page.waitForFunction(() => window.states.length > 0, null, { timeout: bootLimit });
+      res.boot_s = round(now(), 1);
+    } catch (e) {
+      res.verdict = 'unresponsive';
+      res.detail = `the game sent no state within ${bootLimit / 1000} s (it did not start, or nova_live.gd is missing)`;
+    }
+    const frame = page.frames().find((f) => f !== page.mainFrame());
+    const shot = async (name) => { try { const p = path.join(outdir, `${name}.png`); await page.screenshot({ path: p }); (res.screenshots = res.screenshots || []).push(p); } catch (e) {} };
+    const sleep = (s) => page.waitForTimeout(Math.max(0, s) * 1000);
+    const pad = (axes, buttons) => page.evaluate(([a, b]) => window.send('setPad', { axes: a, buttons: b }), [axes, buttons]);
+    const zero = () => pad([0, 0, 0, 0], []);
+    if (!res.verdict) {
+      await sleep(1);
+      await shot('boot');
+      let used = 0;
+      for (const step of script) {
+        if (res.crashed) break;
+        if (step.phase) mark(step.phase);
+        if (step.wait === 'idle') { await sleep(idle); await shot(phase); continue; }
+        if (step.wait === 'play_rest') { await sleep(Math.max(3, play - used)); await shot(phase); continue; }
+        if (typeof step.wait === 'number') { await sleep(step.wait); used += step.wait; if (step.phase) await shot(phase); continue; }
+        if (step.background) {
+          // A hidden tab: the page and the frame see visibilitychange/hidden, timers slow down; then it comes back.
+          const cdp = await ctx.newCDPSession(page);
+          await cdp.send('Page.setWebLifecycleState', { state: 'frozen' }).catch(() => undefined);
+          await sleep(step.background);
+          await cdp.send('Page.setWebLifecycleState', { state: 'active' }).catch(() => undefined);
+          used += step.background;
+        } else if (step.disconnect) {
+          await page.evaluate(() => window.send('padOff'));
+          await sleep(step.disconnect);
+          await zero();
+          used += step.disconnect;
+        } else {
+          const b = Array(17).fill(0);
+          for (const k of [].concat(step.press || [])) if (BTN[k] !== undefined) b[BTN[k]] = 1;
+          await pad(step.axes || [0, 0, 0, 0], b);
+          await sleep(step.hold || 0.2);
+          await zero();
+          used += step.hold || 0.2;
+        }
+        if (step.after) { await sleep(step.after); used += step.after; }
+        if (step.phase) await shot(phase);
+      }
+      mark('end');
+    }
+    const states = await page.evaluate(() => window.states).catch(() => []);
+    const bridgeErrors = await page.evaluate(() => window.bridgeErrors).catch(() => []);
+    const ev = frame ? await frame.evaluate(() => window.__novaLive && window.__novaLive.evidence(600)).catch(() => null) : null;
+    res.bridge_counter = bridgeErrors.length;      // what the Live Game error counter would show
+    res.frame_errors = ev ? (ev.errors || []).length : null;
+    await ctx.close();
+    if (opts.video) {
+      const vids = fs.readdirSync(outdir).filter((n) => n.endsWith('.webm'));
+      if (vids.length) res.video = path.join(outdir, vids[vids.length - 1]);
+    }
+
+    // ── analysis ───────────────────────────────────────────────────────────────────────────────────────────────
+    const total = now();
+    const groups = new Map();
+    for (const e of events) {
+      const k = e.level + '|' + e.sig;
+      let g = groups.get(k);
+      if (!g) { g = { signature: e.sig, level: e.level, source: e.source, count: 0, first_s: round(e.t, 1), last_s: 0, phases: new Set(), example: e.text }; groups.set(k, g); }
+      g.count++; g.last_s = round(e.t, 1); g.phases.add(e.phase);
+    }
+    const sigs = [...groups.values()].map((g) => ({ ...g, phases: [...g.phases], rate_per_s: round(g.count / Math.max(1, g.last_s - g.first_s || 1), 2) }))
+      .sort((a, b) => b.count - a.count);
+    const errs = events.filter((e) => e.level === 'error');
+    res.errors = { total: errs.length, unique: new Set(errs.map((e) => e.sig)).size, warnings: events.length - errs.length,
+      rate_per_s: round(errs.length / Math.max(1, total), 2),
+      by_source: errs.reduce((o, e) => { o[e.source] = (o[e.source] || 0) + 1; return o; }, {}),
+      last_s: errs.length ? round(errs[errs.length - 1].t, 1) : null };
+    res.signatures = sigs.slice(0, 25);
+    res.phases = phases.filter((p) => p.end != null).map((p) => {
+      const pe = errs.filter((e) => e.t >= p.start && e.t < p.end);
+      const dur = Math.max(0.001, p.end - p.start);
+      const ps = states.filter((s) => s.at / 1000 >= p.start && s.at / 1000 < p.end);
+      const num = (k) => ps.map((s) => Number(s[k])).filter((v) => isFinite(v));
+      return { name: p.name, start_s: round(p.start, 1), seconds: round(dur, 1), errors: pe.length, error_rate_per_s: round(pe.length / dur, 2),
+        unique: new Set(pe.map((e) => e.sig)).size, fps_min: pct(num('fps'), 0), fps_median: pct(num('fps'), 0.5),
+        frame_ms_p95: pct(num('frame_ms'), 0.95), physics_ms_p95: pct(num('physics_ms'), 0.95),
+        objects: num('objects').length ? [num('objects')[0], num('objects').slice(-1)[0]] : null,
+        nodes: num('nodes').length ? [num('nodes')[0], num('nodes').slice(-1)[0]] : null,
+        orphans: num('orphans').length ? [num('orphans')[0], num('orphans').slice(-1)[0]] : null,
+        scene: ps.length ? ps[ps.length - 1].scene : null, paused: ps.length ? !!ps[ps.length - 1].paused : null };
+    });
+    const st = states.filter((s) => s && typeof s === 'object');
+    res.telemetry = { snapshots: st.length, fps_median: pct(st.map((s) => Number(s.fps)).filter(isFinite), 0.5),
+      objects: st.length ? [st[0].objects, st[st.length - 1].objects] : null,
+      nodes: st.length && st[0].nodes !== undefined ? [st[0].nodes, st[st.length - 1].nodes] : null,
+      orphans: st.length && st[0].orphans !== undefined ? [st[0].orphans, st[st.length - 1].orphans] : null,
+      static_mb: st.length ? [st[0].static_mb, st[st.length - 1].static_mb] : null,
+      invalid_numbers: st.filter((s) => s.invalid_numbers).length,
+      scenes: [...new Set(st.map((s) => s.scene).filter(Boolean))].slice(0, 10) };
+
+    // ── verdict ────────────────────────────────────────────────────────────────────────────────────────────────
+    const problems = [], warnings = [];
+    const storm = sigs.filter((g) => g.level === 'error' && g.count >= 10 && g.rate_per_s >= 0.5);
+    const recurring = sigs.filter((g) => g.level === 'error' && !storm.includes(g) && (g.count >= 3 || g.phases.length >= 2));
+    for (const g of storm) problems.push(`error storm: "${g.signature}" ×${g.count} (${g.rate_per_s}/s, ${g.source}) in ${g.phases.join(', ')}`);
+    for (const g of recurring) problems.push(`recurring error: "${g.signature}" ×${g.count} (${g.source}) in ${g.phases.join(', ')}`);
+    for (const g of sigs.filter((g) => g.level === 'error' && !storm.includes(g) && !recurring.includes(g))) warnings.push(`error once: "${g.signature}" (${g.source}, ${g.phases[0]})`);
+    const noisy = sigs.filter((g) => g.level === 'warning' && g.count >= 20);
+    for (const g of noisy) warnings.push(`repeated warning: "${g.signature}" ×${g.count}`);
+    const idlePhases = res.phases.filter((p) => /idle/.test(p.name) && p.seconds >= 3);
+    for (const p of idlePhases) {
+      for (const [k, lim] of [['objects', 300], ['nodes', 150], ['orphans', 50]]) {
+        const v = p[k];
+        if (v && v[1] - v[0] > lim && v[1] > v[0] * 1.1) problems.push(`growth while idle (${p.name}): ${k} ${v[0]} → ${v[1]} in ${p.seconds} s`);
+      }
+    }
+    if (res.telemetry.invalid_numbers) problems.push(`invalid numbers (NaN/inf) in ${res.telemetry.invalid_numbers} game snapshots`);
+    if (st.length && now() - (st[st.length - 1].at / 1000) > 10 && !res.crashed) problems.push('the game stopped reporting state before the end (frozen or hung)');
+    res.problems = problems;
+    res.warnings = warnings;
+    if (!res.verdict) {
+      res.verdict = res.crashed ? 'crashed' : storm.length ? 'error_storm' : recurring.length ? 'recurring_errors'
+        : problems.some((p) => p.startsWith('growth')) ? 'growth' : problems.some((p) => p.startsWith('invalid')) ? 'invalid_numbers'
+        : problems.length ? 'unresponsive' : warnings.length ? 'warnings' : 'healthy';
+    }
+    res.ok = res.verdict === 'healthy' || res.verdict === 'warnings';
+    res.seconds = round(now(), 1);
+    fs.writeFileSync(path.join(outdir, 'webcheck.json'), JSON.stringify({ ...res, events_sample: events.slice(0, 200) }, null, 1));
+  } catch (e) {
+    res.error = String((e && e.stack) || e).slice(0, 1500);
+  } finally {
+    if (browser) await browser.close().catch(() => undefined);
+    game.close(); page0.close();
+  }
+  return res;
+}
+
+main().then((r) => { process.stdout.write(JSON.stringify(r) + '\n'); process.exit(0); },
+  (e) => { process.stdout.write(JSON.stringify({ ok: false, ran: false, error: String(e && e.stack || e).slice(0, 1500) }) + '\n'); process.exit(0); });

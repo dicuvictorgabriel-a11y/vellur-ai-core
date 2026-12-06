@@ -203,6 +203,7 @@ def _xbox_checks(xf: Optional[dict]) -> list:
         out.extend(_asset_checks(xf.get("assets") or {}, xf.get("playtest")))
     if "audio" in xf:
         out.extend(_audio_checks(xf.get("audio") or {}, xf.get("playtest")))
+    out.extend(_web_runtime_checks(xf.get("web")))
     b = xf.get("build") or {}
     stage = b.get("stage", "")
     compiled = b.get("ok") or stage in ("audit", "package")
@@ -217,6 +218,28 @@ def _xbox_checks(xf: Optional[dict]) -> list:
                           f"{xf.get('package')} · {b.get('version')} · {b.get('package_bytes', 0) // 1024} KiB (unsigned)"
                           if b.get("ok") else f"{b.get('error', '')}"))
     return out
+
+
+def _web_runtime_checks(web) -> list:
+    """Browser runtime health (docs/RUNTIME-INTEGRITY.md): nova-webcheck played the real browser build for a while
+    (menu idle, gameplay, pause, background, controller reconnect). Starting, rendering and passing unit tests do not
+    make a game healthy: an error storm, recurring errors, a crash, a hang, uncontrolled growth or NaN in the game's
+    state fail the delivery. A check that could not run is "unavailable" (never a pass). Browser evidence only: it says
+    nothing about the native package or the console."""
+    if not isinstance(web, dict) or not web.get("ok") or "runtime" not in web:
+        return []
+    rt = web.get("runtime") or {}
+    label = "Browser runtime health (real web build, sustained run)"
+    if not rt.get("ran"):
+        return [_check("web_runtime_health", label, "unavailable", rt.get("detail") or rt.get("error") or "the check did not run")]
+    errs = rt.get("errors") or {}
+    phases = ", ".join(p.get("name", "?") for p in (rt.get("phases") or [])[:12])
+    summary = (f"{rt.get('verdict')}: {errs.get('total', 0)} errors ({errs.get('unique', 0)} unique, "
+               f"{errs.get('rate_per_s', 0)}/s) over {rt.get('seconds')} s; phases {phases}")
+    if rt.get("ok"):
+        extra = "; ".join((rt.get("warnings") or [])[:3])
+        return [_check("web_runtime_health", label, "passed", summary + (f"; warnings: {extra}" if extra else ""))]
+    return [_check("web_runtime_health", label, "failed", "; ".join((rt.get("problems") or [])[:4]) or summary)]
 
 
 def visual_summary(scenes: list) -> dict:

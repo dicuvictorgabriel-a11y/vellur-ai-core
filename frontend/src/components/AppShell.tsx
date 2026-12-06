@@ -164,7 +164,9 @@ export function AppShell({ route, children }: { route: Route; children: ReactNod
   );
 
   return (
-    <div className={`n-shell${collapsed ? " is-collapsed" : ""}${railOpen ? " is-rail-open" : ""}`}>
+    // Live Game is immersive on phones: NOVA's top bar and tab bar step aside so they never cover the game or the touch
+    // controller (owner's iPhone recording, 2026-12-06); the Live toolbar keeps "Back to the request".
+    <div className={`n-shell${collapsed ? " is-collapsed" : ""}${railOpen ? " is-rail-open" : ""}${route.name === "live" ? " is-immersive" : ""}`}>
       <a className="n-skip" href="#main-content" onClick={(e) => { e.preventDefault(); const main = document.getElementById("main-content"); if (main) requestAnimationFrame(() => main.focus()); }}>
         Skip to content
       </a>

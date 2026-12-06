@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { emptyDiagnostics, record, type Diagnostics } from "./health";
 
 /** The game runs in a sandboxed frame (opaque origin): the only link is postMessage (docs/LIVE-GAME-STUDIO.md).
  *  Everything the frame sends is untrusted data from agent-written code: it is shown or attached, never executed. */
@@ -36,25 +37,37 @@ const TIMEOUT_MS = 20000;
 export function useGameBridge(frame: React.RefObject<HTMLIFrameElement | null>, key: string) {
   const [ready, setReady] = useState(false);
   const [last, setLast] = useState<GameState | null>(null);
-  const [errors, setErrors] = useState(0);
+  const [diag, setDiag] = useState<Diagnostics>(emptyDiagnostics);
+  const [lastStateAt, setLastStateAt] = useState(0);
   const pending = useRef(new Map<number, [(v: unknown) => void, (e: Error) => void, number]>());
   const seq = useRef(0);
 
   useEffect(() => {
     setReady(false);
     setLast(null);
-    setErrors(0);
+    setDiag(emptyDiagnostics());
+    setLastStateAt(0);
     const waiting = pending.current;
     const onMessage = (event: MessageEvent) => {
       const win = frame.current?.contentWindow;
       if (!win || event.source !== win) return;
-      const m = event.data as { nova?: string; id?: number; ok?: boolean; result?: unknown; error?: string; event?: string; state?: GameState };
+      const m = event.data as { nova?: string; id?: number; ok?: boolean; result?: unknown; error?: string; event?: string; state?: GameState;
+        text?: string; items?: { text?: string; level?: string; count?: number }[] };
       if (!m || typeof m !== "object" || m.nova !== "live") return;
       if (m.event === "ready") setReady(true);
       else if (m.event === "state" && m.state && typeof m.state === "object") {
         setReady(true);
         setLast(m.state);
-      } else if (m.event === "error") setErrors((n) => n + 1);
+        setLastStateAt(Date.now());
+      } else if (m.event === "error") {
+        // An uncaught exception in the frame (every build's nova-live.js sends these).
+        setDiag((d) => record(d, String(m.text || "Uncaught error"), "error"));
+      } else if (m.event === "console" && Array.isArray(m.items)) {
+        // Console errors/warnings of the game and the engine, aggregated by the frame once a second (newer builds).
+        const items = m.items.slice(0, 50);
+        setDiag((d) => items.reduce((next, it) => record(next, String(it.text || ""), it.level === "warning" ? "warning" : "error",
+          Math.max(1, Math.min(100000, Number(it.count) || 1))), d));
+      }
       else if (typeof m.id === "number") {
         const w = waiting.get(m.id);
         if (!w) return;
@@ -94,5 +107,5 @@ export function useGameBridge(frame: React.RefObject<HTMLIFrameElement | null>, 
     frame.current?.contentWindow?.postMessage({ nova: "live", id: 0, cmd, args }, "*");
   }, [frame]);
 
-  return { ready, last, errors, call, send };
+  return { ready, last, errors: diag.errors, diag, lastStateAt, call, send };
 }

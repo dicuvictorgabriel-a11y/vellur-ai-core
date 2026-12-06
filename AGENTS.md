@@ -344,3 +344,13 @@ what works and what is broken, and the acceptance checklist. Precision Studio wa
 - Flax: evaluated, not integrated (docs/FLAX.md: Xbox only through the GDK).
 - Tests: `autopilot/tests/test_live.py` (real engine in CI), `frontend/e2e/live.spec.ts` (preview stub
   `dev/live-demo`). Agent idle time: `GET /autopilot/api/agent/tasks/{id}/timing` (`app/timing.py`).
+
+## Runtime Integrity (PROJECT GAMECRAFT, 2026-12-06, docs/RUNTIME-INTEGRITY.md — read it first)
+
+- Running ≠ healthy. `agent/nova-webcheck` plays every real browser build in Live Game's own sandboxed frame (menu
+  idle, gameplay, pause, background, controller reconnect), aggregates errors by signature/rate/phase plus the game's
+  telemetry, and the gate's mandatory `web_runtime_health` fails storms, recurring errors, growth, NaN and hangs.
+  A check that could not run is `unavailable`, never a pass. Browser evidence only.
+- Live Game health (`views/live/health.ts`): status chip with health states, diagnostics panel, "send these errors
+  in a revision". Never suppress or filter errors to make a game look healthy; fix their cause.
+- `FRAME_SANDBOX`/`FRAME_ALLOW` in nova-webcheck must equal LiveView's frame (a test checks it).

@@ -99,6 +99,7 @@ COPY vellur-screenshot /usr/local/bin/vellur-screenshot
 COPY vellur-image /usr/local/bin/vellur-image
 COPY nova-rea-mcp /usr/local/bin/nova-rea-mcp
 COPY nova-browser-check /usr/local/bin/nova-browser-check
+COPY nova-webcheck /usr/local/bin/nova-webcheck
 COPY nova-xbox /usr/local/bin/nova-xbox
 # nova-assets reads the curated CC0 index from /usr/local/share/nova/xbox/assets (copied with xbox/ below).
 COPY nova-assets /usr/local/bin/nova-assets

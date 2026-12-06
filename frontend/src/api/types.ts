@@ -649,6 +649,20 @@ export interface XboxWeb {
   bytes?: number;
   seconds?: number;
   note?: string;
+  /** nova-webcheck: sustained runtime check of this browser build (docs/RUNTIME-INTEGRITY.md). */
+  runtime?: XboxWebRuntime;
+}
+
+export interface XboxWebRuntime {
+  ran?: boolean;
+  ok?: boolean;
+  verdict?: string;
+  detail?: string;
+  seconds?: number;
+  errors?: { total?: number; unique?: number; rate_per_s?: number; by_source?: Record<string, number> };
+  problems?: string[];
+  warnings?: string[];
+  phases?: { name: string; seconds: number; errors: number; error_rate_per_s: number }[];
 }
 
 export interface XboxLiveVersion {

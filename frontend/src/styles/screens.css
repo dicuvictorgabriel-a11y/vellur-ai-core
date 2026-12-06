@@ -841,12 +841,20 @@
   .lv-screen { max-block-size: none; }
   .lv-bar .lv-volume input { inline-size: 64px; }
 }
+/* Phones: Live Game is immersive (AppShell adds .is-immersive on this route): no NOVA top bar or tab bar over the game. */
+@media (max-width: 700px), (orientation: landscape) and (max-height: 500px) {
+  .n-shell.is-immersive .n-tabbar, .n-shell.is-immersive .n-topbar { display: none; }
+  .n-shell.is-immersive .n-main { padding: calc(0.4rem + env(safe-area-inset-top)) calc(0.4rem + env(safe-area-inset-right))
+    calc(0.4rem + env(safe-area-inset-bottom)) calc(0.4rem + env(safe-area-inset-left)); }
+  /* the open control bar floats over the top of the picture instead of pushing the game below the screen */
+  .lv-bar:not(.is-collapsed) { grid-row: 2; align-self: start; margin: 6px; max-block-size: calc(100% - 12px); overflow: auto; }
+}
 @media (orientation: portrait) and (max-width: 700px) {
-  /* the game letterboxes inside; the touch controller gets room around the picture; the tab bar stays clear */
-  .lv-screen { aspect-ratio: auto; block-size: calc(100dvh - 16.5rem - env(safe-area-inset-bottom)); max-block-size: none; }
+  /* the game letterboxes inside; the touch controller gets room around the picture */
+  .lv-screen { aspect-ratio: auto; block-size: calc(100dvh - 6.5rem - env(safe-area-inset-top) - env(safe-area-inset-bottom)); max-block-size: none; }
 }
 @media (orientation: landscape) and (max-height: 500px) {
-  .lv-screen { max-block-size: calc(100dvh - 10.5rem); }
+  .lv-screen { max-block-size: calc(100dvh - 3.6rem - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
 }
 
 /* touch controller: sits over the picture, only its controls take touches; sized from the picture (container units) */
@@ -900,3 +908,17 @@
 .ws-head .ws-now { margin-block-start: 0.75rem; }
 .ws-earlier { display: flex; justify-content: center; padding-block: 0.25rem; }
 .ws-more { justify-self: start; margin-block-start: 0.2rem; font-size: 0.78rem; }
+
+/* Live Game runtime diagnostics (docs/RUNTIME-INTEGRITY.md) */
+.lv-diag { inline-size: min(440px, calc(100% - 16px)); max-block-size: calc(100% - 16px); overflow: auto; }
+.lv-diag-facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 10px; margin: 0; font-size: 0.8rem; }
+.lv-diag-facts dt { color: var(--n-ink-2); }
+.lv-diag-facts dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.lv-diag-list { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; font-size: 0.78rem; }
+.lv-diag-row { display: flex; align-items: center; gap: 6px; inline-size: 100%; padding: 4px 2px; border: 0; background: none;
+  color: inherit; font: inherit; text-align: start; cursor: pointer; }
+.lv-diag-list li.is-warning .lv-diag-row b { color: var(--n-ink-2); }
+.lv-diag-sig { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lv-diag-text { margin: 0 0 4px; padding: 6px; max-block-size: 10rem; overflow: auto; white-space: pre-wrap; font-size: 0.74rem;
+  background: var(--n-hover); border-radius: var(--n-r-sm); font-family: var(--n-mono); }
+.lv-diag-actions { display: flex; justify-content: flex-end; }
