@@ -55,6 +55,7 @@ export function ModelsView() {
         routes={(llm.data.routes || {}) as Record<string, string[]>}
         effective={llm.data.effective || {}}
         pool={poolFrom(routing.data, llm.data)}
+        catalog={models.data.models}
         saving={busy}
         onSave={saveRoutes}
       />

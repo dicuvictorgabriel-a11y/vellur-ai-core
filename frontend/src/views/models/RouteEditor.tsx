@@ -1,7 +1,30 @@
 import { useMemo, useState } from "react";
-import { Button, InlineNotification, Select, SelectItem, Tag } from "@carbon/react";
+import { Button, ComboBox, InlineNotification, Tag } from "@carbon/react";
 import { ArrowUp, ArrowDown, Close, Add } from "@carbon/icons-react";
-import type { LlmTarget } from "../../api/types";
+import type { LlmTarget, ModelsCatalogRow } from "../../api/types";
+
+type Choice = { target: string; label: string };
+const money = (v?: number) => (typeof v === "number" ? `$${Number(v.toFixed(3))}` : "?");
+
+/** Targets a role can use: everything already routed, plus the loaded catalogs (image models only for vellur-image). */
+function choicesFor(role: string, pool: string[], catalog: ModelsCatalogRow[], taken: string[]): Choice[] {
+  const rows = new Map(catalog.map((r) => [r.target, r]));
+  const all = new Set(pool);
+  for (const r of catalog) {
+    const image = Boolean(r.image_generation);
+    if (role === "vellur-image" ? image : !image || Boolean(r.tool_call)) all.add(r.target);
+  }
+  return [...all]
+    .filter((t) => !taken.includes(t))
+    .sort()
+    .map((target) => {
+      const r = rows.get(target);
+      const priced = r && (typeof r.in === "number" || typeof r.out === "number");
+      const bits = [priced ? `${money(r?.in)} / ${money(r?.out)} per 1M` : "", r?.tool_call ? "tools" : "", r?.vision ? "vision" : ""]
+        .filter(Boolean);
+      return { target, label: bits.length ? `${target} · ${bits.join(" · ")}` : target };
+    });
+}
 
 const ROLE_HINTS: Record<string, string> = {
   "vellur-coder": "Coding model used for Build/Ship work and the agent.",
@@ -75,12 +98,15 @@ export function RouteEditor({
   routes,
   effective,
   pool,
+  catalog = [],
   saving,
   onSave,
 }: {
   routes: Record<string, string[]>;
   effective: Record<string, LlmTarget[]>;
   pool: string[];
+  /** Models from the loaded provider catalogs (Providers, Load catalog), offered in "Add target". */
+  catalog?: ModelsCatalogRow[];
   saving: boolean;
   onSave: (routes: Record<string, string[]>) => Promise<void>;
 }) {
@@ -147,7 +173,9 @@ export function RouteEditor({
             .catch((reason) => setNotice({ kind: "error", text: String(reason) }));
         }}
       >
-        {Object.entries(draft).map(([role, targets]) => (
+        {Object.entries(draft).map(([role, targets]) => {
+          const choices = choicesFor(role, pool, catalog, targets || []);
+          return (
           <fieldset key={role} className="nova-route-role">
             <legend>{role}</legend>
             {ROLE_HINTS[role] ? <p className="nova-note">{ROLE_HINTS[role]}</p> : null}
@@ -169,21 +197,22 @@ export function RouteEditor({
               })}
             </ul>
             <div className="nova-route-add">
-              <Select
+              <ComboBox<Choice>
                 id={`nova-route-add-${role}`}
                 size="sm"
-                labelText={`Add target to ${role}`}
-                hideLabel
-                value={adding[role] || ""}
-                onChange={(event) => setAdding((prev) => ({ ...prev, [role]: (event.target as HTMLSelectElement).value }))}
-              >
-                <SelectItem value="" text="Add target…" />
-                {pool
-                  .filter((target) => !(targets || []).includes(target))
-                  .map((target) => (
-                    <SelectItem key={target} value={target} text={target} />
-                  ))}
-              </Select>
+                titleText=""
+                aria-label={`Add target to ${role}`}
+                placeholder="Add target… (type to search, e.g. sonnet)"
+                items={choices}
+                itemToString={(item) => (item ? item.label : "")}
+                selectedItem={choices.find((c) => c.target === adding[role]) ?? null}
+                shouldFilterItem={({ item, inputValue }: { item: Choice; inputValue: string | null }) =>
+                  !inputValue || item.label.toLowerCase().includes(inputValue.toLowerCase())
+                }
+                onChange={({ selectedItem }: { selectedItem?: Choice | null }) =>
+                  setAdding((prev) => ({ ...prev, [role]: selectedItem?.target || "" }))
+                }
+              />
               <Button
                 kind="ghost"
                 size="sm"
@@ -194,7 +223,8 @@ export function RouteEditor({
               />
             </div>
           </fieldset>
-        ))}
+          );
+        })}
         <div className="nova-card-actions">
           <Button type="submit" kind="primary" disabled={saving || !dirty}>
             {saving ? "Saving…" : "Save routing"}

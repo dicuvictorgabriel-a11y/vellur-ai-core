@@ -104,9 +104,8 @@ export function Providers({
                     size="sm"
                     onClick={() =>
                       run(`Catalog ${provider.name}`, async () => {
-                        await api.loadCatalog(provider.name);
-                        const list = await api.catalog(provider.name);
-                        setNotice({ kind: "success", text: `${provider.name}: ${list.length} models in catalog.` });
+                        const list = await api.loadCatalog(provider.name);
+                        setNotice({ kind: "success", text: `${provider.name}: ${list.models.length} models in catalog. Add them to a route below.` });
                       }, true)
                     }
                     disabled={busy !== null}
