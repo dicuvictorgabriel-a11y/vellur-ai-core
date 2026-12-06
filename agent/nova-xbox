@@ -586,6 +586,24 @@ def cmd_api(a) -> int:
     return out({"ok": True, "classes": len(api), "file": str(g.INDEX)}, a.json, 0)
 
 
+def godot_parse(godot: str, stage: Path, env: dict) -> dict:
+    """Every script through Godot 3.6's own parser in one process (well under a second). Catches what the static API
+    check cannot (typed return mismatches, names that shadow engine classes such as `const Skin`) before the headless
+    tests, which hang on a parse error until their timeout."""
+    src = SHARE / "engines" / "godot3" / "api" / "nova_parse.gd"
+    if not src.is_file():
+        return {"skipped": "nova_parse.gd missing"}
+    shutil.copy2(src, stage / "nova_parse.gd")
+    scripts = ["res://" + str(f.relative_to(stage)) for f in sorted(stage.rglob("*.gd"))
+               if f.name != "nova_parse.gd" and not ({".import", ".nova", ".git"} & set(f.relative_to(stage).parts))]
+    code, log = run([godot, "--no-window", "--path", str(stage), "--script", "res://nova_parse.gd", *scripts], timeout=120, env=env)
+    (stage / "nova_parse.gd").unlink()
+    m = re.search(r"NOVA_PARSE_BAD (\[.*\])", log)
+    bad = json.loads(m.group(1)) if m else []
+    lines = [ln for ln in log.splitlines() if "SCRIPT ERROR" in ln or ln.strip().startswith("at: GDScript::reload")]
+    return {"bad": bad, "scripts": len(scripts), "log": "\n".join(lines)[-4000:]}
+
+
 def godot_test(a, d: Path, p: dict) -> int:
     t0 = time.time()
     # Before importing anything: code Godot 3.6 cannot run, with the Godot 3.6 replacement (docs/GODOT-API.md).
@@ -622,6 +640,10 @@ def godot_test(a, d: Path, p: dict) -> int:
                         timeout=600, env=env)
         if code != 0:
             return out({"ok": False, "ran": False, "stage": "import", "log": imp[-6000:]}, a.json, 1)
+        parse = godot_parse(godot, stage, env)
+        if parse.get("bad"):
+            return out({"ok": False, "ran": False, "engine": "godot3", "stage": "parse", "bad": parse["bad"],
+                        "log": "Godot 3.6 parse errors (the tests would hang on them):\n" + parse["log"]}, a.json, 1)
         code, run_log = run([godot, "--no-window", "--path", str(stage), "--script", tests], timeout=600, env=env)
     run_log = "\n".join(ln for ln in run_log.splitlines() if "NULL RID" not in ln and "visual_server_raster.cpp" not in ln)
     m = re.search(r"(\d+)/(\d+) checks passed", run_log)

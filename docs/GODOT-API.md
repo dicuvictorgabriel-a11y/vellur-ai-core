@@ -31,6 +31,19 @@ and comes from the pinned engine itself.
 - **Prompt:** every Xbox request gets one line about these commands (`gamecraft.prompt_section`). The
   `nova-gamecraft` skill tells agents to look classes up before writing code.
 
+## Engine parser stage and shadowed engine classes
+
+Some mistakes are valid-looking Godot 3 but still fail Godot 3.6's own parser, for example a `-> Skeleton` function
+returning a `Node` variable. A headless test run then hangs on the parse error until its 600 s timeout: CHAOS did
+exactly that. Two guards now stop this early:
+
+- **Parse stage.** After the import and before the headless tests, `nova-xbox test` loads every script through the
+  engine's parser in one process (`engines/godot3/api/nova_parse.gd`, about a second). Bad scripts stop the run at stage
+  `parse` and are named in `bad`, with the engine's `SCRIPT ERROR` lines in the log.
+- **Shadow rule.** The static check reports `const`, `var`, `class` and `class_name` names that equal a Godot 3.6
+  engine class, as kind `shadows-engine-class`, with "rename it, e.g. SkinScript". The real case was
+  `const Skin = preload("res://scripts/skin.gd")`: Godot 3.6 has a native class `Skin`.
+
 ## Verified against the engine
 
 Each Godot 4 snippet in `autopilot/tests/test_godot_api.py` fails to parse with Godot 3.6's own parser
@@ -77,6 +90,7 @@ New lessons from CHAOS:
 | `bullet-6dof-deprecation-warning` | godot3 | Verified above. |
 | `collision-is-not-the-character` | universal | CHAOS draws its ragdoll limbs as primitive meshes. |
 | `export-import-noise` | godot3 | |
+| `joint-placed-before-bodies` | godot3 | Placing a joint after assigning its bodies left every anchor at the ragdoll's origin. CHAOS limbs stretched 1.1 m on a hard hit; with the joint placed first the gap was 0.14 m. |
 
 Lessons are inserted into Knowledge once and are not overwritten, so the owner's edits survive. That also means an
 updated body reaches an existing server only through the owner's Knowledge page.

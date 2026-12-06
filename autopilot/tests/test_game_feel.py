@@ -361,3 +361,11 @@ def test_evaluation_reports_game_feel_separately():
     ev = gamecraft.evaluate(FakeAgent(bad, []), 7)
     assert ev["game_feel"]["earned"] == {"runtime_integrity": False, "skill_game_feel": False, "measured_audio": False,
                                          "audio_check": True}
+
+
+def test_ragdoll_joint_lesson_is_found_for_ragdoll_requests_only(rig):
+    k = Knowledge(rig().db)
+    gamecraft.seed(k)
+    ids = lambda text: [r["source"].rsplit(":", 1)[-1] for r in gamecraft.lessons_for(k, text, limit=8)]
+    assert "joint-placed-before-bodies" in ids("my ragdoll limbs stretch apart when the character is hit")
+    assert "joint-placed-before-bodies" not in ids("a trivia quiz with a high-score table")

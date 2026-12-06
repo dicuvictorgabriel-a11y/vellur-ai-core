@@ -134,3 +134,34 @@ def test_ci_the_committed_index_matches_the_pinned_engine_and_its_parser_agrees(
         parse_error = "Parse Error" in (p.stdout + p.stderr)
         assert parse_error == (name != "valid.gd"), (name, (p.stdout + p.stderr)[-400:])
     assert shutil.which(str(GODOT)) or GODOT.exists()
+
+
+def test_names_that_shadow_an_engine_class_are_reported(tmp_path):
+    # `const Skin = preload(...)` is a Godot 3.6 parse error ("shadows a native class"): CHAOS hit it with skin.gd
+    files = write(tmp_path, {"shadow": "extends Spatial\nconst Skin = preload(\"res://skin.gd\")\nvar Camera = 1\n",
+                             "fine": "extends Spatial\nconst SkinScript = preload(\"res://skin.gd\")\nvar camera = 1\n"})
+    r = g.check(files, root=str(tmp_path))
+    hits = [(p["file"], p["line"], p["kind"]) for p in r["problems"]]
+    assert ("shadow.gd", 2, "shadows-engine-class") in hits and ("shadow.gd", 3, "shadows-engine-class") in hits
+    assert not [h for h in hits if h[0] == "fine.gd"]
+    assert next(p["use"] for p in r["problems"] if p["line"] == 2) == "rename it, e.g. SkinScript"
+
+
+@needs_godot
+def test_ci_nova_xbox_test_stops_at_the_engine_parser_instead_of_hanging(tmp_path):
+    """A parse error the static check cannot see (a typed return mismatch) makes Godot 3.6's headless tests wait until
+    their timeout; the parse stage reports it in seconds, naming the file."""
+    proj = tmp_path / "game"
+    (proj / "game" / "tests").mkdir(parents=True)
+    (proj / "nova-xbox.json").write_text(json.dumps({"engine": "godot3", "name": "ParseTest", "version": "1.0.0",
+                                                    "godot": {"project": "game", "tests": "res://tests/run.gd"}}))
+    (proj / "game" / "project.godot").write_text("config_version=4\n")
+    (proj / "game" / "rig.gd").write_text("extends Spatial\nfunc find_rig() -> Skeleton:\n\tvar n: Node = self\n\treturn n\n")
+    (proj / "game" / "tests" / "run.gd").write_text("extends SceneTree\nfunc _init():\n\tprint(\"1/1 checks passed\")\n\tquit(0)\n")
+    code, r = cli("api", "check", str(proj))
+    assert code == 0 and r["errors"] == 0                     # invisible to the static check
+    code, r = cli("test", str(proj))
+    assert code == 1 and r["stage"] == "parse" and r["bad"] == ["res://rig.gd"], r
+    (proj / "game" / "rig.gd").write_text("extends Spatial\nfunc find_rig() -> Spatial:\n\treturn self\n")
+    code, r = cli("test", str(proj))
+    assert code == 0 and r["ok"] and r["passed"] == 1, r

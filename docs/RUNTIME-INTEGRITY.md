@@ -38,6 +38,11 @@ A game can set the timings and its own script in `nova-xbox.json`:
   {"phase": "gameplay", "press": "A", "hold": 0.2, "after": 2}, {"phase": "drive", "axes": [0, -1, 0, 0], "hold": 4}]}
 ```
 
+Presses last at least 3 of the game's own frames, using the frame time the game last reported, and at most 3 s. The
+game also gets 2 released frames before the next press. Without this, a game polling the pad once per frame can miss a
+short press entirely. CHAOS ran at 1–2 fps with software rendering, and a 0.2 s press of A never left its menu. Every
+press is recorded in `steps` with the asked and the actual hold.
+
 The runner clamps the settings: `idle_s` to 5–120, `play_s` to 10–240, and the script to at most 200 steps. The
 whole check times out after 420 s.
 

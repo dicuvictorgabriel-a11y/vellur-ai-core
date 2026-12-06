@@ -483,6 +483,24 @@
       "evidence": "Headless Godot 3.6: printed once after the first joint connected, not for a second joint, with 0 set_param calls; CHAOS build #72: 1 occurrence in a 100 s browser run. Test: docs/GODOT-API.md reproduction: headless Godot 3.6, two RigidBodies and one Generic6DOFJoint, no set_param call"
     },
     {
+      "id": "joint-placed-before-bodies",
+      "scope": "godot3",
+      "title": "Godot 3: place a Joint before assigning its bodies, or the anchors are wrong",
+      "tags": "godot3,physics,joint,generic6dof,ragdoll,anchor,stretch,limbs",
+      "critical": false,
+      "verified": true,
+      "symptom": "A ragdoll stands fine but hard hits stretch limbs far from their parents (arms left behind, gaps of a metre); a skin bound to the bodies tears.",
+      "root_cause": "Godot 3 computes each joint's anchor in both bodies when set_node_a/set_node_b run, from the joint's global transform at that moment. Moving the joint afterwards does not move the anchors, so they all sat at the ragdoll's origin.",
+      "wrong_assumption": "\"Setting the joint's position after connecting the bodies is the same as before.\"",
+      "correct_pattern": "add_child(joint); joint.global_transform = <anchor>; then set_node_a/set_node_b. Test it: record each anchor in both bodies at creation and assert the largest separation stays a few centimetres through a hard hit and a fall.",
+      "source": "PROJECT CHAOS ragdoll.gd _make_joint (fixed in PROJECT-CHAOS PR #2)",
+      "regression_test": "CHAOS game/tests/run_tests.gd: \"the joints hold through the hit and the fall\" (ragdoll.joint_gap() < 0.2 m); it fails with the old order",
+      "engine": "Godot 3.6-stable, Bullet",
+      "runtime_evidence": "CHAOS impact test, headless Godot 3.6: largest joint gap 1.116 m with the old order, 0.138 m with the joint placed first; skin follow error 1.816 m -> under 0.3 m.",
+      "body": "add_child(joint); joint.global_transform = <anchor>; then set_node_a/set_node_b. Test it: record each anchor in both bodies at creation and assert the largest separation stays a few centimetres through a hard hit and a fall. Cause: Godot 3 computes each joint's anchor in both bodies when set_node_a/set_node_b run, from the joint's global transform at that moment. Moving the joint afterwards does not move the anchors, so they all sat at the ragdoll's origin.",
+      "evidence": "CHAOS impact test, headless Godot 3.6: largest joint gap 1.116 m with the old order, 0.138 m with the joint placed first; skin follow error 1.816 m -> under 0.3 m. Test: CHAOS game/tests/run_tests.gd: \"the joints hold through the hit and the fall\" (ragdoll.joint_gap() < 0.2 m); it fails with the old order"
+    },
+    {
       "id": "collision-is-not-the-character",
       "scope": "universal",
       "title": "Physics bodies are not the character: draw a rigged, skinned mesh that follows them",

@@ -61,6 +61,13 @@ proving it plays. Your prompt also lists matching **gameplay catalog** entries a
   rigged`; Quaternius and Kenney packs) whose skeleton follows the gameplay: AnimationPlayer clips while controlled,
   PhysicalBone nodes on the imported Skeleton (`physical_bones_start_simulation()`) or bone poses copied from the ragdoll
   bodies every physics frame when it goes limp. Never ship capsule/box limbs as the final character.
+  Verified on CHAOS: `nova-assets import quaternius-animated-human "Animated Human.dae" --to game/assets/characters
+  --as human.dae` (CC0, Mixamo bone names); at bind, store each bone's rotation in its body's frame and the pelvis
+  offset, then every frame set `Skeleton.set_bone_global_pose_override(i, pose, 1.0, true)` with the rotation from
+  the body and the position from the parent bone (the mesh never stretches). Test it: bone joints within ~0.2 m of
+  the body joints standing and through a hard hit, and every physics joint holding (anchor gap < 0.2 m).
+- Godot 3 joints: set the Joint's global transform *before* `set_node_a`/`set_node_b`; the anchors are computed then
+  (lesson `joint-placed-before-bodies`).
 - Vehicles: a VehicleBody with VehicleWheel nodes for physics; the imported car mesh (and wheel meshes parented to the
   wheels) for looks. Environments: one coherent kit (same pack, scale and palette), textured ground (ambientCG/Poly Haven
   CC0 materials), a WorldEnvironment with sky, fog and one shadowed DirectionalLight.
