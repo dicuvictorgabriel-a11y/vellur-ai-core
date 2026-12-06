@@ -211,6 +211,9 @@ def normalize(ev: dict):
         data = {"tool": part.get("tool", "?"), "status": state.get("status", ""), "title": (state.get("title") or "")[:300],
                 "input": _clip(inp, 3000), "output": _clip(out or state.get("error") or "", 4000),
                 "exit": meta.get("exit") if isinstance(meta.get("exit"), int) else None}
+        tm = state.get("time") or {}
+        if isinstance(tm.get("start"), (int, float)) and isinstance(tm.get("end"), (int, float)) and tm["end"] >= tm["start"]:
+            data["ms"] = int(tm["end"] - tm["start"])          # OpenCode's own timing (docs: app/timing.py)
         if part.get("tool") == "todowrite" and isinstance(inp.get("todos"), list):
             data["todos"] = [{"content": str(x.get("content", ""))[:200], "status": x.get("status", "")}
                              for x in inp["todos"][:30] if isinstance(x, dict)]
@@ -1491,6 +1494,16 @@ class AgentManager:
                 "largest_reply_tokens": max(outs) if outs else 0, "last_reply_tokens": outs[-1] if outs else 0,
                 "models": sorted({f"{r['provider']}:{r['model']}" for r in rows}),
                 "errors": [r["error"] for r in rows if r["error"]][-5:], "output_limit_tokens": OUTPUT_LIMIT}
+
+    def timing(self, tid: int) -> dict:
+        """Where the task's time went: model requests, tools, idle gaps (app/timing.py). Facts from NOVA's records."""
+        from . import timing
+        t = self.task(tid)
+        if not t:
+            raise AgentError("not_found", "unknown task", 404)
+        rows = self.db.all("SELECT ts,latency_ms,ok,status,out_tokens,model,provider,error FROM usage WHERE tag=? ORDER BY id",
+                           (f"task:{tid}",))
+        return timing.analyse(t, self.events(tid, 0, 100000), [dict(r) for r in rows])
 
     async def cancel(self, tid: int) -> dict:
         t = self.task(tid)

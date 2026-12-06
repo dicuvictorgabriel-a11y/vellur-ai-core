@@ -689,6 +689,14 @@ def register(app: FastAPI, ctrl: Controller, router: Router, agent: AgentManager
         except AgentError as e:
             return err(e)
 
+    @app.get("/autopilot/api/agent/tasks/{tid}/timing", dependencies=[Depends(admin)])
+    async def task_timing(tid: int):
+        """Where the task's time went: model, tools, idle gaps (app/timing.py)."""
+        try:
+            return agent.timing(tid)
+        except AgentError as e:
+            return err(e)
+
     @app.post("/autopilot/api/agent/tasks/{tid}/messages", dependencies=[Depends(admin_write)])
     async def task_message(tid: int, body: FollowBody):
         try:
