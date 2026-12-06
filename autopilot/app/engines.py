@@ -88,6 +88,11 @@ def prompt_summary(db=None) -> str:
                      f"Template `{eng['template']}` (`nova-xbox init DIR --template {eng['template']}`). "
                      f"Proven by NOVA's build/tests: {', '.join(proven[:12]) or 'none'}"
                      + (f"; not available: {', '.join(missing)}" if missing else "") + f"; {hw}.")
+    if any((e.get("live_runtime") or {}).get("mode") == "web_export" for e in data["engines"]):
+        lines.append("Godot 3.6 games also get a browser build (Live Game: the owner plays it on a phone and sends feedback "
+                     "with clips and game state as a revision). Keep it working there: WebGL 2, no GDNative-only paths (the "
+                     "GDScript fallback runs), controller input through Input actions. Feedback evidence from the browser "
+                     "build is not evidence about the console.")
     lines.append("Do not write your own engine or renderer. Heavy simulation code (e.g. a soft-body solver) goes in a "
                  "GDNative C library compiled by nova-xbox; keep a GDScript fallback and report which one ran.")
     return "\n".join(lines)

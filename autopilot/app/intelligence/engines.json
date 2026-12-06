@@ -8,6 +8,11 @@
     "build_verified": "proven by NOVA's automated export, audit or headless tests on Linux (never on the console)",
     "hardware_verified": "a build using it was launched and the owner confirmed it on the Xbox"
   },
+  "live_levels": {
+    "unavailable": "no Live Game runtime for this engine",
+    "implemented": "present in the Live Game page; no automated check",
+    "build_verified": "proven by NOVA's automated tests with the real engine in headless Chromium (an emulated device, never a real phone or the console)"
+  },
   "engines": [
     {
       "id": "godot3",
@@ -26,6 +31,13 @@
         "a native DLL built with llvm-mingw has not been loaded by the MSVC-built Godot template on the console yet (the game falls back to GDScript and says so)",
         "UWP apps start as type App (shared resources) until switched to Game in Dev Home"
       ],
+      "live_runtime": {
+        "mode": "web_export", "status": "build_verified",
+        "how": "nova-xbox web: the same project exported with Godot 3.6's official webassembly_release template (pinned in engine.json), shipped with every Xbox build; tests/test_live.py drives it in headless Chromium (SwiftShader)",
+        "input": {"gamepad": "browser Gamepad API read by the engine (standard mapping; LT/RT fixed by the bridge)", "virtual_pad": "build_verified: sticks, analog triggers, 16 buttons, simultaneous presses, release on blur or hidden tab", "keyboard_mouse": "engine_feature: the engine's own web input once the frame has focus"},
+        "capture": {"screenshot": "build_verified", "rolling_clip_30s": "build_verified (video + game audio, WebM)", "manual_recording": "implemented", "state_snapshots": "build_verified (nova_state of the player and probes, twice a second)"},
+        "limits": ["WebGL 2 on the viewer's device: performance differs from the Xbox", "GDNative libraries do not run in the browser: the game's GDScript fallback runs there", "no threads in the web template", "never evidence about the console: kept apart from launched / hardware_verified"]
+      },
       "capabilities": {
         "imported_meshes": {"status": "build_verified", "how": "Godot glTF importer; PROVING GROUND's tests load the Kenney truck and check its mesh"},
         "textures_materials": {"status": "build_verified", "how": "imported textures and SpatialMaterial; tests check the truck's albedo texture"},
@@ -65,6 +77,7 @@
       "pins": "llvm-mingw in agent/Dockerfile",
       "package": {"application_id": "Game", "framework_dependency": "", "graphics": "Direct3D 11"},
       "risks": [],
+      "live_runtime": {"mode": "none", "status": "unavailable", "how": "native Direct3D 11 for UWP only; no browser build", "input": {}, "capture": {}, "limits": ["play it on the Xbox (deploy from the request's Xbox card)"]},
       "capabilities": {
         "imported_meshes": {"status": "unavailable", "how": "primitives only"},
         "textures_materials": {"status": "unavailable", "how": "colour, metallic, emissive and grid materials only"},
@@ -91,6 +104,7 @@
     {"id": "rbfx", "name": "rbfx (rebelfork)", "licence": "MIT", "verdict": "not usable", "reason": "UWP is not among its supported platforms; it would need porting work on Windows"},
     {"id": "axmol", "name": "Axmol", "licence": "MIT", "verdict": "not adopted", "reason": "UWP support exists but builds only with Visual Studio 2022 UWP tools on Windows (no Linux cross build); mainly a 2D engine with basic 3D"},
     {"id": "directxtk", "name": "DirectXTK / DirectXMesh / DirectXTex", "licence": "MIT", "verdict": "not adopted now", "reason": "libraries, not an engine (no scenes, physics or audio mixing beyond DirectXTK Audio); candidates if the lightweight kit ever needs mesh/texture loading"},
-    {"id": "ogre", "name": "OGRE 1.x", "licence": "MIT", "verdict": "possible only with a Windows build worker", "reason": "keeps a WINDOWS_STORE (UWP) Direct3D 11 render system in its CMake, but needs MSVC; Rigs of Rods pins an old 1.11 fork with OIS, MyGUI and Caelum, which have no UWP support"}
+    {"id": "ogre", "name": "OGRE 1.x", "licence": "MIT", "verdict": "possible only with a Windows build worker", "reason": "keeps a WINDOWS_STORE (UWP) Direct3D 11 render system in its CMake, but needs MSVC; Rigs of Rods pins an old 1.11 fork with OIS, MyGUI and Caelum, which have no UWP support"},
+    {"id": "flax", "name": "Flax Engine 1.13", "licence": "Flax EULA (source available; royalty terms not verified here)", "verdict": "not integrated", "reason": "Xbox is a GDK-only platform for Flax (restricted SDK, licensed developers); no UWP / Developer Mode export; the Linux editor needs Vulkan, .NET and a GPU. See docs/FLAX.md"}
   ]
 }

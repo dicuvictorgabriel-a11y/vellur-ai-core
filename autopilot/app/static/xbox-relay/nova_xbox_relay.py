@@ -34,7 +34,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 CONFIG_DIR = Path(os.environ.get("NOVA_RELAY_HOME")
                   or (Path(os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA") or Path.home()) / "NOVA" / "xbox-relay"))
 CONFIG = CONFIG_DIR / "config.json"
@@ -197,6 +197,66 @@ class Console:
     def screenshot(self) -> bytes:
         return self.get("/ext/screenshot?download=false")
 
+    def probe(self) -> dict:
+        """Read-only capability probe (docs/LIVE-GAME-STUDIO.md): which Device Portal endpoints this console answers in
+        its current mode, how fast screenshots arrive, and the performance counters. Only GET requests; nothing is
+        started, stopped, injected or changed. Bodies are not kept except small, whitelisted facts."""
+        out = []
+        for path, keep in PROBE_ENDPOINTS:
+            t0 = time.monotonic()
+            row = {"path": path}
+            try:
+                body = self.get(path) or b""
+                row.update(ok=True, ms=int((time.monotonic() - t0) * 1000), bytes=len(body))
+                if keep:
+                    try:
+                        data = json.loads(body)
+                        row["facts"] = _pick(data, keep)
+                    except ValueError:
+                        pass
+            except Exception as e:  # noqa: BLE001 — the status is the finding
+                msg = str(e)
+                m = re.search(r"\b(\d{3})\b", msg)
+                row.update(ok=False, ms=int((time.monotonic() - t0) * 1000), status=int(m.group(1)) if m else None,
+                           error=msg[:160])
+            out.append(row)
+        shots = []
+        for _ in range(int(os.environ.get("NOVA_RELAY_PROBE_SHOTS", "5"))):
+            t0 = time.monotonic()
+            try:
+                png = self.screenshot()
+                shots.append({"ms": int((time.monotonic() - t0) * 1000), "bytes": len(png)})
+            except Exception as e:  # noqa: BLE001
+                shots.append({"error": str(e)[:160]})
+                break
+        good = [s["ms"] for s in shots if "ms" in s]
+        return {"endpoints": out, "screenshots": shots,
+                "screenshot_fps": round(1000.0 / (sum(good) / len(good)), 2) if good else 0.0}
+
+
+# Read-only Device Portal endpoints for the capability probe: (path, JSON keys worth keeping). Paths from the public
+# Windows/Xbox Device Portal documentation (xboxoneresearch wiki, device-portal.md).
+PROBE_ENDPOINTS = (
+    ("/api/os/info", ("OsVersion", "OsEdition", "ComputerName")),
+    ("/ext/xbox/info", ("OsVersion", "OsEdition", "ConsoleType", "SandboxId", "DevkitType")),
+    ("/api/resourcemanager/systemperf", ("CpuLoad", "AvailablePages", "CommitLimit", "TotalPages", "GPUData")),
+    ("/ext/app/runningtitle", ("TitleName", "PackageFullName", "Aumid")),
+    ("/ext/remoteinput/controllers", ()),
+    ("/api/etw/providers", ()),
+    ("/api/wer/reports", ()),
+)
+
+
+def _pick(data, keys):
+    if not isinstance(data, dict):
+        return None
+    out = {}
+    for k in keys:
+        if k in data:
+            v = data[k]
+            out[k] = v if isinstance(v, (int, float, bool)) or v is None else str(v)[:120]
+    return out
+
 
 # ── jobs ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 def run_job(job: dict, nova: Nova, console: Console, cfg: dict) -> dict:
@@ -255,6 +315,11 @@ def run_job(job: dict, nova: Nova, console: Console, cfg: dict) -> dict:
         return {"ok": True, "detail": f"stopped {pfn}"}
     if action == "screenshot":
         return {"ok": True, "detail": "screenshot of the TV picture", "screenshot": base64.b64encode(console.screenshot()).decode()}
+    if action == "probe":
+        pr = console.probe()
+        answered = sum(1 for e in pr["endpoints"] if e.get("ok"))
+        return {"ok": True, "probe": pr, "detail": f"{answered} of {len(pr['endpoints'])} endpoints answered; screenshots "
+                                                   f"at {pr['screenshot_fps']} per second"}
     return {"ok": False, "detail": f"unknown action {action}"}
 
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 import secrets
 import time
@@ -50,6 +51,10 @@ CATALOG: dict = {
 PLANS = ("free", "per_token", "subscription")
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,23}$")
 RETRYABLE = {402, 404, 408, 409, 425, 429}
+# A streamed reply that sends nothing for this long has stalled (2026-12-06: agents sat idle; the general 900 s read
+# timeout let one stuck provider stream hold a run for up to 15 minutes). Providers send keep-alive comments while
+# they think, so silence really means a stall; the client (OpenCode) then retries. Non-streamed requests keep 900 s.
+STREAM_STALL_S = float(os.environ.get("AUTOPILOT_STREAM_STALL_SECONDS", "180"))
 API_PATHS = ("chat/completions", "completions", "embeddings", "responses")
 HOP = {"host", "content-length", "connection", "keep-alive", "transfer-encoding", "te", "upgrade",
        "proxy-authorization", "proxy-connection", "content-encoding", "authorization"}
@@ -658,7 +663,10 @@ class Router:
         if query:
             url += "?" + query
         try:
-            r = await self.client.send(self.client.build_request("POST", url, content=json.dumps(up).encode(), headers=h), stream=True)
+            stall = httpx.Timeout(connect=15, read=STREAM_STALL_S, write=120, pool=30) if up.get("stream") else None
+            req = (self.client.build_request("POST", url, content=json.dumps(up).encode(), headers=h, timeout=stall) if stall
+                   else self.client.build_request("POST", url, content=json.dumps(up).encode(), headers=h))
+            r = await self.client.send(req, stream=True)
         except httpx.HTTPError as e:
             if scope:
                 await scope.__aexit__(None, None, None)
@@ -677,18 +685,22 @@ class Router:
         status = r.status_code
 
         async def relay():
+            stalled = ""
             try:
                 async for chunk in r.aiter_bytes():
                     sniff.feed(chunk)
                     yield chunk
+            except httpx.ReadTimeout:
+                stalled = f"stream stalled: no data for {int(STREAM_STALL_S)} s"
+                raise
             finally:
                 await r.aclose()
                 if scope:
                     await scope.__aexit__(None, None, None)
                 usage = sniff.usage()
-                row = self.record(role, target, info, 200 <= status < 300, status, usage, t0, tag)
+                row = self.record(role, target, info, 200 <= status < 300 and not stalled, status, usage, t0, tag, stalled)
                 self.policy.release(rid)
-                self.policy.outcome(did, "ok" if 200 <= status < 300 else "failed")
+                self.policy.outcome(did, "ok" if 200 <= status < 300 and not stalled else "failed")
                 if 200 <= status < 300 and provider_usd((usage or {}).get("cost")) is None:
                     self.reconcile_later(row, info, sniff.gen_id)
 

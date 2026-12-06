@@ -127,6 +127,11 @@ class Portal:
                                                                      for p in portal.running]}).encode())
                 if u.path == "/ext/screenshot":
                     return self._send(200, PNG, "image/png")
+                if u.path == "/ext/xbox/info" and method == "GET":
+                    return self._send(200, json.dumps({"OsVersion": "10.0.26100.1", "DevMode": "Universal Windows App Devkit",
+                                                       "ConsoleType": "Xbox Series X", "Secret": "x"}).encode())
+                if u.path == "/api/resourcemanager/systemperf" and method == "GET":
+                    return self._send(200, json.dumps({"CpuLoad": 7, "AvailablePages": 1000, "TotalPages": 4000}).encode())
                 return self._send(404, b"{}")
 
             def do_GET(self):

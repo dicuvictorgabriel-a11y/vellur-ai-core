@@ -10,6 +10,8 @@ works and by NOVA's runner for the trusted verification after the run.
   nova-xbox engines                                        the game engines this image can build, with versions
   nova-xbox playtest [DIR] [--scenario F] [--out D]        play the real game (godot3): rendered frames, controller
                                                            input through the game's own handlers, player/enemy states
+  nova-xbox web [DIR] [--out D]                            the same game for the browser (godot3, Live Game Studio):
+                                                           official Godot web template + NOVA's live bridge
 
 Two engines (nova-xbox.json "engine"; docs/XBOX-ENGINES.md):
   "kit" (default)  NOVA's lightweight Direct3D 11 kit (agent/xbox/kit): C++ games compiled with llvm-mingw. Small and
@@ -705,6 +707,130 @@ def godot_playtest(a, d: Path, p: dict) -> int:
     return out(summary, a.json, 0 if ok else 1)
 
 
+# ── Live Game Studio: the same project exported for the browser (docs/LIVE-GAME-STUDIO.md) ──────────────────────
+WEB_TEMPLATE = "webassembly_release.zip"
+WEB_FILES = (".html", ".js", ".wasm", ".pck", ".png", ".json")
+
+
+def web_template() -> tuple[Path, str]:
+    """(template path, problem): Godot 3.6's official web template, checked against the pin in engine.json."""
+    spec = engine_spec("godot3")
+    sha = (((spec.get("downloads") or {}).get("templates") or {}).get("web_members") or {}).get(f"templates/{WEB_TEMPLATE}")
+    t = GODOT_HOME / "templates" / WEB_TEMPLATE
+    if not sha:
+        return t, "engine.json has no pin for the web template"
+    if not t.is_file():
+        return t, f"{WEB_TEMPLATE} is not installed (rebuild the agent image: engines/godot3/fetch.py)"
+    if hashlib.sha256(t.read_bytes()).hexdigest() != sha:
+        return t, f"{WEB_TEMPLATE} does not match its pinned SHA-256"
+    return t, ""
+
+
+def web_preset(p: dict, tpl: Path) -> str:
+    e = lambda v: str(v).replace("\\", "\\\\").replace('"', '\\"')   # noqa: E731
+    include = ",".join(p.get("godot", {}).get("include") or DEFAULT_GODOT_INCLUDE)
+    return f"""[preset.0]
+
+name="Web"
+platform="HTML5"
+runnable=true
+custom_features="nova_live"
+export_filter="all_resources"
+include_filter="{e(include)}"
+exclude_filter="tests/*"
+export_path=""
+script_export_mode=1
+script_encryption_key=""
+
+[preset.0.options]
+
+custom_template/debug=""
+custom_template/release="{e(tpl)}"
+variant/export_type=0
+vram_texture_compression/for_desktop=true
+vram_texture_compression/for_mobile=true
+html/export_icon=true
+html/custom_html_shell=""
+html/head_include="<script src=\\"nova-live.js\\"></script>"
+html/canvas_resize_policy=2
+html/focus_canvas_on_start=true
+html/experimental_virtual_keyboard=false
+progressive_web_app/enabled=false
+"""
+
+
+def source_revision(d: Path) -> dict:
+    code, head = run(["git", "-C", str(d), "rev-parse", "HEAD"], timeout=20)
+    if code != 0:
+        return {"commit": "", "dirty": None}
+    code2, st = run(["git", "-C", str(d), "status", "--porcelain", "--untracked-files=no"], timeout=20)
+    return {"commit": head.strip()[:40], "dirty": bool(st.strip()) if code2 == 0 else None}
+
+
+def godot_web(a, d: Path, p: dict) -> int:
+    """Exports the real game (same project, scripts and assets) with Godot 3.6's official web template, plus NOVA's
+    Live Game Studio bridge (an autoload that reports game state, and nova-live.js for the virtual controller, capture
+    and evidence). The result plays in a browser on the viewer's own GPU. It is not the Xbox build and proves nothing
+    about the console."""
+    t0 = time.time()
+    eng = godot_engine()
+    tpl, problem = web_template()
+    if not eng["editor"] or problem:
+        return out({"ok": None, "ran": False, "engine": "godot3", "detail": "the browser build needs Godot 3.6 "
+                    f"(editor {'ok' if eng['editor'] else 'missing'}) and its web template ({problem or 'ok'})"}, a.json, 2)
+    live = SHARE / "engines" / "godot3" / "live"
+    outroot = Path(a.out).resolve() if a.out else d / ".nova" / "web"
+    shutil.rmtree(outroot, ignore_errors=True)
+    outroot.mkdir(parents=True, exist_ok=True)
+    (outroot / ".gitignore").write_text("# nova-xbox web output: NOVA keeps browser builds itself\n*\n")
+    with tempfile.TemporaryDirectory() as td:
+        stage = godot_stage(d, p, Path(td) / "project")
+        # Godot skips dot-folders when it scans and exports, so the bridge lives in addons/.
+        (stage / "addons" / "nova_live").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(live / "nova_live.gd", stage / "addons" / "nova_live" / "nova_live.gd")
+        pg = (stage / "project.godot").read_text()
+        line = 'NovaLive="*res://addons/nova_live/nova_live.gd"'
+        pg = pg.replace("[autoload]\n", f"[autoload]\n\n{line}\n", 1) if "[autoload]\n" in pg else pg + f"\n[autoload]\n\n{line}\n"
+        # Phones (WebGL without S3TC) need ETC2 textures next to the desktop ones, and ETC1 too when the project may
+        # fall back to GLES2 (Godot refuses the export otherwise).
+        for key in ("import_etc2", "import_etc"):
+            etc = f"vram_compression/{key}=true"
+            if f"vram_compression/{key}=" not in pg:
+                pg = pg.replace("[rendering]\n", f"[rendering]\n\n{etc}\n", 1) if "[rendering]\n" in pg else pg + f"\n[rendering]\n\n{etc}\n"
+        (stage / "project.godot").write_text(pg)
+        (stage / "export_presets.cfg").write_text(web_preset(p, tpl))
+        code, text = run([str(GODOT_HOME / "godot"), "--no-window", "--path", str(stage), "--export", "Web",
+                          str(outroot / "index.html")], timeout=1800, env=godot_env(Path(td) / "home"))
+    text = "\n".join(ln for ln in text.splitlines() if "NULL RID" not in ln and "visual_server_raster.cpp" not in ln)
+    errors = [ln.strip() for ln in text.splitlines() if ln.startswith(("ERROR", "SCRIPT ERROR")) or
+              (ln.startswith(" ") and not ln.strip().startswith("at:") and ln.strip())]
+    if code != 0 or not (outroot / "index.html").is_file() or not (outroot / "index.pck").is_file():
+        return out({"ok": False, "ran": True, "stage": "export", "error": "; ".join(errors[:5]) or text[-800:]}, a.json, 1)
+    shutil.copy2(live / "nova-live.js", outroot / "nova-live.js")
+    rev = source_revision(d)
+    files_ = {f.name: f.stat().st_size for f in sorted(outroot.iterdir()) if f.is_file() and f.suffix in WEB_FILES}
+    facts = {"ok": True, "ran": True, "engine": "godot3", "engine_version": eng["editor"], "name": p["name"],
+             "identity": p["identity"], "version": p["version"], "source": rev, "files": files_,
+             "bytes": sum(files_.values()), "seconds": round(time.time() - t0, 1), "out": str(outroot),
+             "warnings": errors[:20],
+             "note": "the same Godot project exported for the browser (WebGL 2): plays on the viewer's device; not the "
+                     "Xbox build and no evidence about the console"}
+    (outroot / "nova-web.json").write_text(json.dumps({k: v for k, v in facts.items() if k != "out"}, indent=1))
+    return out(facts, a.json, 0)
+
+
+def cmd_web(a) -> int:
+    d = Path(a.dir).resolve()
+    try:
+        p = load_project(d)
+    except ProjectError as e:
+        return out({"ok": False, "error": str(e)}, a.json, 2)
+    if p["engine"] != "godot3":
+        return out({"ok": None, "ran": False, "detail": "browser builds exist for \"engine\": \"godot3\" (the kit engine "
+                    "is native D3D11 only)"}, a.json, 0)
+    return godot_web(a, d, p)
+
+
 def cmd_playtest(a) -> int:
     d = Path(a.dir).resolve()
     try:
@@ -743,7 +869,8 @@ def godot_layout(d: Path, p: dict, version: str, outdir: Path, rep: dict, log: l
     code, text = run([str(GODOT_HOME / "godot"), "--no-window", "--path", str(stage), "--export", "UWP", str(exported)],
                      timeout=1200, env=godot_env(outdir / "godot-home"))
     text = "\n".join(ln for ln in text.splitlines() if "NULL RID" not in ln and "visual_server_raster.cpp" not in ln)
-    errors = [ln for ln in text.splitlines() if ln.startswith(("ERROR", "SCRIPT ERROR"))]
+    errors = [ln.strip() for ln in text.splitlines() if ln.startswith(("ERROR", "SCRIPT ERROR")) or
+              (ln.startswith(" ") and not ln.strip().startswith("at:") and ln.strip())]
     log.append(f"godot export: {'ok' if code == 0 and exported.is_file() else 'FAILED'}" + ("\n" + "\n".join(errors[:30]) if errors else ""))
     if code != 0 or not exported.is_file():
         raise BuildError("compile", "Godot export failed: " + ("; ".join(errors[:5]) or text[-600:]))
@@ -1018,11 +1145,12 @@ def main(argv=None) -> int:
     sub.add_parser("engines")
     s = sub.add_parser("playtest"); s.add_argument("dir", nargs="?", default="."); s.add_argument("--scenario")
     s.add_argument("--out"); s.add_argument("--resolution", default="960x540")
+    s = sub.add_parser("web"); s.add_argument("dir", nargs="?", default="."); s.add_argument("--out")
     for sp in sub.choices.values():
         sp.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     a = ap.parse_args(argv)
     return {"init": cmd_init, "test": cmd_test, "build": cmd_build, "audit": cmd_audit, "doctor": cmd_doctor,
-            "engines": cmd_engines, "playtest": cmd_playtest}[a.cmd](a)
+            "engines": cmd_engines, "playtest": cmd_playtest, "web": cmd_web}[a.cmd](a)
 
 
 if __name__ == "__main__":

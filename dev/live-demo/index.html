@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Live Game preview stub</title>
+<!-- Preview only (dev/preview_server.py, frontend/e2e/live.spec.ts): NOT a game and not an engine. It stands in for a
+     Godot web export so the Live Game page can be exercised without Godot: it reads navigator.getGamepads() every frame
+     exactly like the engine does, draws what it reads, plays a tone while A is held, and reports it through the same
+     nova-live.js bridge (window.__novaLive.state). The real engine is tested in autopilot/tests/test_live.py. -->
+<script src="nova-live.js"></script>
+<style>html,body{margin:0;height:100%;background:#000}canvas{width:100%;height:100%;display:block}</style>
+</head>
+<body>
+<canvas id="canvas" width="960" height="540"></canvas>
+<script>
+(function () {
+  var c = document.getElementById("canvas"), x = c.getContext("2d");
+  var names = ["A","B","X","Y","LB","RB","LT","RT","View","Menu","LS","RS","Up","Down","Left","Right"];
+  var presses = {}, down = {}, pos = [480, 270], ac = null, osc = null, gain = null;
+  function pad() { var p = navigator.getGamepads ? navigator.getGamepads() : []; for (var i = 0; i < p.length; i++) if (p[i]) return p[i]; return null; }
+  function frame() {
+    var p = pad(), axes = { lx: 0, ly: 0, rx: 0, ry: 0, lt: 0, rt: 0 }, held = [];
+    if (p) {
+      axes.lx = +p.axes[0].toFixed(2); axes.ly = +p.axes[1].toFixed(2); axes.rx = +p.axes[2].toFixed(2); axes.ry = +p.axes[3].toFixed(2);
+      // nova-live.js hands the engine LT/RT on the -1..1 axis range (Godot 3.6 reads them as axes); undo it like the engine
+      axes.lt = +((p.buttons[6].value + 1) / 2).toFixed(2); axes.rt = +((p.buttons[7].value + 1) / 2).toFixed(2);
+      for (var i = 0; i < names.length; i++) {
+        var on = i === 6 ? axes.lt > 0.5 : i === 7 ? axes.rt > 0.5 : p.buttons[i].pressed;
+        if (on) { held.push(names[i]); if (!down[i]) presses[names[i]] = (presses[names[i]] || 0) + 1; }
+        down[i] = on;
+      }
+      pos[0] = Math.max(0, Math.min(960, pos[0] + axes.lx * 6)); pos[1] = Math.max(0, Math.min(540, pos[1] + axes.ly * 6));
+    }
+    x.fillStyle = "#0b0f1a"; x.fillRect(0, 0, 960, 540);
+    x.fillStyle = "rgb(" + Math.round(80 + 175 * axes.lt) + ",200," + Math.round(255 - 175 * axes.rt) + ")";
+    x.fillRect(pos[0] - 30, pos[1] - 30, 60, 60);
+    x.fillStyle = "#fff"; x.font = "16px sans-serif"; x.fillText("Preview stub (not a game): " + held.join(" "), 16, 28);
+    if (held.indexOf("A") >= 0 && !osc) { try { ac = ac || new AudioContext(); osc = ac.createOscillator(); gain = ac.createGain(); gain.gain.value = 0.05; osc.connect(gain); gain.connect(ac.destination); osc.start(); } catch (e) {} }
+    if (held.indexOf("A") < 0 && osc) { try { osc.stop(); } catch (e) {} osc = null; }
+    window.__demo = { axes: axes, down: held, presses: presses, pads: p ? 1 : 0, position: [pos[0], pos[1], 0] };
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+  setInterval(function () {
+    if (window.__novaLive && window.__demo) window.__novaLive.state({ fps: 60, scene: "res://preview-stub", probes: { player: window.__demo } });
+  }, 250);
+})();
+</script>
+</body>
+</html>

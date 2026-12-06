@@ -1,9 +1,10 @@
 import { useState } from "react";
 import { InlineNotification } from "@carbon/react";
-import { Camera, CheckmarkOutline, Download, Play, Renew, Rocket, Stop } from "@carbon/icons-react";
+import { Camera, CheckmarkOutline, Download, GameConsole, Play, Renew, Rocket, Stop } from "@carbon/icons-react";
 import { api } from "../../api/client";
 import type { XboxBuild, XboxStage, XboxStatus } from "../../api/types";
 import { useAsync } from "../../hooks";
+import { navigate } from "../../router";
 import { dateTime, errorMessage, timeAgo } from "../../utils";
 
 const TONE: Record<string, string> = { done: "ok", failed: "bad", pending: "warn", unknown: "muted" };
@@ -118,6 +119,12 @@ export function XboxCard({ taskId, running }: { taskId: number; running: boolean
               </button>
             ) : null}
           </>
+        ) : null}
+        {b?.web?.available ? (
+          <button type="button" className="n-btn is-sm is-primary" onClick={() => navigate(`live/${b.id}`)} data-testid="xbox-play-browser"
+            title="The same game exported for the browser: play it on this device, send feedback as a revision">
+            <GameConsole size={16} /> Play in browser
+          </button>
         ) : null}
         {b?.downloadable ? <a className="n-btn is-sm" href={api.xboxPackageUrl(b.id)} download={b.file}><Download size={16} /> Download package</a> : null}
       </div>

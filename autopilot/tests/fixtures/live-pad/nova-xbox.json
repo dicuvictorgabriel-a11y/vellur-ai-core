@@ -1,0 +1,9 @@
+{
+ "name": "LivePad",
+ "identity": "Nova.LivePad",
+ "version": "1.0.0",
+ "display_name": "Live Pad fixture",
+ "description": "Test fixture for NOVA Live Game Studio: reports what Godot reads from the controller",
+ "engine": "godot3",
+ "godot": {"project": "game"}
+}

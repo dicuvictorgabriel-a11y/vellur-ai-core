@@ -111,7 +111,7 @@ def main(argv: list[str]) -> int:
     exe = binary("editor")
     render = binary("renderer") if "renderer" in SPEC["downloads"] else None
     tp = SPEC["downloads"]["templates"]
-    members = remote_members(tp["url"], tp["members"])
+    members = remote_members(tp["url"], {**tp["members"], **(tp.get("web_members") or {})})
     (dest / "templates").mkdir(parents=True, exist_ok=True)
     for name, data in members.items():
         (dest / "templates" / Path(name).name).write_bytes(data)

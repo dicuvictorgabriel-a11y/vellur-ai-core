@@ -315,3 +315,28 @@ what works and what is broken, and the acceptance checklist. Precision Studio wa
 - `nova-assets audio` (ffmpeg) measures files; `xbox_audio` is advisory, never a judgement of the mix.
 - Godot exports include `*.json` by default (`DEFAULT_GODOT_INCLUDE`). Evaluation adds a separate `game_feel` block.
   Tests: `autopilot/tests/test_game_feel.py`.
+
+## Live Game Studio (2026-12-06, docs/LIVE-GAME-STUDIO.md — read it first)
+
+- Godot 3.6 Xbox requests also get a **browser build of the same project** (`nova-xbox web`, the official
+  `webassembly_release.zip` pinned in `engines/godot3/engine.json`). The runner ships it as `web.zip`
+  (`GET /tasks/{id}/xbox-web`), the controller unpacks flat known files only into `data/xbox/builds/<id>/web`.
+  Never a JavaScript re-creation of a game.
+- The game is agent-written code: it is served only under `/autopilot/live/<12-hour token>/` with
+  `CSP: sandbox allow-scripts allow-pointer-lock` (opaque origin: no cookies, API or storage). Never add
+  `allow-same-origin`, never serve game files from an authenticated route, and talk to the frame only with `postMessage`
+  (`nova-live.js` command list; check `event.source` on both sides).
+- Bridge files live in `agent/xbox/engines/godot3/live/` and are added to the browser build only. They include the
+  Godot 3.6 web trigger fix: LT/RT are mapped as a6/a7 and rescaled. Keep the buffers bounded (30 s clip, 40 MB) and
+  in memory.
+- UI: `#/live/<build>` (`views/LiveView.tsx`, `views/live/`), opened from the Xbox card; not a top-level destination.
+  Touch-controller settings go in the cookie `nova_pad`. Feedback goes to `POST /tickets/{id}/revise` with attachments
+  and deterministic text (no AI call during capture).
+- States stay separate: a browser build or the owner playing it never touches the Xbox stages. Capability levels for it
+  are `live_runtime` / `live_levels` in `app/intelligence/engines.json`.
+- Xbox-first: relay 1.2.0 has a read-only `probe` action (GET only, whitelisted facts). Remote Play, open-source
+  clients, Dev Mode Companion and Direct Connect in Developer Mode are **unverified** until the owner runs the console
+  tests in the doc. Never buy hardware or rent GPUs for streaming without the owner.
+- Flax: evaluated, not integrated (docs/FLAX.md: Xbox only through the GDK).
+- Tests: `autopilot/tests/test_live.py` (real engine in CI), `frontend/e2e/live.spec.ts` (preview stub
+  `dev/live-demo`). Agent idle time: `GET /autopilot/api/agent/tasks/{id}/timing` (`app/timing.py`).

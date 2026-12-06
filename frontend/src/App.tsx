@@ -20,6 +20,7 @@ const ServiceDeskView = lazy(() => import("./views/ServiceDeskView").then((m) =>
 const WalletView = lazy(() => import("./views/WalletView").then((m) => ({ default: m.WalletView })));
 const InfraView = lazy(() => import("./views/InfraView").then((m) => ({ default: m.InfraView })));
 const StudioView = lazy(() => import("./views/StudioView").then((m) => ({ default: m.StudioView })));
+const LiveView = lazy(() => import("./views/LiveView").then((m) => ({ default: m.LiveView })));
 
 export function App() {
   const { me, loading } = useAuth();
@@ -62,6 +63,9 @@ export function App() {
         return <ToolsView />;
       case "xbox":
         return <XboxView />;
+      case "live":
+        // Live Game Studio: opened from a request's Xbox card (not a top-level destination).
+        return <LiveView route={route} />;
       case "library":
         return <LibraryView route={route} />;
       case "themes":
