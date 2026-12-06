@@ -57,7 +57,8 @@ KEEP_BUILDS = 30                 # per identity; older packages are deleted (rec
 MAX_WEB_ZIP = 256 * 1024 * 1024
 MAX_WEB_FILES = 400 * 1024 * 1024
 WEB_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".wasm": "application/wasm",
-             ".pck": "application/octet-stream", ".png": "image/png", ".json": "application/json"}
+             ".pck": "application/octet-stream", ".png": "image/png", ".json": "application/json",
+             ".data": "application/octet-stream"}       # .data: Unity WebGL builds (docs/UNITY.md)
 WEB_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$")
 LIVE_TTL = 12 * 3600
 # The game is code written by an agent: it is served sandboxed (an opaque origin with no access to the dashboard, its
@@ -193,13 +194,18 @@ class Xbox:
         delivery = (verdict or {}).get("delivery")
         stages["implementation"] = {"status": "done" if delivery == "verified" else ("failed" if delivery == "failed" else "pending"),
                                     "at": now, "detail": f"NOVA verification: {delivery or 'not judged'}"}
-        stages["native_build"] = {"status": "done" if compiled else "failed", "at": now,
-                                  "detail": b.get("compiler", "") if compiled else f"{b.get('stage')}: {b.get('error', '')}"}
+        if b.get("ok") is None:                # Unity browser-only CI run: the package is built on request
+            stages["native_build"] = {"status": "pending", "at": now, "detail": b.get("detail") or "not built yet"}
+        else:
+            stages["native_build"] = {"status": "done" if compiled else "failed", "at": now,
+                                      "detail": b.get("compiler", "") if compiled else f"{b.get('stage')}: {b.get('error', '')}"}
         cur = self.db.x("INSERT INTO xbox_builds(task_id,run,created,identity,name,version,stages,facts) VALUES(?,?,?,?,?,?,?,?)",
                         (tid, run, now, str(b.get("identity") or ""), str(b.get("name") or ""), str(b.get("version") or ""),
                          json.dumps(stages), json.dumps({"tests": {k: (xf.get("tests") or {}).get(k) for k in ("ok", "passed", "total")},
                                                          "build": {k: v for k, v in b.items() if k not in ("log",)},
-                                                         "project": xf.get("project"), "toolchain": xf.get("toolchain")})))
+                                                         "project": xf.get("project"), "toolchain": xf.get("toolchain"),
+                                                         "ci": {k: (xf.get("ci") or {}).get(k) for k in ("url", "commit", "conclusion", "mode")}
+                                                         if xf.get("ci") else None})))
         bid = cur.lastrowid
         await self._ingest_web(tid, bid, xf.get("web"))
         if not (b.get("ok") and xf.get("package")):
@@ -286,7 +292,7 @@ class Xbox:
 
     def live_link(self, bid: int) -> str:
         if not self.build(bid)["web"]["available"]:
-            raise XboxError("no_web", "this build has no browser version (only Godot 3.6 games get one)", 404)
+            raise XboxError("no_web", "this build has no browser version (Godot 3.6 and Unity games get one)", 404)
         now = time.time()
         self.live_links = {k: v for k, v in self.live_links.items() if v[1] > now}
         tok = secrets.token_urlsafe(24)
@@ -318,7 +324,7 @@ class Xbox:
         t = self.db.one("SELECT ticket_id FROM ticket_runs WHERE task_id=? ORDER BY id DESC LIMIT 1", (b["task_id"],))
         return {"build": b, "versions": versions, "latest": versions[0]["id"] if versions else None,
                 "ticket_id": t["ticket_id"] if t else None,
-                "note": "The same Godot project exported for the browser: it runs on this device's GPU. It is not the "
+                "note": "The same game project exported for the browser: it runs on this device's GPU. It is not the "
                         "Xbox build; nothing seen here proves how the game behaves on the console."}
 
     def _stage(self, bid: int, key: str, status: str, detail: str = "", **extra: Any) -> None:
@@ -683,6 +689,12 @@ def _redact(text: str) -> str:
 
 
 # ── HTTP ──────────────────────────────────────────────────────────────────────────────────────────────────────────
+class UnityLicenceBody(BaseModel):
+    licence: str
+    email: str
+    password: str
+
+
 class ConsoleBody(BaseModel):
     host: str
     port: int = 11443
@@ -738,6 +750,23 @@ def register(app: FastAPI, ctrl, agent, admin, admin_write) -> Xbox:
         from . import gamecraft
         res = gamecraft.evaluate(svc.agent, tid)
         return JSONResponse(res, status_code=404) if res.get("error") else res
+
+    # ── Unity route (app/unity.py, docs/UNITY.md): the owner's Unity licence, write-only ──────────────────────────
+    @app.get("/autopilot/api/xbox/unity", dependencies=[Depends(admin)])
+    async def xbox_unity():
+        return svc.agent.unity.status()
+
+    @app.post("/autopilot/api/xbox/unity", dependencies=[Depends(admin_write)])
+    async def xbox_unity_save(body: UnityLicenceBody):
+        from .unity import UnityError
+        try:
+            return svc.agent.unity.save(body.licence, body.email, body.password)
+        except UnityError as e:
+            return JSONResponse(status_code=e.status, content={"error": e.code, "message": e.message})
+
+    @app.delete("/autopilot/api/xbox/unity", dependencies=[Depends(admin_write)])
+    async def xbox_unity_forget():
+        return svc.agent.unity.forget()
 
     @app.post("/autopilot/api/xbox/console", dependencies=[Depends(admin_write)])
     async def xbox_console(body: ConsoleBody):

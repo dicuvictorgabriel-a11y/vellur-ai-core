@@ -722,6 +722,16 @@ export interface EngineRegistry {
   evaluated: { id: string; name: string; licence: string; verdict: string; reason: string }[];
 }
 
+/** The owner's Unity licence for the Unity route (docs/UNITY.md): write-only, the server never returns it. */
+export interface UnityLicenceStatus {
+  saved: boolean;
+  email: string;
+  updated?: number;
+  ci: boolean;
+  minutes: number;
+  secrets: Record<string, number>;
+}
+
 export interface XboxStatus {
   state: "no_relay" | "relay_offline" | "unreachable" | "awaiting_auth" | "certificate_changed" | "wrong_device" | "online";
   why: string;

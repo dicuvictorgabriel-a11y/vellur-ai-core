@@ -207,7 +207,7 @@ def test_registry_docs_copy_is_identical_and_capabilities_are_levelled():
     assert a == (ROOT / "docs" / "intelligence" / "engines.json").read_bytes()
     data = engines.load()
     ids = [e["id"] for e in data["engines"]]
-    assert ids == ["godot3", "kit"]
+    assert ids == ["godot3", "kit", "unity6"]
     for e in data["engines"]:
         for name, cap in e["capabilities"].items():
             # hardware evidence is never written by hand: it only comes from the owner's confirmation
@@ -252,7 +252,7 @@ def test_prompt_summary_tells_the_agent_which_engine_to_use():
     from app import engines
     text = engines.prompt_summary(FakeDb([]))
     assert "`godot3`" in text and "--template proving-ground" in text and "`kit`" in text and "not available" in text
-    assert "not yet confirmed on the owner's Xbox" in text and "GDNative" in text and len(text) < 2200
+    assert "not yet confirmed on the owner's Xbox" in text and "GDNative" in text and len(text) < 2800
     assert engines.choose("A truck game with imported 3D models and engine sound") == "godot3"
     assert engines.choose("A maze of boxes") is None
 
@@ -263,7 +263,7 @@ async def test_xbox_requests_get_the_engine_registry_and_the_api_serves_it(agent
     await wait_final(mgr, tid)
     assert "Game engines NOVA can build for Xbox" in runner.meta["prompt"] and "proving-ground" in runner.meta["prompt"]
     r = await admin.get("/autopilot/api/xbox/engines", headers=ADMIN)
-    assert r.status_code == 200 and [e["id"] for e in r.json()["engines"]] == ["godot3", "kit"]
+    assert r.status_code == 200 and [e["id"] for e in r.json()["engines"]] == ["godot3", "kit", "unity6"]
     assert (await admin.get("/autopilot/api/xbox/engines")).status_code in (401, 403)
     other = (await mgr.create("Add a health endpoint and tests", "vellur-coder"))["id"]
     await wait_final(mgr, other)

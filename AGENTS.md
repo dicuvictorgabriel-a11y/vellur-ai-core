@@ -360,3 +360,23 @@ what works and what is broken, and the acceptance checklist. Precision Studio wa
   shipped templates and skills at zero problems. Lessons carry a `scope` (universal | godot3).
   After the import, `nova-xbox test` runs every script through the engine's parser (`nova_parse.gd`, stage `parse`)
   so a parse error stops the run instead of hanging the tests; names shadowing engine classes are reported statically.
+
+## Unity route for Xbox games (2026-12-06, docs/UNITY.md — read it first)
+
+- Third engine `unity6` (Unity 6.3 LTS 6000.3.10f1), chosen when a request names Unity. Godot 3.6 and the kit stay unchanged.
+- Unity never runs on the VPS or in the agent container. The game repository's own workflow
+  (`.github/workflows/nova-unity.yml`, written by `agent/nova-unity`) builds on GitHub Actions:
+  - Linux runner: EditMode/PlayMode tests and WebGL;
+  - Windows runner: UWP and msbuild (game-ci actions and images pinned in `agent/unity/unity.json`).
+- `app/unity.py` (`UnityCI`) pushes a task to `nova-ci/web|xbox/task-<id>` and reads jobs, errors, NUnit XML and
+  artifacts. It hands the browser build and the unsigned package to the runner (`PUT /tasks/{id}/xbox-web|xbox-package`);
+  `app/xbox.py` re-signs the package.
+- The Unity licence is the owner's (Unity Personal); never accept it for them.
+  - It is stored write-only (Settings → Xbox console → Unity licence, `/autopilot/api/xbox/unity`).
+  - NOVA writes the repository secrets sealed with PyNaCl. Without a licence, `unity_ci` is `unavailable`, never passed.
+- Agents use skill `nova-unity-game`: C# only, world built from code, Input System, `nova-unity check` until ok.
+  - Do not hand-write scenes, prefabs or .meta files.
+  - Kit files (`Assets/Nova`, WebGL template) are byte-checked; refresh them with `nova-unity adopt`.
+- No Unity build has run yet: never mark a `unity6` capability `build_verified` before a real green run, and never
+  `hardware_verified` (owner only).
+- Tests: `autopilot/tests/test_unity.py` (mocked GitHub; CI sets `NOVA_UNITY_REQUIRED=1` for tree-sitter + actionlint).

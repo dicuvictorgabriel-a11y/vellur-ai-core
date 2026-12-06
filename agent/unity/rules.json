@@ -1,0 +1,26 @@
+{
+ "about": "Unity 6 rules applied by `nova-unity check` to every C# line outside NOVA's kit (comments removed). error = the project will not compile or not run on NOVA's targets; warning = obsolete or risky on WebGL / UWP. Patterns are Python regular expressions. Sources: Unity 6 upgrade guide (docs.unity3d.com/6000.3/Documentation/Manual/UpgradeGuideUnity6.html) and the scripting API.",
+ "rules": [
+  {"level": "error", "pattern": "\\bApplication\\.LoadLevel(Async)?\\s*\\(", "message": "Application.LoadLevel was removed: use UnityEngine.SceneManagement.SceneManager.LoadScene"},
+  {"level": "error", "pattern": "\\bnew\\s+WWW\\s*\\(", "message": "WWW was removed: use UnityEngine.Networking.UnityWebRequest"},
+  {"level": "error", "pattern": "\\b(GUIText|GUITexture)\\b", "message": "GUIText/GUITexture were removed: use uGUI (UnityEngine.UI) or UI Toolkit"},
+  {"level": "error", "pattern": "\\bUnityEngine\\.Experimental\\.Input\\b", "message": "the preview Input System namespace no longer exists: use UnityEngine.InputSystem"},
+  {"level": "error", "pattern": "^\\s*(extends\\s+[A-Z]\\w*|func\\s+\\w+\\s*\\(|onready\\s+var\\b|export\\s*(\\(|var\\b))", "message": "this is Godot GDScript, not C#: Unity scripts are C# classes (public class X : MonoBehaviour { void Update() { } })"},
+  {"level": "error", "pattern": "\\b(GD\\.Print|get_node|queue_free|_physics_process|_ready)\\s*\\(", "message": "Godot API in a Unity script: use Debug.Log, GetComponent / transform.Find, Destroy(gameObject), FixedUpdate(), Start()"},
+  {"level": "error", "pattern": "\\bRigidbody\\.(sleepVelocity|sleepAngularVelocity)\\b|\\.(sleepVelocity|sleepAngularVelocity)\\s*=", "message": "Rigidbody.sleepVelocity/sleepAngularVelocity were removed: use sleepThreshold"},
+  {"level": "warning", "pattern": "\\.velocity\\s*([-+*/]?=|;|\\)|,|\\.|\\*)", "message": "if this is a Rigidbody: velocity is obsolete in Unity 6 — use linearVelocity (CharacterController.velocity and particle velocities are unchanged)"},
+  {"level": "warning", "pattern": "\\.drag\\s*([-+*/]?=|;|\\)|,)", "message": "if this is a Rigidbody: drag is obsolete in Unity 6 — use linearDamping"},
+  {"level": "warning", "pattern": "\\.angularDrag\\b", "message": "Rigidbody.angularDrag is obsolete in Unity 6: use angularDamping"},
+  {"level": "warning", "pattern": "\\bFindObjectOfType\\s*[<(]", "message": "FindObjectOfType is obsolete: use FindFirstObjectByType or FindAnyObjectByType (faster)"},
+  {"level": "warning", "pattern": "\\bFindObjectsOfType\\s*[<(]", "message": "FindObjectsOfType is obsolete: use FindObjectsByType(FindObjectsSortMode.None)"},
+  {"level": "warning", "pattern": "\\bPhysics\\.autoSimulation\\b", "message": "Physics.autoSimulation is obsolete: use Physics.simulationMode"},
+  {"level": "warning", "pattern": "\\bInput\\.(GetAxis|GetAxisRaw|GetButton|GetButtonDown|GetButtonUp|GetKey|GetKeyDown|GetKeyUp|GetMouseButton|GetMouseButtonDown|GetJoystickNames)\\s*\\(", "message": "old Input Manager: on Xbox and in browsers the controller is reliable through the Input System (UnityEngine.InputSystem.Gamepad.current, Keyboard.current)"},
+  {"level": "warning", "pattern": "\\bnew\\s+(System\\.Threading\\.)?Thread\\s*\\(", "message": "threads do not run in the WebGL build (Live Game): use coroutines or async without threads"},
+  {"level": "warning", "pattern": "\\bSystem\\.IO\\.File\\.|\\bFile\\.(WriteAll|ReadAll|Open|Create)\\w*\\s*\\(", "message": "file access is sandboxed on UWP and absent in browsers: save under Application.persistentDataPath or use PlayerPrefs"},
+  {"level": "warning", "pattern": "\\b(WebCamTexture|Microphone\\.)", "message": "camera / microphone are not available to Xbox UWP games"},
+  {"level": "warning", "pattern": "\\bUnityEngine\\.Windows\\.Speech\\b", "message": "Windows speech APIs are not available on Xbox"},
+  {"level": "warning", "pattern": "Shader\\.Find\\s*\\(\\s*\"(?!(Standard|Unlit/Color|Unlit/Texture|Sprites/Default|Particles/Standard Unlit)\")", "message": "shaders created from code are stripped from builds unless listed: add the name to nova-xbox.json \"unity\": {\"always_include_shaders\": [...]} (NovaBuild includes them)"},
+  {"level": "warning", "pattern": "\\bResources\\.Load(All)?\\s*<\\s*GameObject\\s*>\\s*\\(\\s*\"[^\"]*\\.(prefab|fbx|glb|gltf)\"", "message": "Resources.Load paths have no file extension: Resources.Load<GameObject>(\"Models/Truck\")"},
+  {"level": "warning", "pattern": "\\bDestroyImmediate\\s*\\(", "message": "DestroyImmediate is for editor code: use Destroy at runtime"}
+ ]
+}

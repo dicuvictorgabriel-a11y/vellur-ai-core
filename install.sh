@@ -130,11 +130,12 @@ cp -r "$SRC/autopilot/app/static/." "$DEST/autopilot/app/static/"   # includes s
 chmod -R u=rwX,go=rX "$DEST/autopilot/app"
 install -d -m 755 "$DEST/agent"
 install -m 644 "$SRC/agent/Dockerfile" "$SRC/agent/runner.py" "$DEST/agent/"
-install -m 755 "$SRC/agent/vellur-screenshot" "$SRC/agent/vellur-image" "$SRC/agent/nova-rea-mcp" "$SRC/agent/nova-browser-check" "$SRC/agent/nova-webcheck" "$SRC/agent/nova-xbox" "$SRC/agent/nova-assets" "$DEST/agent/"
+install -m 755 "$SRC/agent/vellur-screenshot" "$SRC/agent/vellur-image" "$SRC/agent/nova-rea-mcp" "$SRC/agent/nova-browser-check" "$SRC/agent/nova-webcheck" "$SRC/agent/nova-xbox" "$SRC/agent/nova-unity" "$SRC/agent/nova-assets" "$DEST/agent/"
 rm -rf -- "$DEST/agent/skills"; cp -r "$SRC/agent/skills" "$DEST/agent/"   # vendored agent skills (docs/intelligence)
 chmod -R u=rwX,go=rX "$DEST/agent/skills"
 rm -rf -- "$DEST/agent/xbox"; cp -r "$SRC/agent/xbox" "$DEST/agent/"   # NOVA Xbox kit + game templates (docs/XBOX.md)
-chmod -R u=rwX,go=rX "$DEST/agent/xbox"
+rm -rf -- "$DEST/agent/unity"; cp -r "$SRC/agent/unity" "$DEST/agent/"   # Unity route pins, kit, starter (docs/UNITY.md)
+chmod -R u=rwX,go=rX "$DEST/agent/xbox" "$DEST/agent/unity"
 install -m 644 "$SRC/litellm/models.gpu.yaml" "$DEST/litellm/"
 ln -sf "$DEST/bin/vac" /usr/local/bin/vac
 ok "Installed; command: sudo vac"

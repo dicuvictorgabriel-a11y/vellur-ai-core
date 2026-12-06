@@ -185,6 +185,8 @@ def _xbox_checks(xf: Optional[dict]) -> list:
     if not xf.get("ran"):
         status = "unavailable" if xf.get("unavailable") else "failed"
         return [_check("xbox_build", "Native Xbox build (run by NOVA)", status, xf.get("reason", ""))]
+    if xf.get("engine") == "unity6":
+        return _unity_checks(xf)
     out = []
     t = xf.get("tests") or {}
     if t.get("ran"):
@@ -217,6 +219,56 @@ def _xbox_checks(xf: Optional[dict]) -> list:
         out.append(_check("xbox_package", "Package structure (openappx inspect)", "passed" if b.get("ok") else "failed",
                           f"{xf.get('package')} · {b.get('version')} · {b.get('package_bytes', 0) // 1024} KiB (unsigned)"
                           if b.get("ok") else f"{b.get('error', '')}"))
+    return out
+
+
+def _unity_checks(xf: dict) -> list:
+    """Unity games (docs/UNITY.md): NOVA's static check in the workspace, then the project's GitHub Actions run (Unity
+    compile + EditMode/PlayMode tests + WebGL build, and on request the UWP package). A CI run that could not happen is
+    "unavailable" (never a pass); compiler errors are quoted so the correction run can fix them."""
+    out = []
+    chk = xf.get("unity_check") or {}
+    label = "Unity project check (pins, packages, assembly references, Unity 6 API, C# syntax; run by NOVA)"
+    if not chk.get("ran"):
+        out.append(_check("unity_check", label, "unavailable", chk.get("detail") or "nova-unity did not run"))
+    else:
+        out.append(_check("unity_check", label, "passed" if chk.get("ok") else "failed",
+                          f"{chk.get('scripts', 0)} scripts, syntax: {chk.get('syntax')}" if chk.get("ok")
+                          else "; ".join((chk.get("problems") or [])[:6])))
+    for k in ("assets", "audio"):
+        if k in xf:
+            out.extend((_asset_checks if k == "assets" else _audio_checks)(xf.get(k) or {}, None))
+    ci = xf.get("ci") or {}
+    errs = "; ".join((ci.get("errors") or [])[:6])
+    where = f" ({ci.get('url')})" if ci.get("url") else ""
+    if not ci.get("ran") or ci.get("timed_out") or ci.get("licence") == "missing":
+        out.append(_check("unity_ci", "Unity compile, tests and builds (GitHub Actions)", "unavailable",
+                          (ci.get("reason") or "the GitHub Actions run did not happen") + where))
+        return out
+    jobs = {j.get("name"): j.get("conclusion") for j in ci.get("jobs") or []}
+    t = xf.get("tests") or {}
+    if t.get("ran"):
+        out.append(_check("xbox_tests", "Unity tests (EditMode + PlayMode, GitHub Actions)", "passed" if t.get("ok") else "failed",
+                          f"{t.get('passed')}/{t.get('total')} passed ({', '.join(t.get('modes') or [])})" if t.get("ok")
+                          else ("; ".join(t.get("failures") or []) or f"{t.get('failed')} failed") + where))
+    elif jobs.get("test") == "failure":
+        out.append(_check("xbox_tests", "Unity tests (EditMode + PlayMode, GitHub Actions)", "failed",
+                          (errs or "the test job failed (compile error?)") + where))
+    else:
+        out.append(_check("xbox_tests", "Unity tests (EditMode + PlayMode, GitHub Actions)", "missing",
+                          t.get("detail") or "no Unity test results"))
+    web = xf.get("web") or {}
+    out.append(_check("unity_web_build", "Unity WebGL build (GitHub Actions)",
+                      "passed" if jobs.get("web") == "success" and web.get("ok") else "failed",
+                      f"{web.get('files')} files, {int(web.get('bytes') or 0) // 1048576} MB" if web.get("ok")
+                      else (web.get("error") or errs or f"web job: {jobs.get('web')}") + where))
+    out.extend(_web_runtime_checks(web))
+    if ci.get("mode") == "xbox":
+        b = xf.get("build") or {}
+        out.append(_check("xbox_build", "Unity UWP build + msbuild package (GitHub Actions, unsigned)",
+                          "passed" if b.get("ok") else "failed",
+                          f"{xf.get('package')} · {b.get('version')} · {int(b.get('package_bytes') or 0) // 1048576} MB"
+                          if b.get("ok") else (b.get("error") or errs or f"uwp job: {jobs.get('uwp')}") + where))
     return out
 
 

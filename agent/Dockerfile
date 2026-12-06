@@ -94,6 +94,10 @@ RUN if [ "$AGENT_XBOX" = "1" ] && [ "$AGENT_GODOT" = "1" ]; then \
           libxcursor1 libxinerama1 libxrandr2 libxi6 libxext6 && rm -rf /var/lib/apt/lists/* ) \
       || echo "WARNING: virtual display not installed; rendered playtests will be unavailable"; fi \
  && rm -rf /tmp/godot3 && { chmod -R a+rX /opt/godot 2>/dev/null || true; }
+# Unity (docs/UNITY.md): no Unity editor here. nova-unity's C# syntax check uses tree-sitter-c-sharp (MIT) in its own
+# venv (~10 MB); Unity itself runs only in each game's GitHub Actions workflow.
+RUN ( python3 -m venv /opt/nova-unity && /opt/nova-unity/bin/pip install --no-cache-dir tree-sitter==0.27.0 \
+      tree-sitter-c-sharp==0.24.0 ) || { rm -rf /opt/nova-unity; echo "WARNING: C# syntax check not installed"; }
 COPY runner.py /usr/local/bin/vellur-runner.py
 COPY vellur-screenshot /usr/local/bin/vellur-screenshot
 COPY vellur-image /usr/local/bin/vellur-image
@@ -101,9 +105,11 @@ COPY nova-rea-mcp /usr/local/bin/nova-rea-mcp
 COPY nova-browser-check /usr/local/bin/nova-browser-check
 COPY nova-webcheck /usr/local/bin/nova-webcheck
 COPY nova-xbox /usr/local/bin/nova-xbox
+COPY nova-unity /usr/local/bin/nova-unity
 # nova-assets reads the curated CC0 index from /usr/local/share/nova/xbox/assets (copied with xbox/ below).
 COPY nova-assets /usr/local/bin/nova-assets
 COPY xbox /usr/local/share/nova/xbox
+COPY unity /usr/local/share/nova/unity
 COPY skills /usr/local/share/nova/skills
 USER 10002
 WORKDIR /work

@@ -506,6 +506,8 @@ class AgentManager:
         self._jobs: dict[int, asyncio.Task] = {}
         self._closing = False
         self.xbox = None                          # app/xbox.py registers itself (native Xbox builds)
+        from .unity import UnityCI
+        self.unity = UnityCI(self)                # Unity games: built by the project's GitHub Actions (docs/UNITY.md)
         self.activity: dict[int, list] = {}      # processes running right now in each task (from the runner)
         self.previews: dict[str, tuple] = {}     # preview link token -> (task id, expiry); minted only for a logged-in owner
         self.attachments = AttachmentStore(ctrl)
@@ -842,6 +844,9 @@ class AgentManager:
             for name in facts.get("reused") or []:
                 if (q.get("facts") or {}).get(name):
                     facts[name] = q["facts"][name]
+            if xbox and (facts.get("xbox") or {}).get("engine") == "unity6":
+                self._ev(tid, run, "status", text="NOVA is compiling, testing and building the Unity game on GitHub Actions")
+                facts["xbox"] = await self.unity.facts(tid, facts["xbox"], "web")
             verdict = qa.judge(q["checklist"], claims, facts, report.get("claim", ""), tools, design=design,
                                operability=operability, xbox=xbox)
             passed = {c["id"] for c in verdict["checks"] if c["status"] == "passed"}
@@ -895,6 +900,11 @@ class AgentManager:
         if not xf.get("ran"):
             self._ev(tid, run, "notice", text=f"Xbox build could not run: {xf.get('reason', 'unknown reason')}")
             return None
+        if xf.get("engine") == "unity6":       # Unity: GitHub Actions builds the UWP package (docs/UNITY.md)
+            self._ev(tid, run, "status", text="NOVA is building the Unity game for Xbox on GitHub Actions (Windows runner)")
+            xf = await self.unity.facts(tid, xf, "xbox")
+            if not (xf.get("ci") or {}).get("ran"):
+                self._ev(tid, run, "notice", text=f"Unity build could not run: {(xf.get('ci') or {}).get('reason', '?')}")
         q = self.quality(tid) or {}
         b = await self.xbox.ingest(tid, run, xf, q.get("last"))
         if b:

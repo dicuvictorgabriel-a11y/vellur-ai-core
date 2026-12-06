@@ -108,6 +108,8 @@ DEFAULT_SETTINGS: dict = {
     "agent_quality_corrections": 2,  # automatic correction runs when the verification fails (same session, 0–3)
     "agent_workflow_intelligence": True,  # classify each request and give the agent only the skills it needs
     "agent_design_intelligence": True,    # visual work gets design skills + NOVA's design detector (Impeccable)
+    "agent_unity_ci": True,          # Unity games: NOVA runs the project's GitHub Actions build during verification
+    "agent_unity_ci_minutes": 60,    # longest wait for that run (tests + browser build); Xbox builds may take 2.5× longer
     "agent_vision": False,           # the model behind the agent accepts images: it may open screenshots to inspect them
     "agent_visual_inspection": False,
     "agent_auto_screenshots": False,

@@ -11,6 +11,7 @@ and the owner confirmed it ran (app/xbox.py: confirm); a package or a Linux rend
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Optional
 
@@ -85,16 +86,21 @@ def prompt_summary(db=None) -> str:
         hw = ("hardware-confirmed by the owner" if eng["hardware_verified"]
               else "not yet confirmed on the owner's Xbox")
         lines.append(f"- `{eng['id']}` {eng['name']} ({eng['licence']}): {eng['role']} Use when {eng['use_when']}. "
-                     f"Template `{eng['template']}` (`nova-xbox init DIR --template {eng['template']}`). "
+                     + (f"Start: `{eng['init']}`; it is built by GitHub Actions (docs/UNITY.md). " if eng.get("init") else
+                        f"Template `{eng['template']}` (`nova-xbox init DIR --template {eng['template']}`). ") +
                      f"Proven by NOVA's build/tests: {', '.join(proven[:12]) or 'none'}"
                      + (f"; not available: {', '.join(missing)}" if missing else "") + f"; {hw}.")
     if any((e.get("live_runtime") or {}).get("mode") == "web_export" for e in data["engines"]):
-        lines.append("Godot 3.6 games also get a browser build (Live Game: the owner plays it on a phone and sends feedback "
+        lines.append("Godot 3.6 and Unity games also get a browser build (Live Game: the owner plays it on a phone and sends feedback "
                      "with clips and game state as a revision). Keep it working there: WebGL 2, no GDNative-only paths (the "
                      "GDScript fallback runs), controller input through Input actions. Feedback evidence from the browser "
                      "build is not evidence about the console.")
     lines.append("Do not write your own engine or renderer. Heavy simulation code (e.g. a soft-body solver) goes in a "
                  "GDNative C library compiled by nova-xbox; keep a GDScript fallback and report which one ran.")
+    if any(e["id"] == "unity6" for e in data["engines"]):
+        lines.append("Unity (`unity6`, skill nova-unity-game): C# only, world built from code, Input System for the "
+                     "controller, `nova-unity check` until ok. Unity never runs in your workspace: NOVA compiles, tests and "
+                     "builds it on GitHub Actions after your run and sends you the compiler errors.")
     return "\n".join(lines)
 
 
@@ -106,8 +112,11 @@ def capability_names() -> list[str]:
 
 
 def choose(text: str) -> Optional[str]:
-    """Deterministic hint for a request: godot3 when it needs anything the kit cannot do, else None (agent decides)."""
+    """Deterministic hint for a request: unity6 when it names Unity, godot3 when it needs anything the kit cannot do,
+    else None (agent decides)."""
     low = (text or "").lower()
+    if re.search(r"\bunity\b", low):
+        return "unity6"
     needs = ("mesh", "model", "texture", "audio", "sound", "music", "physics", "vehicle", "car", "truck", "terrain",
              "animation", "skeletal", "gltf", "glb", "fbx", "obj", "soft-body", "soft body", "deform", "3d engine")
     return "godot3" if any(w in low for w in needs) else None
