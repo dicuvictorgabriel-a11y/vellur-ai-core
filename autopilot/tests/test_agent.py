@@ -835,7 +835,8 @@ async def test_self_repository_and_vision_reach_the_agent(agents):
     ctrl.settings.update({"agent_vision": True})
     tid = (await mgr.create("Improve the dashboard", "vellur-coder", "o/r"))["id"]
     await wait_final(mgr, tid)
-    assert runner.meta["vision"] is False and runner.meta["auto_screenshots"] is False
+    # the model accepts images: the agent can see (its own screenshots too), but visual inspection stays explicit
+    assert runner.meta["vision"] is True and runner.meta["auto_screenshots"] is False
     assert "VELLUR AI Core itself" in runner.meta["prompt"] and "explicitly requested AI visual inspection" not in runner.meta["prompt"]
     await asyncio.sleep(0.05)
     r = await admin.post(f"/autopilot/api/agent/tasks/{tid}/messages", headers=WRITE,
@@ -847,7 +848,8 @@ async def test_self_repository_and_vision_reach_the_agent(agents):
     await asyncio.sleep(0.05)
     await mgr.message(tid, "Continue")
     await wait_final(mgr, tid)
-    assert runner.messages[-1]["vision"] is False and runner.messages[-1]["auto_screenshots"] is False
+    assert runner.messages[-1]["vision"] is True and runner.messages[-1]["auto_screenshots"] is False
+    assert "explicitly requested AI visual inspection" not in runner.messages[-1]["prompt"]
     a = (await admin.get("/autopilot/api/agent", headers=ADMIN)).json()
     assert a["self_repo"] == "o/r" and a["vision"] is True
 
@@ -890,7 +892,27 @@ async def test_saved_visual_preferences_apply_when_request_omits_them(agents):
     r = await admin.post(url, headers=WRITE, json={"prompt": "Inspect the page", "visual_inspection": False, "auto_screenshots": False})
     assert r.status_code == 200
     await wait_final(mgr, r.json()["id"])
-    assert runner.meta["vision"] is False and runner.meta["auto_screenshots"] is False
+    assert runner.meta["vision"] is True and runner.meta["auto_screenshots"] is False
+    assert "explicitly requested AI visual inspection" not in runner.meta["prompt"]
+
+
+async def test_a_vision_model_can_see_without_attachments_or_visual_inspection(agents):
+    """Owner report 2026-12-06: a vision model building a game said "I can't view images with this model", because
+    OpenCode was told about images only when the owner attached some or asked for visual inspection."""
+    ctrl, router, mgr, runner, gh, admin = agents()
+    assert ctrl.settings.get()["agent_vision"] is False
+    ctrl.settings.update({"routes": {"vellur-coder": ["gpu"]}})              # declares vision
+    tid = (await mgr.create("Build a small game", "vellur-coder", None))["id"]
+    await wait_final(mgr, tid)
+    assert runner.meta["vision"] is True and "explicitly requested AI visual inspection" not in runner.meta["prompt"]
+    await asyncio.sleep(0.05)
+    await mgr.message(tid, "Make the enemies faster")
+    await wait_final(mgr, tid)
+    assert runner.messages[-1]["vision"] is True
+    ctrl.settings.update({"routes": {"vellur-coder": ["textonly:model"]}})   # declares no image support
+    tid = (await mgr.create("Build a small game", "vellur-coder", None))["id"]
+    await wait_final(mgr, tid)
+    assert runner.meta["vision"] is False
 
 
 async def test_auto_publication_always_fails_closed_without_immutable_validation(agents):

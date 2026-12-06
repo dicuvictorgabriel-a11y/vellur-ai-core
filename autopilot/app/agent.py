@@ -678,6 +678,14 @@ class AgentManager:
             raise AgentError("runner", f"agent workspace error {r.status_code}: {r.text[:200]}", 502)
         return r
 
+    def _can_see(self, model: str) -> bool:
+        """The agent's model accepts images (the owner said so, or the routed model declares vision). Then OpenCode is told
+        so on every run, and the agent can open the screenshots it takes itself (playtests, browser checks) and NOVA's.
+        Until 2026-12-06 this was only switched on with attached images or visual inspection, so a vision model building
+        a game answered "I can't view images with this model" (owner report). Seeing is a capability, not evidence:
+        acceptance still comes only from NOVA's verification."""
+        return bool(self.ctrl.settings.get().get("agent_vision") or self.router.can_vision(model))
+
     def _vision_allowed(self, requested: bool, model: str) -> tuple[bool, str]:
         """AI visual inspection needs a model that accepts images. It is allowed when the owner marked the agent models as
         image-capable OR the routed model declares vision. Otherwise the message is still sent (attachments included)
@@ -1118,7 +1126,7 @@ class AgentManager:
             q["attempts"] = int(q.get("attempts") or 0) + 1
             self._save_quality(tid, q)
             run = int(t["runs"]) + 1
-            vision = bool(self.ctrl.settings.get().get("agent_vision") or self.router.can_vision(t["model"]))
+            vision = self._can_see(t["model"])
             prompt = qa.correction_prompt(last, q["attempts"], int(q["limit"]), last.get("shots", []), vision)
             self._set(tid, state="queued", runs=run, outcome="")
             self._ev(tid, run, "notice", text=f"NOVA's verification failed ({qa.summary(last)}). Automatic correction "
@@ -1158,8 +1166,7 @@ class AgentManager:
                     finally:
                         await gh.c.aclose()
                     self._set(tid, base=base, base_sha=sha)
-                images = bool(self.db.one("SELECT 1 FROM attachments WHERE task_id=? AND kind='image'", (tid,)))
-                vision = bool(visual_inspection or (images and (st.get("agent_vision") or self.router.can_vision(t["model"]))))
+                vision = bool(visual_inspection or self._can_see(t["model"]))
                 manifest = self._attachment_manifest(tid, vision)
                 spec = self.task_tools(tid)
                 await self._runner("POST", "/tasks", json={"id": tid, "prompt": self._first_prompt(prompt, t["repo"], task_id=tid) + self._tools_prompt(spec) + self._workflow_prompt(tid) + self._quality_prompt(tid, True) + manifest + (VISUAL_PROMPT if visual_inspection else ""),
@@ -1174,8 +1181,7 @@ class AgentManager:
                 await self._deliver_attachments(tid)
                 await self._runner("POST", f"/tasks/{tid}/start")
             else:
-                images = bool(self.db.one("SELECT 1 FROM attachments WHERE task_id=? AND kind='image'", (tid,)))
-                vision = bool(visual_inspection or (images and (st.get("agent_vision") or self.router.can_vision(self.task(tid)["model"]))))
+                vision = bool(visual_inspection or self._can_see(self.task(tid)["model"]))
                 manifest = await self._deliver_attachments(tid, vision)
                 spec = self.task_tools(tid)
                 await self._runner("POST", f"/tasks/{tid}/message", json={
