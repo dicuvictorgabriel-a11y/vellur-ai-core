@@ -20,7 +20,7 @@ export default defineConfig({
   },
   webServer: [
     {
-      command: `cd ${repo} && PORT=4173 bash dev/preview.sh`,
+      command: `cd ${repo} && PREVIEW_LONG_TASK=1500 PORT=4173 bash dev/preview.sh`,
       url: "http://127.0.0.1:4173/healthz",
       reuseExistingServer: true,
       timeout: 120_000,

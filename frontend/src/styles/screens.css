@@ -883,3 +883,20 @@
 .lv-trigger b { position: relative; font: 600 calc(var(--lv-u) * 0.22)/1 var(--n-font); }
 .lv-fill { position: absolute; inset-inline: 0; inset-block-start: 0; background: rgb(255 255 255 / 0.55); pointer-events: none; }
 .lv-center { position: absolute; inset-block-start: var(--lv-gap); inset-inline-start: 50%; transform: translateX(-50%); display: flex; gap: var(--lv-gap); }
+
+/* "Now" banner: what the agent does right now, how long it has worked, whether it finished (views/agent/NowStatus.tsx). */
+.ws-now { display: grid; gap: 0.2rem; min-inline-size: 0; flex: 1 1 18rem; padding: 0.7rem 0.85rem; border: 1px solid var(--n-line); border-radius: var(--n-r-md); background: rgb(var(--n-light) / 0.03); }
+.ws-now-head { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+.ws-now-head b { font: 600 1rem var(--n-font); color: var(--n-ink); }
+.ws-now-time { color: var(--n-ink-2); font: 400 0.82rem var(--n-mono); }
+.ws-now-line { margin: 0; color: var(--n-ink); font-size: 0.9rem; overflow-wrap: anywhere; }
+.ws-now-line code { font: 0.82rem var(--n-mono); }
+.ws-now-sub { margin: 0; color: var(--n-ink-2); font-size: 0.8rem; }
+.ws-now-next { color: var(--n-ink); font-weight: 500; }
+.ws-now.is-live { border-color: color-mix(in srgb, var(--cds-support-success) 35%, transparent); }
+.ws-now.is-ok { border-color: color-mix(in srgb, var(--cds-support-success) 45%, transparent); background: color-mix(in srgb, var(--cds-support-success) 7%, transparent); }
+.ws-now.is-warn { border-color: color-mix(in srgb, var(--cds-support-warning) 50%, transparent); background: color-mix(in srgb, var(--cds-support-warning) 8%, transparent); }
+.ws-now.is-bad { border-color: color-mix(in srgb, var(--cds-support-error) 45%, transparent); background: color-mix(in srgb, var(--cds-support-error) 8%, transparent); }
+.ws-head .ws-now { margin-block-start: 0.75rem; }
+.ws-earlier { display: flex; justify-content: center; padding-block: 0.25rem; }
+.ws-more { justify-self: start; margin-block-start: 0.2rem; font-size: 0.78rem; }

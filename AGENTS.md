@@ -171,6 +171,10 @@ what works and what is broken, and the acceptance checklist. Precision Studio wa
   (memory only). Attention model: `attention.ts` (+ setting `ui_attention_ack`).
 - Agent task page = unified workspace (tabs Overview/Activity/Changes/Preview/Delivery). Keep `data-testid="agent-feed"`,
   `#task-prompt`, `#task-repo`, `#task-follow`, `#nova-chat-input`, `.nova-conv`, `.nova-message.is-*` (tests use them).
+- Long histories (2026-12-06, after iPhone Safari crashed on a long task): task pages load only the newest events
+  (`GET …/events?tail=200`, older pages with `before=`), keep at most 800 in memory and render 120 rows (anchored while
+  the owner reads). Never render or poll the whole history; polling pauses while the page is hidden. The `NowStatus`
+  banner (`data-testid="now-status"`, views/agent/NowStatus.tsx) says what runs now, for how long, and whether it finished.
 
 ## Reformation programme (2026-11-30, docs/NOVA-REFORMATION.md — read it first)
 

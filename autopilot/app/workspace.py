@@ -706,10 +706,15 @@ def register(app: FastAPI, ctrl: Controller, router: Router, agent: AgentManager
             return err(e)
 
     @app.get("/autopilot/api/agent/tasks/{tid}/events", dependencies=[Depends(admin)])
-    async def task_events(tid: int, after: int = 0, limit: int = 500):
+    async def task_events(tid: int, after: int = 0, limit: int = 500, tail: int = 0, before: int = 0):
+        """`after`: events newer than that id (live polling). `tail`: only the newest `tail` events (or those before
+        event id `before`), with `earlier` saying whether older ones exist; the task page starts there."""
         t = agent.task(tid)
         if not t:
             return JSONResponse({"error": "not_found", "message": "unknown task"}, status_code=404)
+        if tail > 0 or before > 0:
+            evs, older = agent.events_tail(tid, max(1, min(tail or limit, 1000)), max(0, before))
+            return {"events": evs, "task": _brief(t), "has_more": False, "earlier": older}
         limit = max(1, min(limit, 5000))
         evs = agent.events(tid, after, limit)
         return {"events": evs, "task": _brief(t), "has_more": len(evs) == limit}

@@ -39,9 +39,14 @@ test("live game: touch controller, triggers, release, feedback", async ({ page }
   await expect(page.getByTestId("live-status")).toContainText("Running", { timeout: 20_000 });
   await expect(page.getByText(/not the Xbox build/)).toBeVisible();
 
-  // On a touch device the controller is on from the start; the button turns it off and on.
+  // On a touch device the toolbar starts collapsed and the controller is on from the start.
+  const show = page.getByRole("button", { name: "Show controls" });
+  const collapsed = await show.isVisible();
+  if (collapsed) await show.click();
   const toggle = page.getByRole("button", { name: "Touch controller" });
+  await expect(toggle).toBeVisible();
   if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click();
+  if (collapsed) await page.getByRole("button", { name: "Hide controls" }).click(); // give the game the whole screen again
   await expect(page.getByTestId("virtual-pad")).toBeVisible();
 
   // Three fingers at once: left stick pushed right, A held, RT pulled fully.
@@ -84,6 +89,7 @@ test("live game: touch controller, triggers, release, feedback", async ({ page }
   await touch("touchEnd", []);
 
   // Feedback: last 30 seconds + screenshot + text, sent to the same request/task with attachments.
+  if (await show.isVisible()) await show.click();
   await page.getByTestId("live-feedback-toggle").click();
   await expect(page.getByTestId("live-feedback")).toBeVisible();
   await page.getByTestId("live-save-clip").click();
