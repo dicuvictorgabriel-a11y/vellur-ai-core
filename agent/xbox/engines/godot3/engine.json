@@ -26,6 +26,10 @@
         "templates/uwp_x64_release.zip": "dbd2e8680369d3feea3dd50ea29572fa0c059143ada1d4120d4a3c62f652f992",
         "templates/uwp_x64_debug.zip": "9875ac9c2961c551af5375152612a6f195f08caeda5dbd2591aae334dc64a839"
       },
+      "web_members": {
+        "templates/webassembly_release.zip": "51a84a08a477d6da8ec0c2d0dfaddb7b09f3484aaef9c1988868bff8f3fb6aac"
+      },
+      "web_note": "The official web (WebAssembly, non-threaded) template of the same release, for Live Game Studio browser builds (docs/LIVE-GAME-STUDIO.md). SHA-256 taken from the full .tpz after its SHA-512 matched the pin above (2026-12-06).",
       "note": "The official .tpz is 607 MB; only the two UWP templates (15 MB each) are fetched with HTTP range requests and checked against SHA-256 values taken from the archive whose SHA-512 matches Godot's published SHA512-SUMS.txt."
     }
   },

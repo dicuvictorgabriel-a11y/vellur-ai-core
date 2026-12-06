@@ -24,6 +24,7 @@ import subprocess
 import tarfile
 import threading
 import time
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote
 
@@ -1760,6 +1761,8 @@ def verify_task(tid, t, spec):
 XBOX_TOOL = os.environ.get("NOVA_XBOX", "nova-xbox")
 ASSETS_TOOL = os.environ.get("NOVA_ASSETS", "nova-assets")
 MAX_XBOX_PACKAGE = 512 * 1024 * 1024
+MAX_XBOX_WEB = 256 * 1024 * 1024
+WEB_BUILD_FILES = (".html", ".js", ".wasm", ".pck", ".png", ".json")
 
 
 def xbox_project(repo):
@@ -1827,7 +1830,30 @@ def xbox_facts(t, repo, env, spec):
         res["package"] = os.path.basename(pkg)
         t["xbox_package"] = os.path.realpath(pkg)
         save_state(t)
+    if doc.get("engine") == "godot3":
+        res["web"] = web_build(t, call, proj, outdir)
     return res
+
+
+def web_build(t, call, proj, outdir):
+    """Live Game Studio (docs/LIVE-GAME-STUDIO.md): the same Godot project exported for the browser with the official
+    web template, zipped for the controller. Plays on the viewer's device; never evidence about the console."""
+    wdir = os.path.join(outdir, "web")
+    web = call(["web", proj, "--out", wdir], 1800)
+    facts = {k: web.get(k) for k in ("ok", "ran", "detail", "error", "stage", "engine_version", "version", "source",
+                                     "files", "bytes", "seconds", "warnings", "note")}
+    if not web.get("ok"):
+        return facts
+    zpath = os.path.join(outdir, "web.zip")
+    with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as z:
+        for name in sorted(os.listdir(wdir)):
+            p = os.path.join(wdir, name)
+            if os.path.isfile(p) and not os.path.islink(p) and name.endswith(WEB_BUILD_FILES):
+                z.write(p, name)
+    facts["zip_bytes"] = os.path.getsize(zpath)
+    t["xbox_web"] = os.path.realpath(zpath)
+    save_state(t)
+    return facts
 
 
 def asset_facts(proj, env):
@@ -2132,6 +2158,14 @@ class H(BaseHTTPRequestHandler):
                 return self.send(404, {"error": "no Xbox package for this task (run the verification first)"})
             with open(pkg, "rb") as f:
                 return self.send(200, raw=f.read(), ctype="application/msix")
+        if method == "GET" and action == "xbox-web":
+            web = t.get("xbox_web") or ""
+            base = os.path.realpath(os.path.join(t["dir"], "xbox")) + os.sep
+            if not web or not os.path.realpath(web).startswith(base) or not os.path.isfile(web) \
+                    or os.path.getsize(web) > MAX_XBOX_WEB:
+                return self.send(404, {"error": "no browser build for this task (run the verification first)"})
+            with open(web, "rb") as f:
+                return self.send(200, raw=f.read(), ctype="application/zip")
         if method == "GET" and action == "checkpoints":
             return self.send(200, {"checkpoints": checkpoints(repo)})
         if method == "POST" and action in ("checkpoints", "restore"):
