@@ -109,7 +109,6 @@ export const api = {
   llm: () => request<LlmState>("llm"),
   updateRoutes: (routes: Record<string, string[]>) =>
     request<LlmState>("llm/routes", { method: "PUT", body: JSON.stringify(routes) }),
-  providers: () => request<Json>("llm/providers"),
   hyperaiConnect: (host: string, port: number) =>
     request<Json>("hyperai/connect", { method: "POST", body: JSON.stringify({ host, port }) }),
   providerCheck: (name: string) =>
@@ -125,10 +124,11 @@ export const api = {
     }),
   deleteProvider: (name: string) =>
     request<Json>(`llm/providers/${encodeURIComponent(name)}`, { method: "DELETE" }),
+  /** Fetch the provider's published model list now (stored on the server); returns the models found. */
   loadCatalog: (name: string) =>
-    request<Json>(`providers/${encodeURIComponent(name)}/catalog`, { method: "POST", body: "{}" }),
+    request<{ models: Array<Json> }>(`llm/providers/${encodeURIComponent(name)}/catalog`, { method: "POST", body: "{}" }),
   catalog: (name: string) =>
-    request<Array<Json>>(`providers/${encodeURIComponent(name)}/catalog`),
+    request<{ models: Array<Json>; ts: number | null }>(`llm/providers/${encodeURIComponent(name)}/catalog`),
   routing: () => request<RoutingState>("routing"),
   saveRouting: (changes: Json) =>
     request<RoutingState>("routing", { method: "PUT", body: JSON.stringify(changes) }),
