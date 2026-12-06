@@ -118,7 +118,23 @@ def task_env(t, tid):
     exe = browser_exe()
     if exe:
         env["PLAYWRIGHT_MCP_EXECUTABLE_PATH"] = exe
+    env["PLAYWRIGHT_MCP_CONFIG"] = playwright_cli_config(home)
     return env
+
+
+# The agent's browser gets the same WebGL switch as nova-browser-check: without it newer headless Chromium builds offer no
+# WebGL, and an agent testing a web game reported "headless Chromium lacks WebGL" (2026-12-06).
+PLAYWRIGHT_CLI_CONFIG = {"browser": {"launchOptions": {"args": ["--enable-unsafe-swiftshader"]}}}
+
+
+def playwright_cli_config(home):
+    """Path of the task's playwright-cli config (written once, outside the repository)."""
+    path = os.path.join(home, ".nova-playwright-cli.json")
+    if not os.path.isfile(path):
+        os.makedirs(home, exist_ok=True)
+        with open(path, "w") as f:
+            json.dump(PLAYWRIGHT_CLI_CONFIG, f)
+    return path
 
 
 def stop_cli_browsers(t, tid):
