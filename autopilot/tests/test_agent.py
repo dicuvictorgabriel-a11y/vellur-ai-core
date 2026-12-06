@@ -106,6 +106,9 @@ class FakeRunner:
         elif p.endswith("/xbox-package"):
             pkg = getattr(self, "xbox_package", None)
             return httpx.Response(200, content=pkg) if pkg else httpx.Response(404, json={"error": "no package"})
+        elif p.endswith("/xbox-web"):
+            web = getattr(self, "xbox_web", None)
+            return httpx.Response(200, content=web) if web else httpx.Response(404, json={"error": "no browser build"})
         elif p.endswith("/rebaseline"):
             self.rebaselined = True
         elif p.endswith("/verify"):

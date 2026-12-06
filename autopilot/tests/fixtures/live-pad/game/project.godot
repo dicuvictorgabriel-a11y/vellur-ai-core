@@ -1,0 +1,13 @@
+; NOVA Live Game Studio test fixture (autopilot/tests/test_live.py, frontend e2e). A tiny scene that reports exactly
+; what the engine reads from the controller, so the browser bridge is tested through Godot's own input code.
+config_version=4
+
+[application]
+
+config/name="LivePad"
+run/main_scene="res://main.tscn"
+
+[rendering]
+
+quality/driver/driver_name="GLES3"
+environment/default_clear_color=Color( 0.05, 0.06, 0.1, 1 )

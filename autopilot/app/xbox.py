@@ -18,6 +18,7 @@ import asyncio
 import base64
 import hashlib
 import hmac
+import io
 import json
 import os
 import re
@@ -25,6 +26,7 @@ import secrets
 import shutil
 import sys
 import time
+import zipfile
 from pathlib import Path
 from typing import Any, Optional
 
@@ -51,6 +53,18 @@ POLL_INTERVAL = 10
 MAX_PACKAGE = 512 * 1024 * 1024
 MAX_SHOT = 4 * 1024 * 1024
 KEEP_BUILDS = 30                 # per identity; older packages are deleted (records stay)
+# Live Game Studio (docs/LIVE-GAME-STUDIO.md): the browser build of the same Godot project, served only to the owner.
+MAX_WEB_ZIP = 256 * 1024 * 1024
+MAX_WEB_FILES = 400 * 1024 * 1024
+WEB_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".wasm": "application/wasm",
+             ".pck": "application/octet-stream", ".png": "image/png", ".json": "application/json"}
+WEB_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$")
+LIVE_TTL = 12 * 3600
+# The game is code written by an agent: it is served sandboxed (an opaque origin with no access to the dashboard, its
+# cookies or its API) under a short-lived link that only a logged-in owner can mint, like agent previews.
+LIVE_HEADERS = {"Content-Security-Policy": "sandbox allow-scripts allow-pointer-lock", "Access-Control-Allow-Origin": "*",
+                "Referrer-Policy": "no-referrer", "X-Robots-Tag": "noindex, nofollow", "X-Content-Type-Options": "nosniff",
+                "Cache-Control": "private, max-age=3600"}
 HOST_RE = re.compile(r"^(?:\d{1,3}\.){3}\d{1,3}$|^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$")
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 RELAY_KIT = Path(__file__).resolve().parent / "static" / "xbox-relay"
@@ -98,6 +112,7 @@ class Xbox:
         self.db._c.executescript(SCHEMA)   # additive tables, same pattern as tickets/selfdev
         if "params" not in {c["name"] for c in self.db.all("PRAGMA table_info(xbox_jobs)")}:
             self.db._c.execute("ALTER TABLE xbox_jobs ADD COLUMN params TEXT NOT NULL DEFAULT '{}'")
+        self.live_links: dict[str, tuple[int, float]] = {}   # Live Game Studio: token -> (build, expiry), memory only
 
     # ── signing certificate (per installation; the private key never leaves the controller's data volume) ─────────
     @property
@@ -186,8 +201,10 @@ class Xbox:
                                                          "build": {k: v for k, v in b.items() if k not in ("log",)},
                                                          "project": xf.get("project"), "toolchain": xf.get("toolchain")})))
         bid = cur.lastrowid
+        await self._ingest_web(tid, bid, xf.get("web"))
         if not (b.get("ok") and xf.get("package")):
             self._stage(bid, "package_validated", "failed" if compiled else "pending", "no package was produced")
+            self._purge(str(b.get("identity") or ""))
             return self.build(bid)
         d = self.root / "builds" / str(bid)
         d.mkdir(parents=True, exist_ok=True)
@@ -221,6 +238,87 @@ class Xbox:
         self._purge(str(b.get("identity") or ""))
         return self.build(bid)
 
+    async def _ingest_web(self, tid: int, bid: int, web: Optional[dict]) -> None:
+        """Fetch the browser build (a zip of plain files) and unpack it into builds/<id>/web. Only flat, known file
+        types are accepted; anything else refuses the whole build. Recorded in facts.web, never raised."""
+        if not web or not web.get("ran"):
+            return
+        facts = {k: web.get(k) for k in ("ok", "detail", "error", "stage", "engine_version", "version", "source", "files",
+                                         "bytes", "seconds", "warnings", "note")}
+        facts["source"] = {k: (web.get("source") or {}).get(k) for k in ("commit", "dirty")} if isinstance(web.get("source"), dict) else {}
+        if web.get("ok"):
+            d = self.root / "builds" / str(bid) / "web"
+            try:
+                r = await self.agent._runner("GET", f"/tasks/{tid}/xbox-web", timeout=300)
+                if len(r.content) > MAX_WEB_ZIP:
+                    raise XboxError("too_large", "the browser build is larger than 256 MB")
+                self._unpack_web(r.content, d)
+                del r
+                facts["unpacked"] = True
+            except XboxError as e:
+                facts.update(ok=False, error=e.message)
+                shutil.rmtree(d, ignore_errors=True)
+            except Exception as e:  # noqa: BLE001 — recorded on the build, never raised into the agent loop
+                facts.update(ok=False, error=f"{e.__class__.__name__}: {str(e)[:300]}")
+                shutil.rmtree(d, ignore_errors=True)
+        row = self.db.one("SELECT facts FROM xbox_builds WHERE id=?", (bid,))
+        allf = _loads(row["facts"] if row else "{}", {})
+        allf["web"] = facts
+        self.db.x("UPDATE xbox_builds SET facts=? WHERE id=?", (json.dumps(allf), bid))
+
+    @staticmethod
+    def _unpack_web(data: bytes, d: Path) -> None:
+        shutil.rmtree(d, ignore_errors=True)
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            members = z.infolist()
+            if sum(m.file_size for m in members) > MAX_WEB_FILES or len(members) > 64:
+                raise XboxError("too_large", "the browser build unpacks to more than 400 MB or 64 files")
+            for m in members:
+                if not WEB_NAME.match(m.filename) or Path(m.filename).suffix not in WEB_TYPES or m.is_dir():
+                    raise XboxError("invalid", f"unexpected file in the browser build: {m.filename[:80]!r}")
+            if "index.html" not in {m.filename for m in members}:
+                raise XboxError("invalid", "the browser build has no index.html")
+            d.mkdir(parents=True, exist_ok=True)
+            for m in members:
+                (d / m.filename).write_bytes(z.read(m))
+
+    def live_link(self, bid: int) -> str:
+        if not self.build(bid)["web"]["available"]:
+            raise XboxError("no_web", "this build has no browser version (only Godot 3.6 games get one)", 404)
+        now = time.time()
+        self.live_links = {k: v for k, v in self.live_links.items() if v[1] > now}
+        tok = secrets.token_urlsafe(24)
+        self.live_links[tok] = (bid, now + LIVE_TTL)
+        return tok
+
+    def live_build(self, token: str) -> Optional[int]:
+        bid, exp = self.live_links.get(token or "", (None, 0))
+        return bid if bid and exp > time.time() else None
+
+    def web_file(self, bid: int, name: str) -> tuple[Path, str]:
+        r = self.db.one("SELECT purged FROM xbox_builds WHERE id=?", (bid,))
+        p = self.root / "builds" / str(bid) / "web" / name
+        if not r or r["purged"] or not WEB_NAME.match(name) or Path(name).suffix not in WEB_TYPES or not p.is_file():
+            raise XboxError("not_found", "this file of the browser build is not available", 404)
+        return p, WEB_TYPES[p.suffix]
+
+    def live(self, bid: int) -> dict:
+        """What the Live Game page needs: the build, its browser files, the other playable builds of the same game
+        (version switching), and the request to send feedback to (a revision of the same ticket)."""
+        b = self.build(bid)
+        same = self.db.all("SELECT id FROM xbox_builds WHERE identity=? AND purged=0 ORDER BY id DESC LIMIT 40", (b["identity"],))
+        versions = []
+        for r in same:
+            o = self.build(r["id"])
+            if o["web"]["available"]:
+                versions.append({"id": o["id"], "task_id": o["task_id"], "version": o["version"], "created": o["created"],
+                                 "commit": (o["web"].get("source") or {}).get("commit", ""), "ready": _stage_done(o, "ready")})
+        t = self.db.one("SELECT ticket_id FROM ticket_runs WHERE task_id=? ORDER BY id DESC LIMIT 1", (b["task_id"],))
+        return {"build": b, "versions": versions, "latest": versions[0]["id"] if versions else None,
+                "ticket_id": t["ticket_id"] if t else None,
+                "note": "The same Godot project exported for the browser: it runs on this device's GPU. It is not the "
+                        "Xbox build; nothing seen here proves how the game behaves on the console."}
+
     def _stage(self, bid: int, key: str, status: str, detail: str = "", **extra: Any) -> None:
         row = self.db.one("SELECT stages FROM xbox_builds WHERE id=?", (bid,))
         if not row:
@@ -230,8 +328,9 @@ class Xbox:
         self.db.x("UPDATE xbox_builds SET stages=? WHERE id=?", (json.dumps(st), bid))
 
     def _purge(self, identity: str) -> None:
-        rows = self.db.all("SELECT id, package FROM xbox_builds WHERE identity=? AND purged=0 AND package!='' "
-                           "ORDER BY id DESC", (identity,))
+        rows = [r for r in self.db.all("SELECT id, package FROM xbox_builds WHERE identity=? AND purged=0 ORDER BY id DESC",
+                                       (identity,))
+                if r["package"] or (self.root / "builds" / str(r["id"]) / "web").is_dir()]
         for r in rows[KEEP_BUILDS:]:
             shutil.rmtree(self.root / "builds" / str(r["id"]), ignore_errors=True)
             self.db.x("UPDATE xbox_builds SET purged=1 WHERE id=?", (r["id"],))
@@ -246,6 +345,9 @@ class Xbox:
         r["downloadable"] = bool(r["package"]) and not r["purged"] and Path(r["package"]).is_file()
         r["file"] = Path(r.pop("package")).name if r["downloadable"] else ""
         r["jobs"] = [self._job_public(j) for j in self.db.all("SELECT * FROM xbox_jobs WHERE build_id=? ORDER BY id DESC LIMIT 30", (bid,))]
+        web = dict(r["facts"].get("web") or {})
+        web["available"] = bool(web.get("ok")) and not r["purged"] and (self.root / "builds" / str(bid) / "web" / "index.html").is_file()
+        r["web"] = web
         return r
 
     def builds(self, task_id: Optional[int] = None, limit: int = 30) -> list:
@@ -326,7 +428,9 @@ class Xbox:
         return {"state": state, "why": why, "console": self.console(), "diagnostics": diag, "relays": relays,
                 "certificate_trust": trust,
                 "certificate": self.certificate(), "publisher": PUBLISHER,
-                "queue": self.db.one("SELECT COUNT(*) n FROM xbox_jobs WHERE status IN ('queued','claimed')")["n"]}
+                "queue": self.db.one("SELECT COUNT(*) n FROM xbox_jobs WHERE status IN ('queued','claimed')")["n"],
+                "probe": next((self._job_public(j) for j in self.db.all(
+                    "SELECT * FROM xbox_jobs WHERE action='probe' ORDER BY id DESC LIMIT 1")), None)}
 
     # ── jobs ──────────────────────────────────────────────────────────────────────────────────────────────────────
     def queue(self, bid: Optional[int], action: str) -> dict:
@@ -540,6 +644,10 @@ def _probe_clean(pr: dict) -> dict:
     return {"endpoints": eps, "screenshots": shots, "screenshot_fps": float(fps) if isinstance(fps, (int, float)) else 0.0}
 
 
+def _stage_done(b: dict, key: str) -> bool:
+    return next((s for s in b["stages"] if s["key"] == key), {}).get("status") == "done"
+
+
 def _sha256_file(p: Path) -> str:
     h = hashlib.sha256()
     with open(p, "rb") as f:
@@ -697,6 +805,33 @@ def register(app: FastAPI, ctrl, agent, admin, admin_write) -> Xbox:
             return svc.build(bid)
         except XboxError as e:
             return err(e)
+
+    @app.get("/autopilot/api/xbox/builds/{bid}/live", dependencies=[Depends(admin)])
+    async def xbox_live(bid: int):
+        try:
+            return svc.live(bid)
+        except XboxError as e:
+            return err(e)
+
+    @app.post("/autopilot/api/xbox/builds/{bid}/live-link", dependencies=[Depends(admin_write)])
+    async def xbox_live_link(bid: int):
+        """A 12-hour sandboxed link to the browser build for the Live Game page's frame."""
+        try:
+            return {"url": f"/autopilot/live/{svc.live_link(bid)}/index.html", "expires_in": LIVE_TTL}
+        except XboxError as e:
+            return err(e)
+
+    @app.get("/autopilot/live/{token}/{name}")
+    async def xbox_live_file(token: str, name: str):
+        bid = svc.live_build(token)
+        if not bid:
+            return JSONResponse({"error": "expired", "message": "This game link has expired. Open Live Game again from NOVA."},
+                                status_code=404, headers=LIVE_HEADERS)
+        try:
+            p, ctype = svc.web_file(bid, name)
+        except XboxError as e:
+            return JSONResponse({"error": e.code, "message": e.message}, status_code=e.status, headers=LIVE_HEADERS)
+        return FileResponse(p, media_type=ctype, headers=LIVE_HEADERS)
 
     @app.get("/autopilot/api/xbox/builds/{bid}/package", dependencies=[Depends(admin)])
     async def xbox_download(bid: int):
