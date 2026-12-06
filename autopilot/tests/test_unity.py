@@ -169,6 +169,9 @@ def test_workflow_is_generated_pinned_and_lints(tmp_path):
         assert f"secrets.{secret}" in wf
     assert "Nova.EditorTools.NovaBuild.BuildWeb" in wf and "Nova.EditorTools.NovaBuild.BuildUWP" in wf
     assert "AppxPackageSigningEnabled=false" in wf and "SideloadOnly" in wf
+    # owner report 2026-12-06: the cache keys came out as `${ hashFiles(...) }`, which GitHub leaves unevaluated
+    assert wf.count("-${{ hashFiles('game/Packages/manifest.json'") == 3, re.findall(r"key: .*", wf)
+    assert not re.search(r"\$\{ ", wf), "a GitHub expression with single braces"
     lint = shutil.which("actionlint") or str(Path(env()["NOVA_UNITY_PYTHON"]).parent / "actionlint")
     if not os.path.isfile(lint):
         if REQUIRED:
