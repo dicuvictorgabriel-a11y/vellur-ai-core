@@ -124,6 +124,7 @@
   "lessons": [
     {
       "id": "navmesh-bake-editor-only",
+      "scope": "godot3",
       "title": "Godot 3: runtime navmesh baking returns nothing in exported games",
       "tags": "godot3,navigation,navmesh,enemies,ai,pathfinding",
       "critical": false,
@@ -132,6 +133,7 @@
     },
     {
       "id": "ogg-loop-leak",
+      "scope": "godot3",
       "title": "Godot 3: imported Ogg files loop by default; one-shot players leak",
       "tags": "godot3,audio,sound,ogg,leak,performance",
       "critical": true,
@@ -140,6 +142,7 @@
     },
     {
       "id": "metallic-black",
+      "scope": "godot3",
       "title": "Godot 3: metallic glTF materials render black without reflection probes",
       "tags": "godot3,rendering,gltf,materials,metallic,pbr,art",
       "critical": true,
@@ -148,6 +151,7 @@
     },
     {
       "id": "gdscript3-inference",
+      "scope": "godot3",
       "title": "GDScript 3: `:=` cannot infer from lerp(), Variant returns or untyped calls",
       "tags": "godot3,gdscript,script error,parse error,typing",
       "critical": true,
@@ -156,14 +160,16 @@
     },
     {
       "id": "godot4-api-confusion",
+      "scope": "godot3",
       "title": "Godot 3 vs 4 APIs: write Godot 3 code",
       "tags": "godot3,gdscript,api,godot4",
       "critical": true,
-      "body": "The engine is Godot 3.6. Godot 4 names do not exist and fail at parse or run time: use Spatial (not Node3D), KinematicBody + move_and_slide(velocity, up) (not CharacterBody3D), yield (not await), export var (not @export), onready var (not @onready), PoolVector3Array, Control.get_focus_owner() (not Viewport.gui_get_focus_owner), connect(\"signal\", obj, \"method\"), instance() (not instantiate()), rand_range (not randf_range).",
+      "body": "The engine is Godot 3.6. Godot 4 names do not exist and fail at parse or run time: use Spatial (not Node3D), KinematicBody + move_and_slide(velocity, up) (not CharacterBody3D), yield (not await), export var (not @export), onready var (not @onready), PoolVector3Array, Control.get_focus_owner() (not Viewport.gui_get_focus_owner), connect(\"signal\", obj, \"method\"), instance() (not instantiate()), rand_range (not randf_range). Check with `nova-xbox api check` (Godot 4 names with the Godot 3.6 replacement, from the engine's own ClassDB) and look up signatures with `nova-xbox api show Class.method` before writing.",
       "evidence": "NOVA's playtest adapter hit gui_get_focus_owner (Godot 4) on 2026-12-05"
     },
     {
       "id": "aim-list-wiring",
+      "scope": "universal",
       "title": "Systems that need a list of targets must be wired in the real scene, not only in tests",
       "tags": "gameplay,aim assist,wiring,tests,shooter",
       "critical": false,
@@ -172,6 +178,7 @@
     },
     {
       "id": "capsule-axis",
+      "scope": "godot3",
       "title": "Godot 3: CapsuleMesh and CapsuleShape lie along Z",
       "tags": "godot3,physics,mesh,capsule,collision",
       "critical": false,
@@ -180,6 +187,7 @@
     },
     {
       "id": "headless-input-flush",
+      "scope": "godot3",
       "title": "Headless tests: flush buffered input and wait for layout before pressing",
       "tags": "godot3,tests,input,menu,controller,headless",
       "critical": false,
@@ -188,6 +196,7 @@
     },
     {
       "id": "autoload-in-script-tests",
+      "scope": "godot3",
       "title": "Autoloads do not exist in `--script` test runs",
       "tags": "godot3,tests,autoload,singleton",
       "critical": false,
@@ -196,6 +205,7 @@
     },
     {
       "id": "difficulty-balance",
+      "scope": "universal",
       "title": "Enemy balance: reaction time, spread and spawn protection decide whether a shooter is playable",
       "tags": "gameplay,balance,difficulty,enemies,shooter,ai",
       "critical": false,
@@ -204,6 +214,7 @@
     },
     {
       "id": "package-size",
+      "scope": "universal",
       "title": "Keep the Xbox package small: resize textures and import only used files",
       "tags": "xbox,package,size,textures,assets,release",
       "critical": false,
@@ -212,6 +223,7 @@
     },
     {
       "id": "software-render-not-console",
+      "scope": "universal",
       "title": "A Linux playtest or a package is not console proof",
       "tags": "xbox,verification,hardware,playtest,claims",
       "critical": true,
@@ -220,6 +232,7 @@
     },
     {
       "id": "floor-contact-flicker",
+      "scope": "godot3",
       "title": "Godot 3: gravity only off the floor makes floor contact flicker (ignored jumps, restarting footsteps)",
       "tags": "godot3,physics,movement,jump,floor,kinematicbody,controller,fps,footsteps",
       "critical": true,
@@ -237,6 +250,7 @@
     },
     {
       "id": "viewmodel-into-camera",
+      "scope": "universal",
       "title": "Viewmodel pushed toward the camera near walls puts the camera inside the gun",
       "tags": "viewmodel,weapon,camera,wall,clipping,fps,first-person",
       "critical": false,
@@ -254,6 +268,7 @@
     },
     {
       "id": "ads-sight-occludes",
+      "scope": "universal",
       "title": "ADS that puts a blocky weapon's 'sight' on the camera axis hides the target",
       "tags": "ads,aim,sight,viewmodel,crosshair,lt,fps",
       "critical": false,
@@ -271,6 +286,7 @@
     },
     {
       "id": "vehicle-rider-collision",
+      "scope": "universal",
       "title": "A rider teleported into a vehicle with collision on pushes the vehicle through the floor",
       "tags": "vehicle,car,truck,driving,rigidbody,vehiclebody,collision,respawn,physics",
       "critical": false,
@@ -288,6 +304,7 @@
     },
     {
       "id": "fullscreen-damage-tint",
+      "scope": "universal",
       "title": "A full-screen red damage overlay reads as a broken screen",
       "tags": "damage,hud,feedback,overlay,vignette,hit,combat",
       "critical": false,
@@ -305,6 +322,7 @@
     },
     {
       "id": "pause-process-parent",
+      "scope": "godot3",
       "title": "Godot 3: a PAUSE_MODE_PROCESS parent keeps all gameplay running while paused",
       "tags": "godot3,pause,menu,pause_mode,physics",
       "critical": false,
@@ -322,6 +340,7 @@
     },
     {
       "id": "export-drops-json",
+      "scope": "godot3",
       "title": "Godot 3 export ships only resources: JSON maps and data tables are silently missing",
       "tags": "godot3,export,json,uwp,package,data,maps",
       "critical": false,
@@ -339,6 +358,7 @@
     },
     {
       "id": "audio-unmeasured-mix",
+      "scope": "universal",
       "title": "Unmeasured sound files make a mix of inaudible sounds and loud transients",
       "tags": "audio,sound,mix,footsteps,loudness,buses,ffmpeg",
       "critical": false,
@@ -356,6 +376,7 @@
     },
     {
       "id": "state-driven-audio-loop",
+      "scope": "universal",
       "title": "Audio toggled by per-frame state restarts constantly; fire sounds on gameplay events",
       "tags": "audio,footsteps,loop,events,sound",
       "critical": false,
@@ -373,6 +394,7 @@
     },
     {
       "id": "unsafe-spawn",
+      "scope": "universal",
       "title": "Fixed spawn point and unlimited enemy fire punish every respawn",
       "tags": "spawn,respawn,enemies,bots,ai,difficulty,combat",
       "critical": false,
@@ -390,6 +412,7 @@
     },
     {
       "id": "fixed-fps-audio-counts",
+      "scope": "universal",
       "title": "Voice counts measured with --fixed-fps on a software renderer are not real",
       "tags": "tests,audio,playtest,headless,fixed-fps,measurement",
       "critical": false,
@@ -404,6 +427,78 @@
       "runtime_evidence": "0.3 probe under --fixed-fps: voice counts far above the real-time run of the same scenario.",
       "body": "In accelerated or slowed runs count events per frame and per event (stacking), not concurrent voices; check voice limits as an invariant. Cause: With --fixed-fps the game advances one fixed step per rendered frame, slower than real time on Mesa, while audio plays in real time: each sound spans many more game frames, inflating concurrent-voice counts.",
       "evidence": "0.3 probe under --fixed-fps: voice counts far above the real-time run of the same scenario. Test: NEXUS soak: 'no audio event exceeds its voice limit' (invariant); NOVA playtest integrity max_same_sound_per_frame"
+    },
+    {
+      "id": "running-is-not-healthy",
+      "scope": "universal",
+      "title": "A game that starts is not a healthy game: judge it by a sustained run",
+      "tags": "runtime,errors,error storm,health,web,browser,live game,quality,soak",
+      "critical": true,
+      "verified": true,
+      "symptom": "Live Game said \"Running\" while the CHAOS menu logged 16-17 errors per second.",
+      "root_cause": "Only process/frame availability was shown; nothing counted or rated the errors the game reported.",
+      "wrong_assumption": "\"It starts and renders, so it works.\"",
+      "correct_pattern": "Judge a build by a sustained run: errors by signature and rate in each phase (menu idle, gameplay, pause, background, controller reconnect) plus telemetry (FPS, nodes, orphans, NaN). Recurring errors block acceptance. NOVA runs nova-webcheck after every web export; fix causes, never suppress or filter output.",
+      "source": "agent/nova-webcheck (sustained check), frontend/src/views/live/health.ts (Live Game health), docs/RUNTIME-INTEGRITY.md",
+      "regression_test": "autopilot/tests/test_runtime_integrity.py (error page -> error_storm, clean page -> healthy); frontend/e2e/live-health.spec.ts",
+      "engine": "Godot 3.6-stable web export in Live Game's sandboxed frame; Chromium headless with SwiftShader",
+      "runtime_evidence": "Stub page with one error per 100 ms: 56 errors, 1 signature, 9.15/s -> error_storm; clean page: 0 errors -> healthy (6 s runs, 2026-12-06).",
+      "body": "Judge a build by a sustained run: errors by signature and rate in each phase (menu idle, gameplay, pause, background, controller reconnect) plus telemetry (FPS, nodes, orphans, NaN). Recurring errors block acceptance. NOVA runs nova-webcheck after every web export; fix causes, never suppress or filter output. Cause: Only process/frame availability was shown; nothing counted or rated the errors the game reported.",
+      "evidence": "Stub page with one error per 100 ms: 56 errors, 1 signature, 9.15/s -> error_storm; clean page: 0 errors -> healthy (6 s runs, 2026-12-06). Test: autopilot/tests/test_runtime_integrity.py (error page -> error_storm, clean page -> healthy); frontend/e2e/live-health.spec.ts"
+    },
+    {
+      "id": "denied-browser-api-storm",
+      "scope": "universal",
+      "title": "A denied browser API throws on every call: never poll it unguarded",
+      "tags": "web,browser,gamepad,iframe,sandbox,permissions policy,error storm,controller,safari,iphone",
+      "critical": false,
+      "verified": true,
+      "symptom": "On iPhone Safari the CHAOS menu logged \"Uncaught SecurityError\" 16-17 times per second and no controller worked.",
+      "root_cause": "The sandboxed frame's allow=\"gamepad\" named the source origin, which never matches the frame's opaque origin, so Safari denied the Gamepad API; the bridge sampled navigator.getGamepads() every 50 ms and every call threw.",
+      "wrong_assumption": "\"getGamepads() returns an empty list when no access is granted.\"",
+      "correct_pattern": "Use allow=\"gamepad *\" on sandboxed frames, wrap every polled browser API in try/catch with a fallback, forward input from the parent page when the frame is denied, and count errors so a storm is visible.",
+      "source": "agent/xbox/engines/godot3/live/nova-live.js (guarded sampler), frontend/src/views/live/physical.ts (forwarded controller)",
+      "regression_test": "frontend/e2e/live-input.spec.ts (frame denied the Gamepad API: controller still reaches the game, 0 errors)",
+      "engine": "Godot 3.6-stable web export in NOVA Live Game (Safari and Chromium sandboxed iframe)",
+      "runtime_evidence": "Previous nova-live.js with the API denied: 0 -> 84 errors in 4 s (20/s); after the fix 0 errors in 2 s with the controller working (2026-12-06).",
+      "body": "Use allow=\"gamepad *\" on sandboxed frames, wrap every polled browser API in try/catch with a fallback, forward input from the parent page when the frame is denied, and count errors so a storm is visible. Cause: The sandboxed frame's allow=\"gamepad\" named the source origin, which never matches the frame's opaque origin, so Safari denied the Gamepad API; the bridge sampled navigator.getGamepads() every 50 ms and every call threw.",
+      "evidence": "Previous nova-live.js with the API denied: 0 -> 84 errors in 4 s (20/s); after the fix 0 errors in 2 s with the controller working (2026-12-06). Test: frontend/e2e/live-input.spec.ts (frame denied the Gamepad API: controller still reaches the game, 0 errors)"
+    },
+    {
+      "id": "bullet-6dof-deprecation-warning",
+      "scope": "godot3",
+      "title": "Godot 3.6 + Bullet: \"The parameter 2 is deprecated\" comes from the engine, not your ragdoll",
+      "tags": "godot3,physics,bullet,ragdoll,joint,generic6dof,warning,deprecated",
+      "critical": false,
+      "verified": true,
+      "symptom": "\"WARNING: The parameter 2 is deprecated. at: set_param (modules/bullet/generic_6dof_joint_bullet.cpp:176)\" once at boot of a ragdoll game.",
+      "root_cause": "Godot's Generic6DOFJoint node pushes its default linear limit softness (parameter 2) to Bullet when it connects two bodies; Bullet marks that parameter deprecated and warns once per process. A script with no set_param call prints it too.",
+      "wrong_assumption": "\"Our ragdoll calls a deprecated API and must be rewritten.\"",
+      "correct_pattern": "Treat it as a one-time engine warning: do not rewrite or remove Generic6DOFJoint ragdolls to silence it and do not filter it. NOVA's runtime check counts it as a warning, not a recurring error; spend the effort on real recurring errors.",
+      "source": "Godot 3.6-stable modules/bullet/generic_6dof_joint_bullet.cpp:176; reproduction in docs/GODOT-API.md",
+      "regression_test": "docs/GODOT-API.md reproduction: headless Godot 3.6, two RigidBodies and one Generic6DOFJoint, no set_param call",
+      "engine": "Godot 3.6-stable, Bullet (default 3D physics)",
+      "runtime_evidence": "Headless Godot 3.6: printed once after the first joint connected, not for a second joint, with 0 set_param calls; CHAOS build #72: 1 occurrence in a 100 s browser run.",
+      "body": "Treat it as a one-time engine warning: do not rewrite or remove Generic6DOFJoint ragdolls to silence it and do not filter it. NOVA's runtime check counts it as a warning, not a recurring error; spend the effort on real recurring errors. Cause: Godot's Generic6DOFJoint node pushes its default linear limit softness (parameter 2) to Bullet when it connects two bodies; Bullet marks that parameter deprecated and warns once per process. A script with no set_param call prints it too.",
+      "evidence": "Headless Godot 3.6: printed once after the first joint connected, not for a second joint, with 0 set_param calls; CHAOS build #72: 1 occurrence in a 100 s browser run. Test: docs/GODOT-API.md reproduction: headless Godot 3.6, two RigidBodies and one Generic6DOFJoint, no set_param call"
+    },
+    {
+      "id": "collision-is-not-the-character",
+      "scope": "universal",
+      "title": "Physics bodies are not the character: draw a rigged, skinned mesh that follows them",
+      "tags": "character,ragdoll,humanoid,skinned,skeleton,rig,visual quality,greybox,assets,quaternius,kenney",
+      "critical": false,
+      "body": "Capsules and boxes that make a controller or a ragdoll are the physics representation; drawn as they are, players see a greybox. For a product-quality character use a rigged, skinned humanoid (CC0 first: nova-assets search humanoid rigged) whose skeleton follows the physics: PhysicalBone nodes on the imported Skeleton (physical_bones_start_simulation) or bone poses set from the ragdoll bodies each physics frame. Keep gameplay colliders simple. Report the visual tier honestly: greybox, technical prototype, vertical slice or product quality.",
+      "evidence": "CHAOS build #72: game/scripts/ragdoll.gd draws every limb as a SphereMesh/CubeMesh/CapsuleMesh (lines 110-163); no skinned mesh follows the ragdoll."
+    },
+    {
+      "id": "export-import-noise",
+      "scope": "godot3",
+      "title": "Godot 3.6 export right after a fresh import can print \"Cannot open file res://.import/...\"",
+      "tags": "godot3,export,import,pck,web,errors,noise",
+      "critical": false,
+      "body": "During --export-pack or a web export straight after the first import, Godot 3.6 can print \"Cannot open file res://.import/...\" while the pack still contains every imported resource. Check the pack contents (or the tests that load those resources) before chasing it; do not delete .import or re-import in a loop.",
+      "evidence": "CHAOS build #72 web export (2026-12-06): the messages appeared and the .pck listing contained the imported .stex and .mesh files the game loads."
     }
   ]
 }

@@ -29,17 +29,21 @@ proving it plays. Your prompt also lists matching **gameplay catalog** entries a
      built at runtime (navmesh baking does not work in exported Godot 3 games).
    - `fx.gd` — `sparks`, `explosion`, `scorch`, `tracer`, `make_flash`, `one_shot(stream)` (turns Ogg loop off),
      `sound3d`. All self-freeing.
-4. **Build the systems** from the catalog entries in your prompt (controller, weapons, enemies, feedback, menus).
+4. **Write Godot 3.6 code, not Godot 4.** Before using an engine class or method you are not certain about, look it up:
+   `nova-xbox api show KinematicBody.move_and_slide`, `nova-xbox api find ragdoll`. `nova-xbox api check` lists Godot 4
+   names (Node3D, CharacterBody3D, @export, await, instantiate, randf_range …) with the Godot 3.6 replacement;
+   `nova-xbox test` runs it before anything else.
+5. **Build the systems** from the catalog entries in your prompt (controller, weapons, enemies, feedback, menus).
    Gameplay colliders stay simple boxes/capsules; art is drawn separately.
-5. **Make it observable**: player in group `player`, enemies in `enemies`, each with `nova_state()` returning a
+6. **Make it observable**: player in group `player`, enemies in `enemies`, each with `nova_state()` returning a
    Dictionary (position, yaw, health, ammo, fov, ads, shots, state, clip …); a node in group `nova_probe` with
    `nova_probe_name` (e.g. "match") for menu/running/paused.
-6. **Write playtest scenarios** in `playtest/*.json` and list them in `nova-xbox.json` (`"godot": {"playtest":
+7. **Write playtest scenarios** in `playtest/*.json` and list them in `nova-xbox.json` (`"godot": {"playtest":
    ["playtest/*.json"]}`). Start from `templates/playtest-shooter.json` (menu → A → move → look → LT → RT while LT
    is held → weapon switch → pause/resume). Steps: `wait`, `button` (a, b, x, y, lb, rb, menu, view, up/down/left/right for the D-pad), `stick`
    (left/right, x, y, frames), `trigger` (lt/rt, frames, block), `shot` (screenshot), `snap` (remember state),
    `expect` (path such as `player.ads`, op: true/false/eq/gt/ge/lt/moved/changed/increased/decreased, value/from/min), `scene` (scene facts).
-7. **Verify in this order, fixing as you go**: `nova-xbox test` (headless logic) → `nova-xbox playtest` (the real game
+8. **Verify in this order, fixing as you go**: `nova-xbox test` (headless logic) → `nova-xbox playtest` (the real game
    under a virtual display; look at the frames it writes) → `nova-xbox build`. All three must pass.
 
 ## Quality bar NOVA checks
@@ -50,6 +54,27 @@ proving it plays. Your prompt also lists matching **gameplay catalog** entries a
 - Asset licences (mandatory once you import): `nova-assets check` passes.
 - Platform states are separate: a playtest is Linux software rendering and a package is structure only. Never claim
   the game works on the Xbox; the owner confirms that on the console.
+
+## Characters, vehicles and environments (asset integration)
+
+- Physics bodies are not the character. A humanoid is a rigged, skinned mesh (CC0 first: `nova-assets search humanoid
+  rigged`; Quaternius and Kenney packs) whose skeleton follows the gameplay: AnimationPlayer clips while controlled,
+  PhysicalBone nodes on the imported Skeleton (`physical_bones_start_simulation()`) or bone poses copied from the ragdoll
+  bodies every physics frame when it goes limp. Never ship capsule/box limbs as the final character.
+- Vehicles: a VehicleBody with VehicleWheel nodes for physics; the imported car mesh (and wheel meshes parented to the
+  wheels) for looks. Environments: one coherent kit (same pack, scale and palette), textured ground (ambientCG/Poly Haven
+  CC0 materials), a WorldEnvironment with sky, fog and one shadowed DirectionalLight.
+- Check every licence before importing (`nova-assets import` records it). Godot demo projects (MIT) and the TPS demo
+  are references for technique; copy their code only with the MIT notice and never their trademarks.
+
+## Visual quality tiers (report the one you reached, honestly)
+
+1. **Greybox**: engine primitives, flat colours. Fine for a mechanics test, never called finished.
+2. **Technical prototype**: some imported meshes, primitives for important actors (for example a box-limb ragdoll).
+3. **Vertical slice**: imported, textured, animated main character and actors; coherent environment kit; lighting,
+   shadows, effects and audio; HUD readable on a TV.
+4. **Product quality**: the vertical slice everywhere, with consistent art direction, no placeholder left, stable
+   frame time and no recurring runtime errors.
 
 ## Game feel checklist (shooters and action games)
 
