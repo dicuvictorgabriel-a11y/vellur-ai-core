@@ -92,6 +92,24 @@ visual completeness 15, asset ledger 10, the agent imported assets itself 5, the
 delivery verified 5. Also reported: tool calls, `nova-xbox` / `nova-assets` subcommands used, skills loaded, requests,
 input/output tokens, models, cost, correction rounds. Hardware is never scored: only the owner confirms it.
 
+### Deterministic transfer check (2026-12-06, no model, $0)
+
+The CHAOS fixes became tools. They were then run unchanged on NEXUS Arena 0.4 (`ae0481d`), a game they were not
+written for:
+
+| Tool | CHAOS (`claude/gamecraft-integrity`) | NEXUS 0.4 |
+| --- | --- | --- |
+| `nova-xbox api check` | 0 problems, 19 scripts | 0 problems, 17 scripts (no false alarms) |
+| `nova-xbox test`, with the new parse stage | 56/56 | 144/144 |
+| `nova-webcheck` | Game's own script: reached gameplay, 0 errors in 11 phases, verdict `warnings` | Generic default script: reached the deathmatch, 0 errors in 11 phases, verdict `warnings` |
+
+The only warnings came from the browser: SwiftShader WebGL "unbound uniform buffer" during boot.
+
+Both games ran at 1–2 fps with software rendering, so presses were stretched to the games' frames. That number is not
+a performance measurement.
+
+The model-driven transfer run, with the protocol above, still needs the owner to start it.
+
 ## Tests
 
 - `autopilot/tests/test_xbox_playtest.py` — pins, scenario format, gate behaviour, real proving-ground playtest.

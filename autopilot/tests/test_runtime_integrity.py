@@ -98,7 +98,7 @@ def _browser():
 SHORT = [{"phase": "menu_idle", "wait": 2}, {"phase": "gameplay", "press": "A", "hold": 0.2, "after": 2}]
 
 
-@pytest.mark.parametrize("kind", ["healthy", "storm"])
+@pytest.mark.parametrize("kind", ["healthy", "storm", "slow"])
 def test_webcheck_plays_a_real_page_and_finds_a_recurring_error(tmp_path, kind):
     """Real Chromium and the real nova-live.js bridge; the page is the preview stub (dev/live-demo), not an engine."""
     exe = _browser()
@@ -111,6 +111,8 @@ def test_webcheck_plays_a_real_page_and_finds_a_recurring_error(tmp_path, kind):
     if kind == "storm":
         page = page.replace("</body>", '<script>setInterval(function(){console.error('
                             '"SCRIPT ERROR: Invalid get index on base Nil at res://player.gd:12")},100)</script></body>')
+    if kind == "slow":   # a game at 2 fps (software rendering): a 0.2 s press would fall between two frames
+        page = page.replace("fps: 60", "fps: 2")
     (web / "index.html").write_text(page)
     shutil.copy2(LIVE / "nova-live.js", web / "nova-live.js")
     opts = {"dir": str(web), "outdir": str(tmp_path / "out"), "exe": exe, "script": SHORT}
@@ -119,7 +121,13 @@ def test_webcheck_plays_a_real_page_and_finds_a_recurring_error(tmp_path, kind):
     data = json.loads(r.stdout)
     assert data["ran"] is True and [p["name"] for p in data["phases"]] == ["boot", "menu_idle", "gameplay"]
     assert json.loads((tmp_path / "out" / "webcheck.json").read_text())["verdict"] == data["verdict"]
-    if kind == "healthy":
+    [step] = data["steps"]
+    assert step["press"] == "A" and step["asked_s"] == 0.2
+    if kind == "slow":   # held for 3 of the game's own frames, so a game polling once per frame sees it
+        assert step["hold_s"] == 1.5
+    else:
+        assert step["hold_s"] == 0.2
+    if kind in ("healthy", "slow"):
         assert data["ok"] is True and data["verdict"] == "healthy" and data["errors"]["total"] == 0
     else:
         assert data["ok"] is False and data["verdict"] == "error_storm"

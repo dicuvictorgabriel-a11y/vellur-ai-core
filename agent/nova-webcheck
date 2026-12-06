@@ -191,6 +191,13 @@ async function main() {
     const sleep = (s) => page.waitForTimeout(Math.max(0, s) * 1000);
     const pad = (axes, buttons) => page.evaluate(([a, b]) => window.send('setPad', { axes: a, buttons: b }), [axes, buttons]);
     const zero = () => pad([0, 0, 0, 0], []);
+    // A press must last a few of the game's own frames, or a game polling the pad once per frame never sees it: with
+    // software rendering CHAOS ran at 1-2 fps, and a 0.2 s press of A on its menu was missed entirely. The hold is
+    // stretched to 3 frames (from the game's last reported frame time, at most 3 s) and recorded in the step log.
+    const frameS = () => page.evaluate(() => { const s = window.states[window.states.length - 1] || {};
+      const f = Number(s.frame_ms) || (Number(s.fps) > 0 ? 1000 / Number(s.fps) : 0); return f / 1000; }).catch(() => 0);
+    const holdFor = async (want) => Math.min(Math.max(want, 3 * (await frameS())), Math.max(want, 3));
+    res.steps = [];
     if (!res.verdict) {
       await sleep(1);
       await shot('boot');
@@ -216,10 +223,15 @@ async function main() {
         } else {
           const b = Array(17).fill(0);
           for (const k of [].concat(step.press || [])) if (BTN[k] !== undefined) b[BTN[k]] = 1;
+          const hold = await holdFor(step.hold || 0.2);
+          if (step.press) res.steps.push({ phase, press: step.press, hold_s: round(hold, 2), asked_s: step.hold || 0.2 });
           await pad(step.axes || [0, 0, 0, 0], b);
-          await sleep(step.hold || 0.2);
+          await sleep(hold);
           await zero();
-          used += step.hold || 0.2;
+          used += hold;
+          // let the game run a couple of frames with the button released before the next press (a new edge)
+          const gap = 2 * (await frameS());
+          if (gap > (step.after || 0)) { await sleep(Math.min(gap - (step.after || 0), 3)); used += Math.min(gap, 3); }
         }
         if (step.after) { await sleep(step.after); used += step.after; }
         if (step.phase) await shot(phase);

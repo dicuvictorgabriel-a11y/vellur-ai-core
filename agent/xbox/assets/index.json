@@ -157,6 +157,23 @@
       "proven_in": []
     },
     {
+      "id": "quaternius-animated-human",
+      "title": "Animated Human (Oct 2017)",
+      "author": "Quaternius",
+      "licence": "CC0-1.0",
+      "licence_file": "Animated Human by @Quaternius/License.txt",
+      "url": "https://opengameart.org/sites/default/files/Animated%20Human%20by%20%40Quaternius_0.zip",
+      "sha256": "dcd72162b5e59495efc629fb624d9e1deb12124b68291ad4fa3ce66b4fc24db3",
+      "bytes": 5010069,
+      "root": "Animated Human by @Quaternius/DAE/",
+      "formats": ["dae", "fbx", "obj", "blend"],
+      "godot3": "ready: the Collada file (DAE) imports in Godot 3.6 as a skinned humanoid with a Skeleton and an AnimationPlayer; realistic proportions, so it suits a ragdoll skin (CHAOS game/scripts/skin.gd).",
+      "kinds": ["characters", "rigged", "animated"],
+      "tags": ["human", "humanoid", "character", "person", "ragdoll", "low poly"],
+      "contents": {"characters": "one rigged, animated low-poly human"},
+      "proven_in": []
+    },
+    {
       "id": "quaternius-modular-scifi-2021",
       "title": "Ultimate Modular Sci-Fi (Feb 2021)",
       "author": "Quaternius",

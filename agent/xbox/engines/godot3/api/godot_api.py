@@ -276,6 +276,10 @@ def check(files: list[str], api: dict | None = None, root: str = "") -> dict:
             for rx, what, use in GODOT4_SYNTAX:
                 if what and re.search(rx, line):
                     add(f, n, "godot4-syntax", what, use)
+            m = re.match(r"\s*(?:const|class_name|class|var|onready var|export var)\s+([A-Z]\w*)\b", line)
+            if m and m.group(1) in api and m.group(1) not in BUILTIN_TYPES:
+                add(f, n, "shadows-engine-class", f"{m.group(1)} (Godot 3.6 has a native class with this name)",
+                    f"rename it, e.g. {m.group(1)}Script")
             for m in TYPE_USE.finditer(line):
                 t = m.group(1)
                 if t in inner or t in known_types or t == "Variant":   # Variant: reported by its own syntax rule
