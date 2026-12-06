@@ -8,6 +8,7 @@ request through the GitHub API. The agent container never sees the GitHub token 
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import json
 import os
@@ -404,9 +405,9 @@ class GitHub:
     async def head_sha(self, repo: str, branch: str) -> str:
         return (await self._req("GET", f"/repos/{repo}/git/ref/heads/{branch}")).json()["object"]["sha"]
 
-    async def _commit(self, repo: str, base_sha: str, files: list, message: str) -> str:
+    async def _commit(self, repo: str, base_sha: str, files: list, message: str, fetch=None) -> str:
         try:
-            return await self._commit_inner(repo, base_sha, files, message)
+            return await self._commit_inner(repo, base_sha, files, message, fetch)
         except AgentError as e:
             wf = [f["path"] for f in files if str(f.get("path", "")).startswith(".github/workflows/")]
             if e.code == "github_forbidden" and wf:
@@ -417,29 +418,52 @@ class GitHub:
                              "workflow changes from the task.")
             raise
 
-    async def _commit_inner(self, repo: str, base_sha: str, files: list, message: str) -> str:
+    async def _blob(self, repo: str, f: dict, fetch) -> str:
+        """One git blob. A large file (`fetch`, from the workspace's lazy list) is read from the workspace and sent on its
+        own, as a streamed body, so only that one file is in memory (raw, then base64)."""
+        if "content_b64" in f:
+            return (await self._req("POST", f"/repos/{repo}/git/blobs",
+                                    json={"content": f["content_b64"], "encoding": "base64"})).json()["sha"]
+        if not fetch:
+            raise AgentError("runner", f"the workspace did not send {f['path']}", 502)
+        raw = await fetch(f["path"])
+        if f.get("size") is not None and len(raw) != int(f["size"]):
+            raise AgentError("runner", f"{f['path']} changed while it was being published: try again", 502)
+        b64 = base64.b64encode(raw)
+        del raw
+        parts = (b'{"encoding":"base64","content":"', b64, b'"}')
+
+        async def body():
+            for part in parts:
+                yield part
+        return (await self._req("POST", f"/repos/{repo}/git/blobs", content=body(),
+                                headers={"content-type": "application/json",
+                                         "content-length": str(sum(len(x) for x in parts))})).json()["sha"]
+
+    async def _commit_inner(self, repo: str, base_sha: str, files: list, message: str, fetch=None) -> str:
         base_tree = (await self._req("GET", f"/repos/{repo}/git/commits/{base_sha}")).json()["tree"]["sha"]
         entries = []
         for f in files:
             if f.get("deleted"):
                 entries.append({"path": f["path"], "mode": "100644", "type": "blob", "sha": None})
                 continue
-            blob = (await self._req("POST", f"/repos/{repo}/git/blobs",
-                                    json={"content": f["content_b64"], "encoding": "base64"})).json()["sha"]
+            blob = await self._blob(repo, f, fetch)
             entries.append({"path": f["path"], "mode": f.get("mode", "100644"), "type": "blob", "sha": blob})
         tree = (await self._req("POST", f"/repos/{repo}/git/trees", json={"base_tree": base_tree, "tree": entries})).json()["sha"]
         return (await self._req("POST", f"/repos/{repo}/git/commits",
                                 json={"message": message, "tree": tree, "parents": [base_sha]})).json()["sha"]
 
-    async def publish(self, repo: str, base: str, branch: str, files: list, message: str, update: bool = False) -> str:
-        commit = await self._commit(repo, await self.head_sha(repo, base), files, message)
+    async def publish(self, repo: str, base: str, branch: str, files: list, message: str, update: bool = False,
+                      fetch=None) -> str:
+        commit = await self._commit(repo, await self.head_sha(repo, base), files, message, fetch)
         if update:   # our own task branch, already open as a pull request: move it to the new commit
             await self._req("PATCH", f"/repos/{repo}/git/refs/heads/{branch}", json={"sha": commit, "force": True})
         else:
             await self._req("POST", f"/repos/{repo}/git/refs", json={"ref": f"refs/heads/{branch}", "sha": commit})
         return commit
 
-    async def publish_direct(self, repo: str, base: str, expected_sha: str, files: list, message: str, before_update=None) -> str:
+    async def publish_direct(self, repo: str, base: str, expected_sha: str, files: list, message: str, before_update=None,
+                             fetch=None) -> str:
         """Commit straight onto the base branch — only as a fast-forward from the commit the workspace started from."""
         if not expected_sha:
             raise AgentError("moved", "the original GitHub commit is unknown", 409)
@@ -447,7 +471,7 @@ class GitHub:
         if head != expected_sha:
             raise AgentError("moved", f"{base} changed on GitHub since this workspace started, so publishing directly could "
                                       "overwrite newer work. Create a pull request instead.", 409)
-        commit = await self._commit(repo, head, files, message)
+        commit = await self._commit(repo, head, files, message, fetch)
         if await self.head_sha(repo, base) != expected_sha:
             raise AgentError("moved", f"{base} changed on GitHub during publishing.", 409)
         if before_update:
@@ -679,6 +703,15 @@ class AgentManager:
         if r.status_code >= 400:
             raise AgentError("runner", f"agent workspace error {r.status_code}: {r.text[:200]}", 502)
         return r
+
+    async def task_files(self, tid: int):
+        """The task's changed files for a commit: small ones inline, large ones (a Unity game's models) fetched one at a
+        time while committing (runner `?lazy=1` + /blob), so a big change set never sits in the controller's memory."""
+        files = (await self._runner("GET", f"/tasks/{tid}/files", params={"lazy": "1"}, timeout=300)).json()["files"]
+
+        async def fetch(path: str) -> bytes:
+            return (await self._runner("GET", f"/tasks/{tid}/blob", params={"path": path}, timeout=600)).content
+        return files, fetch
 
     def _can_see(self, model: str) -> bool:
         """The agent's model accepts images (the owner said so, or the routed model declares vision). Then OpenCode is told
@@ -1593,7 +1626,7 @@ class AgentManager:
             raise AgentError("invalid", "only a finished task with changes in a GitHub repository can be published")
         if not self.github_token():
             raise AgentError("github_auth", "save a GitHub token first (Agent → GitHub connection)")
-        files = (await self._runner("GET", f"/tasks/{tid}/files")).json()["files"]
+        files, fetch = await self.task_files(tid)
         gh = GitHub(self.github_token(), self.github_transport)
         branch = t["branch"] or f"vellur/task-{tid}"
         title = "VELLUR agent: " + " ".join(t["prompt"].split())[:70]
@@ -1605,7 +1638,7 @@ class AgentManager:
             if t["pr_url"] and not reuse:
                 branch = f"vellur/task-{tid}-r{int(time.time())}"
             await gh.publish(t["repo"], t["base"], branch, files, title + f"\n\nTask {tid}, model {t['model']}.",
-                             update=reuse)
+                             update=reuse, fetch=fetch)
             url = t["pr_url"] if reuse else await gh.open_pr(t["repo"], branch, t["base"], title, pr_body(t, rep))
         finally:
             await gh.c.aclose()
@@ -1738,14 +1771,15 @@ class AgentManager:
             raise AgentError("invalid", "only a finished task with changes in a GitHub repository can be published")
         if not self.github_token():
             raise AgentError("github_auth", "save a GitHub token first (Agent → GitHub connection)")
-        files = (await self._runner("GET", f"/tasks/{tid}/files")).json()["files"]
+        files, fetch = await self.task_files(tid)
         title = "VELLUR agent: " + " ".join(t["prompt"].split())[:70]
         gh = GitHub(self.github_token(), self.github_transport)
         try:
             try:
                 commit = await gh.publish_direct(t["repo"], t["base"], t.get("base_sha") or "", files,
                                                  title + f"\n\nTask {tid}, model {t['model']}. Published from VELLUR Studio.",
-                                                 before_update=lambda sha: self.db.kv_set(f"task_rebaseline_failed_{tid}", True))
+                                                 before_update=lambda sha: self.db.kv_set(f"task_rebaseline_failed_{tid}", True),
+                                                 fetch=fetch)
             except AgentError as e:
                 if e.code != "publication_unknown":
                     self.db.kv_set(f"task_rebaseline_failed_{tid}", False)

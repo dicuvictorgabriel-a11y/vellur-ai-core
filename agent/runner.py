@@ -40,6 +40,13 @@ MAX_DIFF = 2 * 1024 * 1024
 MAX_FILE = 5 * 1024 * 1024
 MAX_FILES_TOTAL = 30 * 1024 * 1024
 MAX_FILES = 2000
+# Large change sets (a Unity game with its models and .meta files): the controller asks for the list (`?lazy=1`), small
+# files inline, larger ones fetched one at a time from /tasks/{id}/blob and uploaded to GitHub one at a time, so the
+# controller (512 MB) never holds the whole change set. GitHub refuses files over 100 MB and warns above 50 MB.
+LAZY_MAX_FILE = 50 * 1024 * 1024
+LAZY_MAX_TOTAL = 1536 * 1024 * 1024
+LAZY_MAX_FILES = 20000
+LAZY_INLINE = 1024 * 1024
 PASS_ENV = ("PATH", "LANG", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy",
             "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "PIP_CERT", "PIP_INDEX_URL", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
             "PLAYWRIGHT_BROWSERS_PATH", "NODE_OPTIONS")
@@ -704,13 +711,18 @@ def file_summary(repo):
              "removed": nums.get(p, (None, None))[1]} for p in sorted(status)][:500]
 
 
-def changed_files(repo, tree=None):
+def changed_files(repo, tree=None, lazy=False):
+    """Changed files with their content (base64). With lazy=True (the controller fetches large files separately) only
+    files up to LAZY_INLINE carry content while the inline total stays under MAX_FILES_TOTAL; the others carry
+    `size` and `fetch: true`, with the larger LAZY_* limits."""
     if not tree:
         untrack_excluded(repo)
     args = (base(repo), tree) if tree else ("--cached", base(repo))
     raw = git(repo, "diff", "--no-renames", "--name-status", "-z", *args).decode(errors="replace")
     parts = [x for x in raw.split("\0") if x]
     files, total = [], 0
+    if lazy:
+        return lazy_files(repo, parts)
     if len(parts) // 2 > MAX_FILES:
         counts = {}
         for path in parts[1::2]:
@@ -747,6 +759,48 @@ def changed_files(repo, tree=None):
             files.append({"path": path, "mode": "100755" if os.access(full, os.X_OK) else "100644",
                           "content_b64": base64.b64encode(f.read()).decode()})
     return files
+
+
+def lazy_files(repo, parts):
+    if len(parts) // 2 > LAZY_MAX_FILES:
+        raise RuntimeError(f"too many changed files ({len(parts) // 2}, limit {LAZY_MAX_FILES}). Delete generated or "
+                           "dependency folders (or add them to .gitignore) and run again.")
+    files, total, inline = [], 0, 0
+    for status, path in zip(parts[0::2], parts[1::2]):
+        full = os.path.join(repo, path)
+        if status.startswith("D"):
+            files.append({"path": path, "deleted": True})
+            continue
+        if os.path.islink(full):
+            files.append({"path": path, "mode": "120000", "content_b64": base64.b64encode(os.readlink(full).encode()).decode()})
+            continue
+        size = os.path.getsize(full)
+        total += size
+        if size > LAZY_MAX_FILE:
+            raise RuntimeError(f"changed file too large to publish: {path} ({size // 1048576} MB; GitHub needs Git LFS "
+                               f"above {LAZY_MAX_FILE // 1048576} MB: make it smaller or leave it out)")
+        if total > LAZY_MAX_TOTAL:
+            raise RuntimeError(f"changed files too large to publish together ({total // 1048576} MB so far, at {path})")
+        mode = "100755" if os.access(full, os.X_OK) else "100644"
+        if size <= LAZY_INLINE and inline + size <= MAX_FILES_TOTAL:
+            inline += size
+            with open(full, "rb") as f:
+                files.append({"path": path, "mode": mode, "content_b64": base64.b64encode(f.read()).decode()})
+        else:
+            files.append({"path": path, "mode": mode, "size": size, "fetch": True})
+    return files
+
+
+def changed_blob(repo, path):
+    """One changed file's bytes for the controller (lazy publishing). Only a path in the change set, inside the
+    repository, never through a symbolic link."""
+    names = git(repo, "diff", "--cached", "--no-renames", "--name-only", "-z", base(repo)).decode(errors="replace").split("\0")
+    full = os.path.realpath(os.path.join(repo, path))
+    if path not in names or not full.startswith(os.path.realpath(repo) + os.sep) or os.path.islink(os.path.join(repo, path)) \
+            or not os.path.isfile(full) or os.path.getsize(full) > LAZY_MAX_FILE:
+        return None
+    with open(full, "rb") as f:
+        return f.read()
 
 
 def validation_snapshot(t):
@@ -2377,7 +2431,13 @@ class H(BaseHTTPRequestHandler):
             diff = git(repo, "diff", "--cached", base(repo), check=False, cap=MAX_DIFF)
             return self.send(200, {"stat": stat.decode(errors="replace"), "diff": diff.decode(errors="replace")})
         if method == "GET" and action == "files":
-            return self.send(200, {"files": changed_files(repo)})
+            return self.send(200, {"files": changed_files(repo, lazy="lazy=1" in self.path.split("?", 1)[-1])})
+        if method == "GET" and action == "blob":
+            q = dict(x.split("=", 1) for x in (self.path.split("?", 1) + [""])[1].split("&") if "=" in x)
+            data = changed_blob(repo, unquote(q.get("path", "")))
+            if data is None:
+                return self.send(404, {"error": "not a changed file of this task"})
+            return self.send(200, raw=data, ctype="application/octet-stream")
         if method == "DELETE" and action == "":
             if t["state"] == "running":
                 return self.send(409, {"error": "running"})

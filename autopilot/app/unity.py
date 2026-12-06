@@ -166,12 +166,13 @@ class UnityCI:
             return {"ran": False, "licence": "missing", "secrets": sec,
                     "reason": sec.get("error") or ("the repository has no Unity licence secrets (" + ", ".join(sec["missing"])
                                                    + "): save the Unity licence in Settings → Xbox console once, or add them on GitHub")}
-        files = (await self.agent._runner("GET", f"/tasks/{tid}/files")).json()["files"]
+        files, fetch = await self.agent.task_files(tid)
         msg = f"NOVA {mode} build for task {tid} (docs/UNITY.md)"
+        sha = await gh._commit(repo, await gh.head_sha(repo, t["base"]), files, msg, fetch)   # files uploaded once
         try:
-            sha = await gh.publish(repo, t["base"], branch, files, msg, update=True)
+            await gh._req("PATCH", f"/repos/{repo}/git/refs/heads/{branch}", json={"sha": sha, "force": True})
         except Exception:  # noqa: BLE001 — the CI branch does not exist yet
-            sha = await gh.publish(repo, t["base"], branch, files, msg, update=False)
+            await gh._req("POST", f"/repos/{repo}/git/refs", json={"ref": f"refs/heads/{branch}", "sha": sha})
         started = time.time()
         facts: dict = {"ran": True, "mode": mode, "branch": branch, "commit": sha, "repo": repo, "secrets": sec}
         run = await self._wait(gh, repo, sha, started + wait_s)
