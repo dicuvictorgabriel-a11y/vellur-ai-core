@@ -225,6 +225,11 @@ export const api = {
     request<{ events: Array<Record<string, unknown>>; task: AgentTask; has_more: boolean }>(
       `agent/tasks/${id}/events?after=${after}`,
     ),
+  /** The newest `tail` events (before event id `before` when given) and whether older ones exist. */
+  taskEventsTail: (id: number, tail: number, before = 0) =>
+    request<{ events: Array<Record<string, unknown>>; task: AgentTask; earlier: boolean }>(
+      `agent/tasks/${id}/events?tail=${tail}${before ? `&before=${before}` : ""}`,
+    ),
 
   settings: () => request<Json>("settings"),
   updateSettings: (changes: Json) =>

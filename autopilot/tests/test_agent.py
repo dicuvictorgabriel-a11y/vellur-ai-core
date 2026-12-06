@@ -640,6 +640,26 @@ async def test_long_task_history_is_paged(agents):
     assert [x for x in lines if x.startswith("page line")] == [f"page line {i}" for i in range(5)]
 
 
+async def test_task_page_loads_only_the_newest_events(agents):
+    """Phones: the task page starts from the tail of a long history and loads older pages on request (bounded page)."""
+    ctrl, router, mgr, runner, gh, admin = agents()
+    tid = (await mgr.create("Long task", "vellur-coder"))["id"]
+    await wait_final(mgr, tid)
+    await asyncio.sleep(0.05)
+    for i in range(30):
+        mgr._ev(tid, 1, "text", text=f"tail line {i}")
+    every = [e["id"] for e in (await admin.get(f"/autopilot/api/agent/tasks/{tid}/events?limit=5000", headers=ADMIN)).json()["events"]]
+    r = (await admin.get(f"/autopilot/api/agent/tasks/{tid}/events?tail=10", headers=ADMIN)).json()
+    ids = [e["id"] for e in r["events"]]
+    assert ids == every[-10:] and r["earlier"] is True
+    assert r["events"][-1]["data"]["text"] == "tail line 29"
+    older = (await admin.get(f"/autopilot/api/agent/tasks/{tid}/events?tail=10&before={ids[0]}", headers=ADMIN)).json()
+    assert [e["id"] for e in older["events"]] == every[-20:-10] and older["earlier"] is True
+    first = (await admin.get(f"/autopilot/api/agent/tasks/{tid}/events?tail=5000&before={every[5]}", headers=ADMIN)).json()
+    assert [e["id"] for e in first["events"]] == every[:5] and first["earlier"] is False
+    assert len((await admin.get(f"/autopilot/api/agent/tasks/{tid}/events?tail=5000", headers=ADMIN)).json()["events"]) <= 1000
+
+
 async def test_screenshots_stream_and_diagnostics(agents):
     ctrl, router, mgr, runner, gh, admin = agents()
     runner.shots = {"home-mobile.png": PNG, "fake.png": b"<html>not a png</html>"}

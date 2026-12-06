@@ -654,6 +654,17 @@ class AgentManager:
             r["data"] = _loads(r["data"], {})
         return rows
 
+    def events_tail(self, tid: int, limit: int, before: int = 0) -> tuple[list, bool]:
+        """The newest `limit` events (before event id `before` when given), oldest first, and whether older ones exist.
+        Long tasks have thousands of events; the task page loads only the tail so phones keep a bounded page."""
+        rows = self.db.all("SELECT id,ts,run,kind,data FROM task_events WHERE task_id=? AND (?=0 OR id<?) "
+                           "ORDER BY id DESC LIMIT ?", (tid, before, before, limit + 1))
+        older = len(rows) > limit
+        rows = rows[:limit][::-1]
+        for r in rows:
+            r["data"] = _loads(r["data"], {})
+        return rows, older
+
     async def _runner(self, method: str, path: str, **kw) -> httpx.Response:
         try:
             r = await self.runner.request(method, path, **kw)

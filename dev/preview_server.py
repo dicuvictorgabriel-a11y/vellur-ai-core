@@ -293,6 +293,35 @@ def seed_demo_xbox(db, data_dir: str) -> None:
               "os_version": "10.0.26100.9662", "machine_name": "XBOX", "checked_at": now}})))
 
 
+def seed_long_task(db, n: int) -> int:
+    """A finished task with `n` realistic events (long text, tool inputs and outputs at the controller's clip sizes), to
+    measure how the task page behaves after hours of work. Only with PREVIEW_LONG_TASK=<n>; never in the default preview."""
+    now = time.time() - n * 3
+    tid = db.x("INSERT INTO tasks(created,updated,state,repo,base,model,prompt,outcome,runs,files_changed,started,ended) "
+               "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", (now, now + n * 3, "done", "demo/long", "main", "vellur-coder",
+                                                   "Demo: a long task with many events", "completed", 1, 40, now, now + n * 3)).lastrowid
+    filler = "Lorem ipsum dolor sit amet, consectetur adipiscing elit. " * 70
+    rows = []
+    for i in range(n):
+        k = i % 5
+        if k == 0:
+            kind, data = "text", {"text": f"Step {i}: " + filler[:2500]}
+        elif k == 1:
+            kind, data = "thinking", {"text": filler[:2000]}
+        elif k == 4:
+            kind, data = "step", {"reason": "tool-calls", "tokens": {"input": 9000, "output": 300}}
+        else:
+            kind, data = "tool", {"tool": "bash", "status": "completed", "title": f"command {i}", "exit": 0, "ms": 1200,
+                                  "input": {"command": f"npm test -- --run {i} " + "x" * 400, "description": "Run tests"},
+                                  "output": filler[:4000]}
+        rows.append((tid, now + i * 3, 1, kind, json.dumps(data)))
+    db.x("BEGIN")
+    for r in rows:
+        db.x("INSERT INTO task_events(task_id,ts,run,kind,data) VALUES(?,?,?,?,?)", r)
+    db.x("COMMIT")
+    return tid
+
+
 async def main() -> None:
     ctrl = build()
     ctrl.env = replace(ctrl.env, agent_runner_url="http://demo.invalid", agent_runner_secret="preview-only-runner-secret-000")
@@ -309,7 +338,9 @@ async def main() -> None:
     admin_app = build_admin(ctrl, router=router, agent=manager)
     seed_demo_image(admin_app, ctrl.db, cid, tid)
     seed_demo_xbox(ctrl.db, ctrl.env.data_dir)
-    app = admin_app if real_auth else AsOwner(admin_app)
+    if os.environ.get("PREVIEW_LONG_TASK"):
+        print("long task:", seed_long_task(ctrl.db, int(os.environ["PREVIEW_LONG_TASK"])), flush=True)
+    app =admin_app if real_auth else AsOwner(admin_app)
     port = int(os.environ.get("PORT", "4173"))
     await uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning")).serve()
 

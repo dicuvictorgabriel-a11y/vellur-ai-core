@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ComboBox, InlineNotification, Select, SelectItem, TextInput } from "@carbon/react";
 import {
   Add,
@@ -33,6 +33,7 @@ import { RUNNING_STATES as RUNNING, useLive } from "../live";
 import { navigate, type Route } from "../router";
 import { dateTime, errorMessage, FILE_ACCEPT, money, timeAgo } from "../utils";
 import { CheckpointsCard, DeliveryCard } from "./agent/parts";
+import { NowStatus, type LiveProcess } from "./agent/NowStatus";
 import { XboxCard } from "./agent/XboxParts";
 
 interface PendingAttachment extends AttachmentInfo {
@@ -576,6 +577,10 @@ export function NewRequest() {
   );
 }
 
+/** Events shown first (the newest), and the most kept in memory; older ones load on request. */
+const EVENTS_TAIL = 200;
+const EVENTS_KEEP = 800;
+
 /* ── Unified task workspace ──────────────────────────────────────────────────────────────── */
 export type Tab = "overview" | "activity" | "evidence" | "changes" | "preview" | "delivery";
 
@@ -586,33 +591,72 @@ export function useTaskData(id: number | null) {
   const delivery = useAsync(() => (tid ? api.delivery(tid) : Promise.resolve(null as unknown as import("../api/types").Delivery)), [tid]);
   const cps = useAsync(() => (tid ? api.checkpoints(tid) : Promise.resolve({ checkpoints: [] })), [tid]);
   const [events, setEvents] = useState<AgentEvent[]>([]);
+  const [earlier, setEarlier] = useState(false);
+  const [shotNames, setShotNames] = useState<string[]>([]);
+  const [live, setLive] = useState<LiveProcess[]>([]);
   const [eventError, setEventError] = useState("");
   const cursorRef = useRef(0);
+  const eventsRef = useRef<AgentEvent[]>([]);
+  const putEvents = (next: AgentEvent[]) => {
+    eventsRef.current = next;
+    setEvents(next);
+  };
   useEffect(() => {
     cursorRef.current = 0;
-    setEvents([]);
+    putEvents([]);
+    setEarlier(false);
+    setShotNames([]);
   }, [tid]);
 
-  // Live events: only new ones are fetched and appended; the poll stops when the run ends.
+  // Screenshot names are kept apart from the bounded event list, so trimming old events never hides a screenshot.
+  const noteShots = (list: AgentEvent[]) => {
+    const names = list
+      .filter((e) => e.kind === "shot" && (e.data as Record<string, unknown> | undefined)?.name)
+      .map((e) => String((e.data as Record<string, unknown>).name));
+    if (names.length) setShotNames((cur) => [...cur, ...names.filter((n) => !cur.includes(n))]);
+  };
+
+  // Events: the page starts from the newest EVENTS_TAIL events and then fetches only new ones; at most EVENTS_KEEP are
+  // kept in memory (older ones load on request). Long tasks have thousands of events, and keeping them all crashed
+  // phone browsers. Polling stops when the run ends and pauses while the page is hidden.
   useEffect(() => {
     if (!tid) return;
     let active = true;
     let timer: number | undefined;
+    const onVisible = () => {
+      if (!document.hidden) {
+        document.removeEventListener("visibilitychange", onVisible);
+        void pull();
+      }
+    };
     const pull = async () => {
       const cursor = cursorRef.current;
       try {
-        const result = await api.taskEvents(tid, cursor);
+        const result = cursor ? await api.taskEvents(tid, cursor) : await api.taskEventsTail(tid, EVENTS_TAIL);
         if (!active) return;
-        if (result.events.length) {
-          setEvents((current) => {
-            const seen = new Set(current.map((e) => e.id));
-            return [...current, ...(result.events as unknown as AgentEvent[]).filter((e) => !seen.has(e.id))];
-          });
-          cursorRef.current = Number(result.events[result.events.length - 1]?.id ?? cursor);
+        const fresh = result.events as unknown as AgentEvent[];
+        const procs = (result.task as { activity?: LiveProcess[] } | undefined)?.activity;
+        setLive(Array.isArray(procs) ? procs : []);
+        if (!cursor) {
+          setEarlier(Boolean((result as { earlier?: boolean }).earlier));
+          // A task with no events yet keeps the cursor at 0 and asks for the tail again (same result: new events).
+        }
+        if (fresh.length) {
+          noteShots(fresh);
+          const current = eventsRef.current;
+          const seen = new Set(current.map((e) => e.id));
+          const next = [...current, ...fresh.filter((e) => !seen.has(e.id))];
+          if (next.length > EVENTS_KEEP) setEarlier(true);
+          putEvents(next.length > EVENTS_KEEP ? next.slice(next.length - EVENTS_KEEP) : next);
+          cursorRef.current = Number(fresh[fresh.length - 1]?.id ?? cursor);
         }
         setEventError("");
-        if (RUNNING.has(String(result.task?.state))) timer = window.setTimeout(pull, 2500);
-        else if (RUNNING.has(String(task.data?.state))) task.reload();
+        const more = cursor > 0 && (result as { has_more?: boolean }).has_more;
+        if (more) timer = window.setTimeout(pull, 50);
+        else if (RUNNING.has(String(result.task?.state))) {
+          if (document.hidden) document.addEventListener("visibilitychange", onVisible);
+          else timer = window.setTimeout(pull, 2500);
+        } else if (RUNNING.has(String(task.data?.state))) task.reload();
       } catch (reason) {
         if (active) setEventError(errorMessage(reason));
       }
@@ -620,10 +664,31 @@ export function useTaskData(id: number | null) {
     void pull();
     return () => {
       active = false;
+      document.removeEventListener("visibilitychange", onVisible);
       if (timer) window.clearTimeout(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tid, task.data?.state]);
+
+  const [loadingEarlier, setLoadingEarlier] = useState(false);
+  const loadEarlier = async () => {
+    const first = eventsRef.current[0]?.id;
+    if (!tid || !first || loadingEarlier) return;
+    setLoadingEarlier(true);
+    try {
+      const result = await api.taskEventsTail(tid, EVENTS_TAIL, Number(first));
+      const older = result.events as unknown as AgentEvent[];
+      noteShots(older);
+      const current = eventsRef.current;
+      const seen = new Set(current.map((e) => e.id));
+      putEvents([...older.filter((e) => !seen.has(e.id)), ...current]);
+      setEarlier(result.earlier);
+    } catch (reason) {
+      setEventError(errorMessage(reason));
+    } finally {
+      setLoadingEarlier(false);
+    }
+  };
 
   const report = useMemo<AgentReport | null>(() => {
     const explicit = task.data?.report;
@@ -632,25 +697,19 @@ export function useTaskData(id: number | null) {
     return event?.data ? (event.data as unknown as AgentReport) : null;
   }, [task.data?.report, events]);
 
-  const shots = useMemo(
-    () =>
-      events
-        .filter((e) => e.kind === "shot" && (e.data as Record<string, unknown> | undefined)?.name)
-        .map((e) => String((e.data as Record<string, unknown>).name)),
-    [events],
-  );
+  const shots = shotNames;
   const shotSrc = (name: string) => `/autopilot/api/agent/tasks/${tid}/shots/${encodeURIComponent(name)}`;
   const reloadAll = () => {
     task.reload();
     delivery.reload();
     cps.reload();
   };
-  return { task, delivery, cps, events, eventError, report, shots, shotSrc, reloadAll };
+  return { task, delivery, cps, events, earlier, loadEarlier, loadingEarlier, live, eventError, report, shots, shotSrc, reloadAll };
 }
 
 function TaskWorkspace({ id }: { id: number }) {
   const live = useLive();
-  const { task, delivery, cps, events, eventError, report, shots, shotSrc, reloadAll } = useTaskData(id);
+  const { task, delivery, cps, events, earlier, loadEarlier, loadingEarlier, live: procs, eventError, report, shots, shotSrc, reloadAll } = useTaskData(id);
   const [tab, setTab] = useState<Tab | null>(null);
   const [zoom, setZoom] = useState<{ url: string; caption: string } | null>(null);
   useEffect(() => setTab(null), [id]);
@@ -672,7 +731,7 @@ function TaskWorkspace({ id }: { id: number }) {
   const files = report?.files ?? [];
   const tabs: Array<[Tab, string, ReactNode?]> = [
     ["overview", "Overview"],
-    ["activity", "Activity", events.length],
+    ["activity", "Activity", earlier ? `${events.length}+` : events.length],
     ...(t.tools?.includes("rea") ? ([["evidence", "Evidence"]] as Array<[Tab, string]>) : []),
     ["changes", "Changes", t.files_changed || files.length || undefined],
     ["preview", "Preview", shots.length || undefined],
@@ -690,6 +749,7 @@ function TaskWorkspace({ id }: { id: number }) {
           <span className="ws-meta-text">{t.repo || "empty workspace"}{t.base ? ` · ${t.base}` : ""} · {t.model || "model"} · {money(t.cost_usd)}</span>
         </div>
         <Lifecycle task={t} stages={delivery.data?.stages} />
+        <NowStatus task={t} events={events} live={procs} />
       </header>
 
       <div className="ws-grid">
@@ -708,7 +768,7 @@ function TaskWorkspace({ id }: { id: number }) {
             {activeTab === "overview" ? (
               <Overview task={t} report={report} events={events} shots={shots} shotSrc={shotSrc} onZoom={setZoom} onTab={setTab} />
             ) : null}
-            {activeTab === "activity" ? <ActivityFeed events={events} running={running} /> : null}
+            {activeTab === "activity" ? <ActivityFeed events={events} running={running} earlier={earlier} onLoadEarlier={loadEarlier} loadingEarlier={loadingEarlier} /> : null}
             {activeTab === "evidence" ? <EvidencePane id={id} /> : null}
             {activeTab === "changes" ? <Changes id={id} files={files} /> : null}
             {activeTab === "preview" ? <PreviewPane id={id} shots={shots} shotSrc={shotSrc} onZoom={setZoom} /> : null}
@@ -981,19 +1041,60 @@ export function Verification({ q, running, shotSrc, onZoom }: { q: TaskQuality; 
   );
 }
 
-export function ActivityFeed({ events, running }: { events: AgentEvent[]; running: boolean }) {
+/** Rows rendered at once; "Show earlier" adds more. Thousands of rows with long outputs crashed phone browsers. */
+const FEED_PAGE = 120;
+
+export function ActivityFeed({ events, running, earlier = false, onLoadEarlier, loadingEarlier = false }: {
+  events: AgentEvent[];
+  running: boolean;
+  earlier?: boolean;
+  onLoadEarlier?: () => void | Promise<void>;
+  loadingEarlier?: boolean;
+}) {
   const feedRef = useRef<HTMLOListElement>(null);
   const [following, setFollowing] = useState(true);
   const [details, setDetails] = useState(true);
+  // While following, only the newest FEED_PAGE rows are rendered. When the reader scrolls up, the window is anchored at
+  // its first row, so new events never shift what they are reading; "Show earlier" moves the anchor back.
+  const [anchor, setAnchor] = useState<number | null>(null);
+  const reveal = useRef(false);
+  const visible = anchor !== null ? events.filter((e) => Number(e.id) >= anchor) : events.slice(Math.max(0, events.length - FEED_PAGE));
+  const hidden = events.length - visible.length;
+  const firstId = events[0]?.id;
+  useEffect(() => {
+    // Older events were just loaded on request: show them.
+    if (reveal.current && firstId !== undefined) {
+      reveal.current = false;
+      setAnchor(Number(firstId));
+    }
+  }, [firstId]);
   useEffect(() => {
     const feed = feedRef.current;
     if (feed && following) feed.scrollTop = feed.scrollHeight;
-  }, [events.length, following]);
+  }, [events[events.length - 1]?.id, following]);
   const onScroll = () => {
     const feed = feedRef.current;
     if (!feed) return;
     const atBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 48;
     setFollowing((cur) => (cur === atBottom ? cur : atBottom));
+    if (!atBottom && anchor === null && visible.length) setAnchor(Number(visible[0].id));
+    else if (atBottom && anchor !== null && visible.length > FEED_PAGE) setAnchor(null);
+  };
+  const showEarlier = () => {
+    setFollowing(false);
+    const idx = events.findIndex((e) => Number(e.id) >= Number(visible[0]?.id ?? 0));
+    if (idx >= FEED_PAGE) setAnchor(Number(events[idx - FEED_PAGE].id));
+    else {
+      if (events.length) setAnchor(Number(events[0].id));
+      if (earlier && onLoadEarlier) {
+        reveal.current = true;
+        void onLoadEarlier();
+      }
+    }
+  };
+  const jumpToLatest = () => {
+    setAnchor(null);
+    setFollowing(true);
   };
   return (
     <section className="n-panel ws-card ws-activity">
@@ -1004,17 +1105,37 @@ export function ActivityFeed({ events, running }: { events: AgentEvent[]; runnin
         </span>
       </div>
       <ol className={`nova-events ws-feed${details ? "" : " is-compact"}`} ref={feedRef} onScroll={onScroll} data-testid="agent-feed">
-        {events.map((e) => <EventRow key={e.id} event={e} />)}
+        {hidden > 0 || earlier ? (
+          <li className="ws-earlier">
+            <button type="button" className="n-btn is-sm is-ghost" disabled={loadingEarlier} onClick={showEarlier} data-testid="feed-earlier">
+              {loadingEarlier ? "Loading…" : `Show earlier steps${hidden > 0 ? ` (${hidden} more loaded)` : ""}`}
+            </button>
+          </li>
+        ) : null}
+        {visible.map((e) => <EventRow key={e.id} event={e} details={details} />)}
         {events.length === 0 ? <li className="n-empty-line">{running ? "Waiting for the first event…" : "No events recorded."}</li> : null}
       </ol>
       {!following && events.length ? (
-        <button type="button" className="n-btn is-sm ws-jump" onClick={() => setFollowing(true)}>Jump to latest</button>
+        <button type="button" className="n-btn is-sm ws-jump" onClick={jumpToLatest}>Jump to latest</button>
       ) : null}
     </section>
   );
 }
 
-function EventRow({ event }: { event: AgentEvent }) {
+/** Long text is cut to a preview; the rest is rendered only when asked for. */
+function Clamp({ text, max, pre = false }: { text: string; max: number; pre?: boolean }) {
+  const [open, setOpen] = useState(false);
+  const long = text.length > max;
+  const body = long && !open ? `${text.slice(0, max)}…` : text;
+  return (
+    <>
+      {pre ? <pre className="nova-pre ws-tool">{body}</pre> : <div className="ws-event-text">{body}</div>}
+      {long ? <button type="button" className="ws-link ws-more" onClick={() => setOpen(!open)}>{open ? "Show less" : `Show all (${Math.round(text.length / 1000)}k characters)`}</button> : null}
+    </>
+  );
+}
+
+const EventRow = memo(function EventRow({ event, details }: { event: AgentEvent; details: boolean }) {
   const data = (event.data || {}) as Record<string, unknown>;
   const kind = String(event.kind || event.type || "event");
   const text = String(data.text || data.message || data.title || "");
@@ -1027,15 +1148,15 @@ function EventRow({ event }: { event: AgentEvent }) {
       <div className="ws-event-head">
         <span className={`ws-kind is-${kind}`}>{kind === "tool" && tool ? tool : kind}</span>
         {status ? <span className="ws-event-st">{status}</span> : null}
-        {exit !== undefined ? <span className={`ws-event-st${Number(exit) ? " is-bad" : ""}`}>exit {String(exit)}</span> : null}
+        {exit !== undefined && exit !== null ? <span className={`ws-event-st${Number(exit) ? " is-bad" : ""}`}>exit {String(exit)}</span> : null}
         <time>{dateTime(event.ts)}</time>
       </div>
-      {text ? <div className="ws-event-text">{text}</div> : null}
-      {command ? <pre className="nova-pre ws-tool">{String(command)}</pre> : null}
-      {data.output ? <pre className="nova-pre ws-tool">{String(data.output).slice(0, 4000)}</pre> : null}
+      {text ? <Clamp text={text} max={kind === "thinking" ? 400 : 1200} /> : null}
+      {details && command ? <Clamp text={String(command)} max={600} pre /> : null}
+      {details && data.output ? <Clamp text={String(data.output)} max={1200} pre /> : null}
     </li>
   );
-}
+});
 
 export function Changes({ id, files }: { id: number; files: Array<{ path: string; status: string; added: number; removed: number }> }) {
   const [diff, setDiff] = useState<{ stat?: string; diff?: string } | null>(null);

@@ -23,6 +23,7 @@ import { LoadError, Loading } from "../components/Ui";
 import { useAsync } from "../hooks";
 import { RUNNING_STATES, useLive } from "../live";
 import { navigate, type Route } from "../router";
+import { NowStatus } from "./agent/NowStatus";
 import { dateTime, errorMessage, money, timeAgo } from "../utils";
 import {
   ActivityFeed,
@@ -239,8 +240,13 @@ function TicketWorkspace({ id }: { id: number }) {
   const execState = String(data.task.data?.state || "");
   useEffect(() => {
     if (!t || !(WORKING.has(t.status) || RUNNING_STATES.has(execState))) return;
-    const timer = window.setTimeout(() => tk.reload(), 4000);
-    return () => window.clearTimeout(timer);
+    // Paused while the page is hidden (phones keep background tabs alive); refreshed as soon as it is shown again.
+    const onVisible = () => { if (!document.hidden) tk.reload(); };
+    const timer = window.setTimeout(() => { if (!document.hidden) tk.reload(); else document.addEventListener("visibilitychange", onVisible); }, 4000);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [t, execState]);
 
@@ -269,7 +275,7 @@ function TicketWorkspace({ id }: { id: number }) {
   const tabs: Array<[TTab, string, ReactNode?]> = [
     ["overview", "Overview"],
     ["timeline", "Timeline", t.events.length],
-    ["activity", "Activity", data.events.length || undefined],
+    ["activity", "Activity", data.events.length ? (data.earlier ? `${data.events.length}+` : data.events.length) : undefined],
     ...(analysis ? ([["evidence", "Evidence"]] as Array<[TTab, string]>) : []),
     ["changes", "Changes", task?.files_changed || files.length || undefined],
     ["preview", "Preview", data.shots.length || undefined],
@@ -339,7 +345,7 @@ function TicketWorkspace({ id }: { id: number }) {
 
       <div className="tk-bar n-panel" role="toolbar" aria-label="Request actions">
         <div className="tk-bar-main">
-          {t.owner_action ? <span className="tk-need"><span className={`n-dot is-${STATUS_TONE[s]}`} />{t.owner_action}</span> : <span className="tk-need tk-dim">{WORKING.has(s) ? "NOVA is working on it" : STATUS_LABEL[s]}</span>}
+          <NowStatus task={task ?? null} events={data.events} live={data.live} starting={WORKING.has(s) && !RUNNING_STATES.has(execState) && execId === null} next={t.owner_action || (WORKING.has(s) ? "" : STATUS_LABEL[s])} />
           <div className="tk-bar-actions">{actions}</div>
         </div>
         <div className="tk-bar-more">{secondary}</div>
@@ -405,7 +411,7 @@ function TicketWorkspace({ id }: { id: number }) {
               </>
             ) : null}
             {activeTab === "timeline" ? <Timeline events={t.events} onComment={() => setComposer("comment")} /> : null}
-            {activeTab === "activity" ? (current ? <ActivityFeed events={data.events} running={RUNNING_STATES.has(execState)} /> : <p className="n-empty-line">No execution yet.</p>) : null}
+            {activeTab === "activity" ? (current ? <ActivityFeed events={data.events} running={RUNNING_STATES.has(execState)} earlier={data.earlier} onLoadEarlier={data.loadEarlier} loadingEarlier={data.loadingEarlier} /> : <p className="n-empty-line">No execution yet.</p>) : null}
             {activeTab === "evidence" ? (current ? <EvidencePane id={current} /> : <p className="n-empty-line">No execution yet.</p>) : null}
             {activeTab === "changes" && current ? <Changes id={current} files={files} /> : null}
             {activeTab === "preview" && current ? <PreviewPane id={current} shots={data.shots} shotSrc={data.shotSrc} onZoom={setZoom} /> : null}
