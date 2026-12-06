@@ -10,6 +10,7 @@
  "licence": "Unity Personal (proprietary EULA, accepted by the owner, never by NOVA): free under the revenue/funding limit in Unity's terms. The CI needs the owner's licence file and Unity account (repository secrets UNITY_LICENSE, UNITY_EMAIL, UNITY_PASSWORD).",
  "images": {
   "registry_version": "3.2.2",
+  "test": "unityci/editor:ubuntu-6000.3.10f1-linux-il2cpp-3.2.2",
   "webgl": "unityci/editor:ubuntu-6000.3.10f1-webgl-3.2.2",
   "uwp": "unityci/editor:windows-6000.3.10f1-universal-windows-platform-3.2.2"
  },
