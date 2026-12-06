@@ -9,7 +9,8 @@ import type { XboxLive } from "../api/types";
 import { useAsync } from "../hooks";
 import { navigate, type Route } from "../router";
 import { errorMessage, timeAgo } from "../utils";
-import { useGameBridge, type GameState, type LiveEvidence } from "./live/bridge";
+import { useGameBridge, type GameState, type LiveEvidence, type PadState } from "./live/bridge";
+import { mergePads, usePhysicalPad } from "./live/physical";
 import { DEFAULT_PAD, loadPad, savePad, type PadSettings } from "./live/pad";
 import { VirtualPad } from "./live/VirtualPad";
 
@@ -129,13 +130,46 @@ export function LiveView({ route }: { route: Route }) {
     setPadCfg(p);
     savePad(p);
   };
-  const onPadState = useCallback((s: { axes: number[]; buttons: number[] }) => bridge.send("setPad", s), [bridge.send]);
-  const onPadRelease = useCallback(() => bridge.send("padOff"), [bridge.send]);
+  // Touch controller + a physical controller seen by this page, sent to the game as one standard gamepad.
+  const virt = useRef<PadState | null>(null);
+  const phys = useRef<PadState | null>(null);
+  const [inputSeen, setInputSeen] = useState<"" | "yes" | "no">("");
+  const check = useRef(0);
+  const { send, call } = bridge;
+  const verifyInput = useCallback(() => {
+    // Did the game itself record the input? (its own controller history; a fact for the owner, not a guess)
+    window.clearTimeout(check.current);
+    check.current = window.setTimeout(() => {
+      call<LiveEvidence>("evidence", 5)
+        .then((ev) => setInputSeen(Array.isArray(ev?.inputs) && ev.inputs.length > 0 ? "yes" : "no"))
+        .catch(() => setInputSeen("no"));
+    }, 1200);
+  }, [call]);
+  useEffect(() => () => window.clearTimeout(check.current), []);
+  const push = useCallback(() => {
+    send("setPad", mergePads(virt.current, phys.current) || { axes: [0, 0, 0, 0], buttons: [] });
+    verifyInput();
+  }, [send, verifyInput]);
+  const onPadState = useCallback((s: PadState) => { virt.current = s; push(); }, [push]);
+  const onPadRelease = useCallback(() => {
+    virt.current = null;
+    if (phys.current) push();
+    else send("padOff");
+  }, [push, send]);
+  const physName = usePhysicalPad(running && bridge.ready, useCallback((s: PadState | null) => { phys.current = s; push(); }, [push]));
+  useEffect(() => setInputSeen(""), [runKey, bid]);
 
   if (!bid) return <div className="nova-view"><p className="n-empty-line">No build selected.</p></div>;
   const commit = b?.web?.source?.commit || "";
   const fps = typeof bridge.last?.fps === "number" ? Math.round(bridge.last.fps) : null;
   const status = !running ? "Stopped" : !bridge.ready ? "Loading the game…" : `Running${fps !== null ? ` · ${fps} fps` : ""}`;
+  const inputChip = running && (physName || inputSeen) ? (
+    <span className={`n-chip lv-input is-${inputSeen === "no" ? "warn" : "ok"}`} data-testid="live-input"
+      title={physName ? `Controller: ${physName}` : undefined}>
+      <span className={`n-dot is-${inputSeen === "no" ? "warn" : "ok"}`} />
+      {inputSeen === "no" ? "Game got no input" : inputSeen === "yes" ? "Game gets input" : "Controller connected"}
+    </span>
+  ) : null;
 
   return (
     <div className="lv-page" data-testid="live-game">
@@ -151,7 +185,9 @@ export function LiveView({ route }: { route: Route }) {
               title={`${b?.name || "Game"} ${b?.version || ""}`}
               src={link}
               sandbox="allow-scripts allow-pointer-lock"
-              allow="gamepad; autoplay; fullscreen"
+              // "*", not the default (the frame's src origin): the sandboxed frame has an opaque origin, which never
+              // matches its src, so a browser that applies that rule (Safari on iPhone) denied it the controller.
+              allow="gamepad *; autoplay *; fullscreen *"
               referrerPolicy="no-referrer"
               data-testid="live-frame"
             />
@@ -188,6 +224,7 @@ export function LiveView({ route }: { route: Route }) {
                 <span className={`n-dot is-${!running ? "muted" : bridge.ready ? "ok" : "warn"}`} />{status}
                 {bridge.errors ? ` · ${bridge.errors} errors` : ""}
               </span>
+              {inputChip}
               <span className="lv-actions">
                 {data?.versions && data.versions.length > 1 ? (
                   <select className="n-control is-sm" aria-label="Version" value={bid} onChange={(e) => navigate(`live/${e.target.value}`)}>
@@ -225,6 +262,7 @@ export function LiveView({ route }: { route: Route }) {
               <span className={`n-chip lv-status is-${!running ? "stopped" : bridge.ready ? "running" : "loading"}`} data-testid="live-status">
                 <span className={`n-dot is-${!running ? "muted" : bridge.ready ? "ok" : "warn"}`} />{status}
               </span>
+              {inputChip}
               <button type="button" className="n-btn is-sm is-ghost" aria-label="Full screen" onClick={() => void fullscreen()}><Maximize size={16} /></button>
               <button type="button" className="n-btn is-sm is-ghost" aria-label="Feedback" aria-pressed={panel} onClick={() => setPanel(!panel)}><Flag size={16} /></button>
             </>
@@ -236,6 +274,12 @@ export function LiveView({ route }: { route: Route }) {
           <FeedbackPanel bid={bid} live={data} last={bridge.last} call={bridge.call} ready={bridge.ready} onClose={() => setPanel(false)} />
         ) : null}
       </div>
+      {running && inputSeen === "no" ? (
+        <p className="lv-note is-warn" role="status" data-testid="live-input-help">
+          The game did not record the controller input. Restart the game, or use Open in a new tab; if it still does not
+          respond, send Feedback (it includes what the game recorded).
+        </p>
+      ) : null}
       <p className="lv-note">
         {data?.note || "The browser version of the same game. It runs on this device; it is not the Xbox build."} Keyboard and mouse work after
         you click the game; a controller connected to this device works as in the game itself.

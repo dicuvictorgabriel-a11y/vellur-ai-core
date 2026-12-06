@@ -166,7 +166,7 @@ def _free_port() -> int:
 
 
 PARENT = """<!doctype html><html><body style="margin:0">
-<iframe id="g" src="%s" sandbox="allow-scripts allow-pointer-lock" allow="gamepad; autoplay" style="width:960px;height:540px;border:0"></iframe>
+<iframe id="g" src="%s" sandbox="allow-scripts allow-pointer-lock" allow="gamepad *; autoplay *" style="width:960px;height:540px;border:0"></iframe>
 <script>
 const f = document.getElementById('g'); let seq = 0; const wait = {}; window.states = [];
 window.addEventListener('message', e => { if (e.source !== f.contentWindow) return; const m = e.data; if (!m || m.nova !== 'live') return;
