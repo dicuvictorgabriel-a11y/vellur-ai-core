@@ -2132,6 +2132,8 @@ def read_evidence(t):
     out = {"evidence": None, "problems": [], "documents": [], "files": [], "calls": rea_calls(t)}
     real = os.path.realpath(root)
     if not os.path.isdir(real) or not real.startswith(repo + os.sep):
+        out["problems"].append("the folder .nova/evidence/ does not exist: write .nova/evidence/evidence.json (the "
+                               "analysis summary NOVA reads) and .nova/evidence/REPORT.md")
         return out
     for name in sorted(os.listdir(real))[:50]:
         p = os.path.join(real, name)
@@ -2154,6 +2156,12 @@ def read_evidence(t):
         elif name.lower().endswith(".md") and size <= MAX_EVIDENCE_DOC:
             with open(p, encoding="utf-8", errors="replace") as f:
                 out["documents"].append({"name": name, "text": redact(f.read())})
+    if not any(f["name"] == "evidence.json" for f in out["files"]):
+        # Owner report 2026-12-06: the agent wrote other evidence files, read "missing or invalid" as a wrong folder
+        # and copied them to nova/evidence/. Say exactly which file NOVA reads.
+        found = ", ".join(f["name"] for f in out["files"][:8]) or "nothing"
+        out["problems"].append(f".nova/evidence/evidence.json is missing (found: {found}). NOVA reads only that file: "
+                               "one JSON object with question, summary, target and findings (each with kind and evidence)")
     return out
 
 class H(BaseHTTPRequestHandler):

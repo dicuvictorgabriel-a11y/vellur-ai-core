@@ -138,7 +138,8 @@ class UnityCI:
             except Exception as e:  # noqa: BLE001 — AgentError from GitHub (permissions) or a malformed key
                 msg = getattr(e, "message", str(e))
                 return {"ready": False, "missing": list(SECRETS), "error": f"could not set the Unity secrets on {repo}: "
-                        f"{msg[:200]} (the GitHub token needs the Secrets: write permission)"}
+                        f"{msg[:200]} (a fine-grained GitHub token needs, for this repository: Secrets: Read and write, Actions: Read, "
+                        "Workflows: Read and write, Contents: Read and write; edit the token on GitHub, NOVA keeps using it)"}
             self.db.kv_set(rec_key, {"digest": self._digest(), "at": time.time()})
             self.db.event("info", "unity", "Unity licence secrets set on the repository", repo=repo)
             return {"ready": True, "set_by_nova": True, "missing": []}

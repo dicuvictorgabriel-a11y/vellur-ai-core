@@ -315,3 +315,15 @@ async def test_analysis_request_ticket_carries_tools(agents):
         "description": "Another analysis", "type": "analysis", "analysis_target": "x", "analysis_authorized": True})
     assert r.status_code == 403
     assert not ctrl.db.one("SELECT 1 FROM tickets WHERE title='Another analysis'")   # refused before anything is stored
+
+
+def test_missing_evidence_json_names_the_exact_file(runner_mod, tmp_path):
+    """Owner report 2026-12-06: the check said only "missing or invalid"; the agent guessed a wrong folder."""
+    d = tmp_path / "t"
+    (d / "repo").mkdir(parents=True)
+    assert "does not exist" in runner_mod.read_evidence({"dir": str(d)})["problems"][0]
+    (d / "repo" / ".nova" / "evidence").mkdir(parents=True)
+    (d / "repo" / ".nova" / "evidence" / "c2-transition-evidence.json").write_text("{}")
+    out = runner_mod.read_evidence({"dir": str(d)})
+    assert out["evidence"] is None
+    assert ".nova/evidence/evidence.json is missing (found: c2-transition-evidence.json)" in out["problems"][0]
