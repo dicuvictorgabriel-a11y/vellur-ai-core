@@ -139,3 +139,15 @@ def test_followup_resets_opt_in_per_run(task, monkeypatch, value, expected):
     code, result = handler.route("POST")
     assert code == 200 and result["run"] == 2
     assert task["meta"]["auto_screenshots"] is expected
+
+
+def test_agent_browser_gets_the_webgl_switch_outside_the_repository(tmp_path):
+    """playwright-cli (the agent's browser) launches with the same WebGL switch as nova-browser-check (2026-12-06)."""
+    t = {"dir": str(tmp_path / "t1")}
+    env = runner.task_env(t, 1)
+    path = Path(env["PLAYWRIGHT_MCP_CONFIG"])
+    assert path.is_file() and not str(path).startswith(str(tmp_path / "t1" / "repo"))
+    args = json.loads(path.read_text())["browser"]["launchOptions"]["args"]
+    assert "--enable-unsafe-swiftshader" in args
+    assert runner.task_env(t, 1)["PLAYWRIGHT_MCP_CONFIG"] == str(path)
+    assert "--enable-unsafe-swiftshader" in Path(__file__).resolve().parents[2].joinpath("agent", "nova-browser-check").read_text()
