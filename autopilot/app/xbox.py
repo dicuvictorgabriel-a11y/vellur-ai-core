@@ -245,6 +245,8 @@ class Xbox:
             return
         facts = {k: web.get(k) for k in ("ok", "detail", "error", "stage", "engine_version", "version", "source", "files",
                                          "bytes", "seconds", "warnings", "note")}
+        if isinstance(web.get("runtime"), dict):     # nova-webcheck (docs/RUNTIME-INTEGRITY.md): browser runtime health
+            facts["runtime"] = web["runtime"]
         facts["source"] = {k: (web.get("source") or {}).get(k) for k in ("commit", "dirty")} if isinstance(web.get("source"), dict) else {}
         if web.get("ok"):
             d = self.root / "builds" / str(bid) / "web"

@@ -5,12 +5,13 @@ import {
   Settings as SettingsIcon, Stop, Time, VolumeUp,
 } from "@carbon/icons-react";
 import { api, uploadAttachment } from "../api/client";
-import type { XboxLive } from "../api/types";
+import type { XboxLive, XboxWebRuntime } from "../api/types";
 import { useAsync } from "../hooks";
 import { navigate, type Route } from "../router";
 import { errorMessage, timeAgo } from "../utils";
 import { useGameBridge, type GameState, type LiveEvidence, type PadState } from "./live/bridge";
 import { mergePads, usePhysicalPad } from "./live/physical";
+import { HEALTH_LABEL, health, report, summary, type Diagnostics, type Health } from "./live/health";
 import { DEFAULT_PAD, loadPad, savePad, type PadSettings } from "./live/pad";
 import { VirtualPad } from "./live/VirtualPad";
 
@@ -52,6 +53,10 @@ export function LiveView({ route }: { route: Route }) {
   const [volume, setVolume] = useState(0.8);
   const [panel, setPanel] = useState(false);
   const [latest, setLatest] = useState<XboxLive | null>(null);
+  const [diagOpen, setDiagOpen] = useState(false);
+  const [feedbackSeed, setFeedbackSeed] = useState("");
+  const [startedAt, setStartedAt] = useState(0);
+  const [clock, setClock] = useState(() => Date.now());
   const data = info.data;
   const b = data?.build;
 
@@ -62,6 +67,7 @@ export function LiveView({ route }: { route: Route }) {
       setLink(r.url);
       setRunning(true);
       setRunKey((k) => k + 1);
+      setStartedAt(Date.now());
     } catch (reason) {
       setError(errorMessage(reason));
     }
@@ -87,6 +93,13 @@ export function LiveView({ route }: { route: Route }) {
     frame.current?.focus();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bridge.ready]);
+
+  // Health is re-evaluated every two seconds while the game runs (a game that stops reporting becomes "Unresponsive").
+  useEffect(() => {
+    if (!running) return;
+    const t = window.setInterval(() => setClock(Date.now()), 2000);
+    return () => window.clearInterval(t);
+  }, [running]);
 
   // New verified builds of the same game appear without reloading the page.
   useEffect(() => {
@@ -162,7 +175,10 @@ export function LiveView({ route }: { route: Route }) {
   if (!bid) return <div className="nova-view"><p className="n-empty-line">No build selected.</p></div>;
   const commit = b?.web?.source?.commit || "";
   const fps = typeof bridge.last?.fps === "number" ? Math.round(bridge.last.fps) : null;
-  const status = !running ? "Stopped" : !bridge.ready ? "Loading the game…" : `Running${fps !== null ? ` · ${fps} fps` : ""}`;
+  const h: Health = health({ running, ready: bridge.ready, startedAt, lastStateAt: bridge.lastStateAt, fps, diag: bridge.diag,
+    visible: typeof document === "undefined" || !document.hidden, now: clock });
+  const tone = h === "healthy" ? "ok" : h === "stopped" ? "muted" : h === "starting" || h === "warnings" || h === "degraded" ? "warn" : "bad";
+  const status = h === "starting" ? "Loading the game…" : `${HEALTH_LABEL[h]}${bridge.ready && fps !== null && h !== "stopped" ? ` · ${fps} fps` : ""}`;
   const inputChip = running && (physName || inputSeen) ? (
     <span className={`n-chip lv-input is-${inputSeen === "no" ? "warn" : "ok"}`} data-testid="live-input"
       title={physName ? `Controller: ${physName}` : undefined}>
@@ -220,10 +236,11 @@ export function LiveView({ route }: { route: Route }) {
                   build #{bid}{commit ? ` · ${commit.slice(0, 7)}` : ""}{b?.web?.source?.dirty ? " (uncommitted changes)" : ""} · {b?.web?.engine_version ? `Godot ${b.web.engine_version.split(".").slice(0, 2).join(".")}` : "Godot"} web
                 </small>
               </span>
-              <span className={`n-chip lv-status is-${!running ? "stopped" : bridge.ready ? "running" : "loading"}`} data-testid="live-status">
-                <span className={`n-dot is-${!running ? "muted" : bridge.ready ? "ok" : "warn"}`} />{status}
+              <button type="button" className={`n-chip lv-status is-${tone}`} data-testid="live-status" data-health={h}
+                aria-expanded={diagOpen} onClick={() => setDiagOpen(!diagOpen)} title="Runtime health: open the diagnostics">
+                <span className={`n-dot is-${tone}`} />{status}
                 {bridge.errors ? ` · ${bridge.errors} errors` : ""}
-              </span>
+              </button>
               {inputChip}
               <span className="lv-actions">
                 {data?.versions && data.versions.length > 1 ? (
@@ -259,9 +276,10 @@ export function LiveView({ route }: { route: Route }) {
             </>
           ) : (
             <>
-              <span className={`n-chip lv-status is-${!running ? "stopped" : bridge.ready ? "running" : "loading"}`} data-testid="live-status">
-                <span className={`n-dot is-${!running ? "muted" : bridge.ready ? "ok" : "warn"}`} />{status}
-              </span>
+              <button type="button" className={`n-chip lv-status is-${tone}`} data-testid="live-status" data-health={h}
+                aria-expanded={diagOpen} onClick={() => setDiagOpen(!diagOpen)} title="Runtime health: open the diagnostics">
+                <span className={`n-dot is-${tone}`} />{status}{bridge.errors ? ` · ${bridge.errors}` : ""}
+              </button>
               {inputChip}
               <button type="button" className="n-btn is-sm is-ghost" aria-label="Full screen" onClick={() => void fullscreen()}><Maximize size={16} /></button>
               <button type="button" className="n-btn is-sm is-ghost" aria-label="Feedback" aria-pressed={panel} onClick={() => setPanel(!panel)}><Flag size={16} /></button>
@@ -269,9 +287,15 @@ export function LiveView({ route }: { route: Route }) {
           )}
         </header>
 
+        {diagOpen ? (
+          <DiagnosticsPanel diag={bridge.diag} health={h} verified={b?.web?.runtime ?? null} lastStateAt={bridge.lastStateAt}
+            onClose={() => setDiagOpen(false)}
+            onSend={() => { setFeedbackSeed(`Runtime errors seen in Live Game (build #${bid}):\n${report(bridge.diag)}`); setPanel(true); setDiagOpen(false); }} />
+        ) : null}
         {padSettings ? <PadSettingsPanel value={padCfg} onChange={updatePad} onClose={() => setPadSettings(false)} /> : null}
         {panel && b ? (
-          <FeedbackPanel bid={bid} live={data} last={bridge.last} call={bridge.call} ready={bridge.ready} onClose={() => setPanel(false)} />
+          <FeedbackPanel bid={bid} live={data} last={bridge.last} call={bridge.call} ready={bridge.ready} seed={feedbackSeed}
+            diag={bridge.diag} onClose={() => { setPanel(false); setFeedbackSeed(""); }} />
         ) : null}
       </div>
       {running && inputSeen === "no" ? (
@@ -285,6 +309,60 @@ export function LiveView({ route }: { route: Route }) {
         you click the game; a controller connected to this device works as in the game itself.
       </p>
     </div>
+  );
+}
+
+function DiagnosticsPanel({ diag, health: h, verified, lastStateAt, onClose, onSend }: {
+  diag: Diagnostics;
+  health: Health;
+  verified: XboxWebRuntime | null;
+  lastStateAt: number;
+  onClose: () => void;
+  onSend: () => void;
+}) {
+  const s = summary(diag);
+  const [open, setOpen] = useState<string>("");
+  const at = (ms: number | null) => (ms ? new Date(ms).toLocaleTimeString() : "—");
+  return (
+    <section className="lv-sheet lv-diag n-panel" aria-label="Runtime diagnostics" data-testid="live-diagnostics">
+      <div className="nova-sectiontitle"><h2>Runtime health</h2>
+        <button type="button" className="n-btn is-sm is-ghost" onClick={onClose} aria-label="Close diagnostics"><Close size={16} /></button></div>
+      <p className="ag-hint"><b>{HEALTH_LABEL[h]}</b> on this device. Running means the game is up; healthy means it reports state and
+        no errors. Last report from the game: {at(lastStateAt || null)}.</p>
+      <dl className="lv-diag-facts">
+        <div><dt>Errors</dt><dd data-testid="live-diag-errors">{s.errors}</dd></div>
+        <div><dt>Unique</dt><dd>{s.unique}</dd></div>
+        <div><dt>Rate (10 s)</dt><dd>{s.rate}/s</dd></div>
+        <div><dt>Warnings</dt><dd>{s.warnings}</dd></div>
+        <div><dt>Last error</dt><dd>{at(s.last)}</dd></div>
+        <div><dt>Sources</dt><dd>{Object.entries(s.bySource).map(([k, v]) => `${k} ${v}`).join(", ") || "—"}</dd></div>
+      </dl>
+      <p className="ag-hint" data-testid="live-diag-verified">
+        NOVA's sustained check of this build: {verified?.ran
+          ? `${verified.verdict || "?"} (${verified.errors?.total ?? 0} errors in ${verified.seconds ?? "?"} s, Chromium, software rendering)`
+          : "not run for this build (health not verified by NOVA)"}.
+      </p>
+      {s.list.length ? (
+        <ul className="lv-diag-list">
+          {s.list.slice(0, 30).map((g) => {
+            const key = `${g.level}|${g.sig}`;
+            return (
+              <li key={key} className={`is-${g.level}`}>
+                <button type="button" className="lv-diag-row" aria-expanded={open === key} onClick={() => setOpen(open === key ? "" : key)}>
+                  <b>×{g.count}</b><span className="n-chip is-sm">{g.source}</span><span className="lv-diag-sig">{g.sig}</span>
+                </button>
+                {open === key ? <pre className="lv-diag-text">{g.text}</pre> : null}
+              </li>
+            );
+          })}
+        </ul>
+      ) : <p className="ag-hint">No errors or warnings reported in this session.</p>}
+      <div className="lv-diag-actions">
+        <button type="button" className="n-btn is-sm is-primary" disabled={!s.list.length} onClick={onSend} data-testid="live-diag-send">
+          <Send size={16} /> Send these errors in a revision
+        </button>
+      </div>
+    </section>
   );
 }
 
@@ -314,17 +392,20 @@ function PadSettingsPanel({ value, onChange, onClose }: { value: PadSettings; on
   );
 }
 
-function FeedbackPanel({ bid, live, last, call, ready, onClose }: {
+function FeedbackPanel({ bid, live, last, call, ready, seed, diag, onClose }: {
   bid: number;
   live: XboxLive | null;
   last: GameState | null;
   call: <T>(cmd: string, ...args: unknown[]) => Promise<T>;
   ready: boolean;
+  seed?: string;
+  diag?: Diagnostics;
   onClose: () => void;
 }) {
   const [captures, setCaptures] = useState<Capture[]>([]);
   const [marks, setMarks] = useState<{ at: number; label: string }[]>([]);
-  const [text, setText] = useState("");
+  const [text, setText] = useState(seed || "");
+  useEffect(() => { if (seed) setText(seed); }, [seed]);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [sent, setSent] = useState("");
@@ -394,6 +475,7 @@ function FeedbackPanel({ bid, live, last, call, ready, onClose }: {
       runtime: "browser (web export of the same Godot project; not the Xbox)",
       marks, captures: captures.map((c, i) => ({ file: files[i].name, kind: c.kind, game_time_ms: c.at, bytes: c.blob.size })),
       observed: ev, // what the game and the page recorded; labelled as observed
+      diagnostics: diag ? summary(diag).list.slice(0, 40) : null, // every error/warning signature with its count
     };
     files.push(new File([JSON.stringify(evidence, null, 1)], `live-${bid}-evidence.json`, { type: "application/json" }));
     const ids: string[] = [];

@@ -9,6 +9,7 @@ const MAX_JSON := 6000
 
 var _t := 0.0
 var _on := false
+var _bad := RegEx.new()
 
 
 # Godot 3.6's web platform sends the Standard Gamepad's buttons 6 and 7 (LT, RT) to the engine as axes 6 and 7
@@ -23,6 +24,9 @@ func _ready():
 	pause_mode = PAUSE_MODE_PROCESS
 	_on = OS.has_feature("JavaScript")
 	set_process(_on)
+	# NaN/inf in a snapshot (e.g. a body's position) would make invalid JSON for the page: replaced by null and flagged,
+	# so nova-webcheck and Live Game report "invalid numbers" instead of the bridge throwing every half second.
+	_bad.compile("(?<=[:\\[,])\\s*-?(nan|inf)\\b")
 	if _on:
 		Input.add_joy_mapping(STANDARD_FIX, true)
 
@@ -41,6 +45,9 @@ func _process(delta):
 		"physics_ms": stepify(Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS) * 1000.0, 0.01),
 		"draw_calls": int(Performance.get_monitor(Performance.RENDER_DRAW_CALLS_IN_FRAME)),
 		"objects": int(Performance.get_monitor(Performance.OBJECT_COUNT)),
+		"nodes": int(Performance.get_monitor(Performance.OBJECT_NODE_COUNT)),
+		"orphans": int(Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)),
+		"physics_objects": int(Performance.get_monitor(Performance.PHYSICS_3D_ACTIVE_OBJECTS)),
 		"static_mb": stepify(Performance.get_monitor(Performance.MEMORY_STATIC) / 1048576.0, 0.1),
 		"scene": scene.filename if scene and scene.filename != "" else (scene.name if scene else ""),
 		"paused": tree.paused,
@@ -52,6 +59,9 @@ func _process(delta):
 		st.erase("probes")
 		st["probes_truncated"] = true
 		text = to_json(st)
+	if _bad.search(text):
+		text = _bad.sub(text, "null", true)
+		text = text.substr(0, text.length() - 1) + ",\"invalid_numbers\":true}"
 	JavaScript.eval("window.__novaLive && window.__novaLive.state(" + text + ")", true)
 
 

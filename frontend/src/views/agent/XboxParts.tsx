@@ -129,6 +129,13 @@ export function XboxCard({ taskId, running }: { taskId: number; running: boolean
         {b?.downloadable ? <a className="n-btn is-sm" href={api.xboxPackageUrl(b.id)} download={b.file}><Download size={16} /> Download package</a> : null}
       </div>
       {why ? <p className="ag-hint">{why}</p> : null}
+      {b?.web?.available ? (
+        <p className="ag-hint" data-testid="xbox-web-runtime">
+          Browser runtime health: {b.web.runtime?.ran
+            ? `${b.web.runtime.ok ? "passed" : "failed"} (${b.web.runtime.verdict || "?"}, ${b.web.runtime.errors?.total ?? 0} errors in ${b.web.runtime.seconds ?? "?"} s of NOVA's sustained check in Chromium)`
+            : "not verified for this build"}. Browser evidence only, not the console.
+        </p>
+      ) : null}
       {pendingJob ? <p className="ag-hint">{pendingJob.action} is waiting for the home relay ({pendingJob.status}).</p> : null}
       {lastShot ? (
         <figure className="xb-shot">

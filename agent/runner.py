@@ -1775,6 +1775,8 @@ def verify_task(tid, t, spec):
 
 
 XBOX_TOOL = os.environ.get("NOVA_XBOX", "nova-xbox")
+WEBCHECK = os.environ.get("NOVA_WEBCHECK", "nova-webcheck")
+WEBCHECK_TIMEOUT = 420
 ASSETS_TOOL = os.environ.get("NOVA_ASSETS", "nova-assets")
 MAX_XBOX_PACKAGE = 512 * 1024 * 1024
 MAX_XBOX_WEB = 256 * 1024 * 1024
@@ -1869,7 +1871,45 @@ def web_build(t, call, proj, outdir):
     facts["zip_bytes"] = os.path.getsize(zpath)
     t["xbox_web"] = os.path.realpath(zpath)
     save_state(t)
+    facts["runtime"] = web_runtime(t, proj, wdir, os.path.join(outdir, "webcheck"))
     return facts
+
+
+def web_runtime(t, proj, wdir, outdir):
+    """Sustained runtime check of the real browser build (docs/RUNTIME-INTEGRITY.md): nova-webcheck serves it like Live
+    Game (sandboxed frame), plays menu idle, gameplay, pause, background and controller reconnect for a while, and
+    reports errors by signature, rates, the game's own telemetry and a verdict. A game that starts is not a healthy
+    game: recurring errors block acceptance. Chromium with software rendering; never evidence about the console."""
+    tool = shutil.which(WEBCHECK) or (WEBCHECK if os.path.isfile(WEBCHECK) else "")
+    exe = browser_exe()
+    if not tool or not exe:
+        return {"ran": False, "unavailable": True,
+                "detail": "nova-webcheck or a browser is not installed in this agent image: browser runtime health unverified"}
+    cfg = {}
+    try:
+        with open(os.path.join(proj, "nova-xbox.json"), encoding="utf-8") as f:
+            cfg = (json.load(f).get("webcheck") or {}) if os.path.getsize(f.name) < 2_000_000 else {}
+    except (OSError, ValueError, AttributeError):
+        cfg = {}
+    opts = {"dir": wdir, "outdir": outdir, "exe": exe, "video": True,
+            "idle_s": min(120, max(5, int(cfg.get("idle_s") or 20))), "play_s": min(240, max(10, int(cfg.get("play_s") or 30)))}
+    if isinstance(cfg.get("script"), list):
+        opts["script"] = cfg["script"][:200]
+    env = dict(os.environ, NODE_PATH=node_path(), TMPDIR=task_tmp(t))
+    try:
+        r = subprocess.run([tool, json.dumps(opts)], env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                           timeout=WEBCHECK_TIMEOUT, start_new_session=True)
+        data = json.loads(r.stdout.decode(errors="replace") or "{}")
+    except subprocess.TimeoutExpired:
+        return {"ran": True, "ok": False, "verdict": "unresponsive", "problems": [f"nova-webcheck timed out after {WEBCHECK_TIMEOUT}s"]}
+    except (OSError, ValueError) as e:
+        return {"ran": False, "unavailable": True, "detail": f"nova-webcheck failed: {type(e).__name__}: {str(e)[:300]}"}
+    keep = ("ok", "ran", "verdict", "detail", "error", "script", "idle_s", "play_s", "boot_s", "seconds", "errors",
+            "signatures", "phases", "telemetry", "problems", "warnings", "limitations", "bridge_counter", "frame_errors")
+    out = {k: data.get(k) for k in keep if k in data}
+    out["signatures"] = [{k: g.get(k) for k in ("signature", "level", "source", "count", "rate_per_s", "first_s", "last_s",
+                                                  "phases", "example")} for g in (data.get("signatures") or [])[:15]]
+    return out
 
 
 def asset_facts(proj, env):
