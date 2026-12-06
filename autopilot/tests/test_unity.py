@@ -315,10 +315,17 @@ class CI:
 def unity_rig(agents, monkeypatch):
     """An AgentManager whose GitHub also answers the Actions API and whose workspace accepts CI builds."""
     uploads: dict = {}
+    lazy: dict = {"files": None, "blobs": {}, "fetched": [], "queries": []}
     real_runner = test_agent.FakeRunner.handler
 
     def runner_handler(self, req):
         p = req.url.path
+        if p.endswith("/files") and lazy["files"] is not None:
+            lazy["queries"].append(req.url.params.get("lazy"))
+            return httpx.Response(200, json={"files": lazy["files"]})
+        if p.endswith("/blob"):
+            lazy["fetched"].append(req.url.params.get("path"))
+            return httpx.Response(200, content=lazy["blobs"][req.url.params.get("path")])
         if req.method == "PUT" and p.endswith(("/xbox-web", "/xbox-package")):
             body = req.content
             uploads[p.rsplit("/", 1)[1]] = body
@@ -340,6 +347,7 @@ def unity_rig(agents, monkeypatch):
         monkeypatch.setattr(mgr, "task", lambda tid: dict(task) if tid == 5 else None)
         return ctrl, mgr, gh, admin
     build.uploads = uploads
+    build.lazy = lazy
     return build
 
 
@@ -486,3 +494,78 @@ def test_unity_skill_is_offered_only_for_unity_work():
     assert "nova-unity-game" in blob
     assert (ROOT / "agent" / "skills" / "nova-unity-game" / "SKILL.md").is_file()
     assert len((ROOT / "agent" / "skills" / "nova-unity-game" / "SKILL.md").read_text()) < 9000
+
+
+# ── large Unity assets: listed lazily by the workspace, uploaded to GitHub one file at a time ──────────────────────────
+def test_runner_lists_large_files_lazily_and_serves_only_changed_ones(tmp_path):
+    """Owner report 2026-12-06: "changed file too large to publish: Assets/Resources/ALS/Models/Mannequin_UAL1.fbx"."""
+    spec = importlib.util.spec_from_file_location("agent_runner_lazy", ROOT / "agent" / "runner.py")
+    runner = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(runner)
+    repo = tmp_path / "repo"
+    (repo / "Assets").mkdir(parents=True)
+    (repo / "README.md").write_text("game")
+    (repo / "secret.txt").write_text("unchanged")
+    g = lambda *a: runner.git(str(repo), *a)              # noqa: E731
+    g("init", "-q", "-b", "main")
+    g("-c", "user.email=t@t", "-c", "user.name=t", "add", "-A")
+    g("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "clone")
+    runner.base(str(repo))
+    big = os.urandom(runner.MAX_FILE + 1024)
+    (repo / "Assets" / "Mannequin_UAL1.fbx").write_bytes(big)
+    (repo / "Assets" / "Player.cs").write_text("class Player {}")
+    (repo / "README.md").unlink()
+    g("add", "-A")
+    with pytest.raises(RuntimeError, match="too large"):
+        runner.changed_files(str(repo))                   # the old, all-inline list keeps its limits
+    files = {f["path"]: f for f in runner.changed_files(str(repo), lazy=True)}
+    assert files["README.md"] == {"path": "README.md", "deleted": True}
+    assert base64.b64decode(files["Assets/Player.cs"]["content_b64"]) == b"class Player {}"
+    assert files["Assets/Mannequin_UAL1.fbx"] == {"path": "Assets/Mannequin_UAL1.fbx", "mode": "100644",
+                                                  "size": len(big), "fetch": True}
+    assert runner.changed_blob(str(repo), "Assets/Mannequin_UAL1.fbx") == big
+    for bad in ("secret.txt", "../repo/secret.txt", "/etc/passwd", "Assets/../secret.txt", ".git/config"):
+        assert runner.changed_blob(str(repo), bad) is None
+    huge = repo / "Assets" / "Huge.bin"
+    with open(huge, "wb") as f:
+        f.truncate(runner.LAZY_MAX_FILE + 1)
+    g("add", "-A")
+    with pytest.raises(RuntimeError, match="Git LFS"):
+        runner.changed_files(str(repo), lazy=True)
+
+
+@pytest.mark.asyncio
+async def test_large_files_reach_github_one_at_a_time(unity_rig):
+    ci = CI(secrets_present=SECRETS)
+    ctrl, mgr, gh, admin = unity_rig(ci)
+    big = os.urandom(3 * 1024 * 1024)
+    unity_rig.lazy["files"] = [
+        {"path": "Assets/Game/Player.cs", "mode": "100644", "content_b64": base64.b64encode(b"class P {}").decode()},
+        {"path": "Assets/Resources/ALS/Models/Mannequin_UAL1.fbx", "mode": "100644", "size": len(big), "fetch": True}]
+    unity_rig.lazy["blobs"] = {"Assets/Resources/ALS/Models/Mannequin_UAL1.fbx": big}
+    xf = await mgr.unity.facts(5, static_ok(), "web")
+    assert xf["ci"]["ran"] and unity_rig.lazy["queries"] == ["1"]
+    assert unity_rig.lazy["fetched"] == ["Assets/Resources/ALS/Models/Mannequin_UAL1.fbx"]
+    blobs = [c[2] for c in gh.calls if c[1].endswith("/git/blobs")]
+    assert [base64.b64decode(b["content"]) for b in blobs] == [b"class P {}", big]
+    assert sum(1 for c in gh.calls if c[1].endswith("/git/commits")) == 1     # uploaded once, then the branch moved
+    unity_rig.lazy["blobs"] = {"Assets/Resources/ALS/Models/Mannequin_UAL1.fbx": big[:-1]}   # changed meanwhile
+    xf = await mgr.unity.facts(5, static_ok(), "web")
+    assert xf["ci"]["ran"] is False and "changed while it was being published" in xf["ci"]["reason"]
+
+
+def test_unity_games_are_not_asked_for_a_preview_page():
+    """Owner report 2026-12-06: "Page in a real browser: missing" on a Unity game. Its WebGL template is a web file,
+    but the browser evidence is the CI build played by nova-webcheck, not a preview page."""
+    xf = static_ok()
+    xf.update(ci={"ran": True, "mode": "web", "jobs": [{"name": "test", "conclusion": "success"},
+                                                       {"name": "web", "conclusion": "success"}]},
+              tests={"ran": True, "ok": True, "passed": 3, "total": 3, "modes": ["editmode", "playmode"]},
+              web={"ok": True, "files": 6, "bytes": 1, "runtime": {"ran": True, "ok": True, "verdict": "healthy",
+                                                                   "errors": {"total": 0}, "phases": []}})
+    facts = {"changed": ["game/Assets/WebGLTemplates/Nova/index.html", "game/Assets/Game/Player.cs"], "xbox": xf}
+    v = qa.judge({"criteria": [], "needs": {"browser": True}}, {}, facts, "done", xbox=True)
+    ids = {c["id"]: c["status"] for c in v["checks"]}
+    assert "browser" not in ids and ids["unity_web_build"] == "passed" and ids["web_runtime_health"] == "passed"
+    godot = dict(facts, xbox={"ran": True, "engine": "godot3"})
+    assert "browser" in {c["id"] for c in qa.judge({"criteria": [], "needs": {}}, {}, godot, "done", xbox=True)["checks"]}

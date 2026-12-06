@@ -434,6 +434,10 @@ def judge(checklist: dict, claims: dict, facts: dict, claim: str, tools: bool = 
             checks.append(_check("tests", "Project tests (run by NOVA)", "skipped", tests.get("reason", ""), mandatory=False))
 
     browser_needed = (bool(needs.get("browser")) and not xbox) or web_changed
+    if xbox and (facts.get("xbox") or {}).get("engine") == "unity6":
+        # A Unity project carries NOVA's WebGL template (index.html, nova-live.js), but it has no page to preview: its
+        # browser build comes from GitHub Actions and nova-webcheck plays it (unity_web_build, web_runtime_health).
+        browser_needed = False
     if xbox:
         checks.extend(_xbox_checks(facts.get("xbox")))
     br = facts.get("browser")

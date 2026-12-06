@@ -85,6 +85,8 @@ The two game-ci versions are the last Docker-based releases. Newer ones download
    the workspace. `app/xbox.py` re-signs it with NOVA's certificate (openappx), and the relay deploys it like any other
    build.
 
+Large projects (models, textures, thousands of `.meta` files): the workspace lists the change set lazily (`GET /tasks/{id}/files?lazy=1`). Files up to 1 MB come inline; larger ones are fetched one at a time (`/blob`) and sent to GitHub as streamed blobs. Limits: 50 MB per file (bigger needs Git LFS), 1.5 GB and 20,000 files in total. Publish uses the same path (owner report 2026-12-06: `Mannequin_UAL1.fbx` exceeded the old 5 MB limit). A Unity game needs no preview page: its browser evidence is the CI WebGL build played by nova-webcheck.
+
 Nothing is merged or published by this flow. `nova-ci/*` branches are scratch branches; the owner's normal Publish is
 unchanged.
 
