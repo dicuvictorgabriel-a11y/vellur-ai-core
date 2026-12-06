@@ -610,6 +610,14 @@ export interface XboxJob {
   detail: string;
   log: string;
   screenshot: boolean;
+  /** Read-only capability probe (relay 1.2.0+): what the console's Device Portal answered, measured on it. */
+  probe?: XboxProbe | null;
+}
+
+export interface XboxProbe {
+  endpoints: { path: string; ok: boolean; status: number | null; ms: number; bytes: number; facts: Record<string, unknown> | null; error: string }[];
+  screenshots: { ms?: number; bytes?: number; error?: string }[];
+  screenshot_fps: number;
 }
 
 export interface XboxBuild {
@@ -627,6 +635,37 @@ export interface XboxBuild {
   file: string;
   facts: { tests?: { ok?: boolean; passed?: number; total?: number }; build?: Record<string, unknown>; project?: string };
   jobs: XboxJob[];
+  web?: XboxWeb;
+}
+
+/** Live Game Studio: the browser build of the same Godot project (never evidence about the console). */
+export interface XboxWeb {
+  available: boolean;
+  ok?: boolean;
+  error?: string;
+  engine_version?: string;
+  version?: string;
+  source?: { commit?: string; dirty?: boolean | null };
+  bytes?: number;
+  seconds?: number;
+  note?: string;
+}
+
+export interface XboxLiveVersion {
+  id: number;
+  task_id: number;
+  version: string;
+  created: number;
+  commit: string;
+  ready: boolean;
+}
+
+export interface XboxLive {
+  build: XboxBuild;
+  versions: XboxLiveVersion[];
+  latest: number | null;
+  ticket_id: number | null;
+  note: string;
 }
 
 export interface XboxRelay {
@@ -681,6 +720,7 @@ export interface XboxStatus {
   /** Set when the console's Device Portal certificate changed: the owner can approve the new one from here. */
   certificate_trust?: { fingerprint: string; possible: boolean; reason: string } | null;
   builds?: XboxBuild[];
+  probe?: XboxJob | null;
 }
 
 export interface XboxTaskState {

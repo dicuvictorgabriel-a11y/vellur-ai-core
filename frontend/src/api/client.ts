@@ -28,6 +28,7 @@ import type {
   AgentToolsState,
   TaskEvidence,
   XboxBuild,
+  XboxLive,
   XboxJob,
   XboxStatus,
   EngineRegistry,
@@ -188,6 +189,7 @@ export const api = {
   xboxPairing: () => request<{ code: string; expires: number }>("xbox/pairing", { method: "POST", body: "{}" }),
   xboxRevoke: (id: number) => request<{ ok: boolean }>(`xbox/relays/${id}`, { method: "DELETE" }),
   xboxDiagnose: () => request<XboxJob>("xbox/diagnose", { method: "POST", body: "{}" }),
+  xboxProbe: () => request<XboxJob>("xbox/probe", { method: "POST", body: "{}" }),
   xboxTrustCertificate: (fingerprint: string) =>
     request<XboxJob>("xbox/console/trust-certificate", { method: "POST", body: JSON.stringify({ fingerprint }) }),
   xboxTask: (tid: number) => request<XboxTaskState>(`xbox/tasks/${tid}`),
@@ -197,6 +199,8 @@ export const api = {
     request<XboxJob>(`xbox/builds/${bid}/actions`, { method: "POST", body: JSON.stringify({ action }) }),
   xboxConfirm: (bid: number, stage: string, ok: boolean, note = "") =>
     request<XboxBuild>(`xbox/builds/${bid}/confirm`, { method: "POST", body: JSON.stringify({ stage, ok, note }) }),
+  xboxLive: (bid: number) => request<XboxLive>(`xbox/builds/${bid}/live`),
+  xboxLiveLink: (bid: number) => request<{ url: string; expires_in: number }>(`xbox/builds/${bid}/live-link`, { method: "POST", body: "{}" }),
   xboxPackageUrl: (bid: number) => `${API_BASE}xbox/builds/${bid}/package`,
   xboxShotUrl: (jid: number) => `${API_BASE}xbox/jobs/${jid}/screenshot`,
   billing: (refresh = false) => request<BillingOverview>(`billing${refresh ? "?refresh=true" : ""}`),

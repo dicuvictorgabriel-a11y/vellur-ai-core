@@ -799,3 +799,87 @@
 .xb-fingerprint { display: grid; gap: 4px; margin: 0; }
 .xb-fingerprint span { font-size: 0.75rem; color: var(--cds-text-secondary); }
 .xb-fingerprint code { font-family: var(--cds-code-01-font-family, ui-monospace, monospace); font-size: 0.8125rem; overflow-wrap: anywhere; color: var(--cds-text-primary); }
+
+/* ── Live Game Studio (views/LiveView.tsx, docs/LIVE-GAME-STUDIO.md): the game is the main element ─────────────── */
+.lv-page { display: grid; gap: 8px; }
+.lv-stage { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.lv-stage.has-panel { grid-template-columns: minmax(0, 1fr) minmax(280px, 360px); }
+.lv-stage:fullscreen { background: #000; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+.lv-screen { position: relative; grid-column: 1; grid-row: 2; aspect-ratio: 16 / 9; max-block-size: calc(100dvh - 12rem);
+  inline-size: 100%; border-radius: var(--n-r-md); overflow: hidden; background: #000; touch-action: none; }
+.lv-stage:fullscreen .lv-screen { max-block-size: 100dvh; block-size: 100%; border-radius: 0; aspect-ratio: auto; }
+.lv-frame { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; border: 0; background: #000; }
+.lv-idle { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 12px; color: var(--n-ink-2);
+  text-align: center; padding: 16px; }
+.lv-bar { grid-column: 1; grid-row: 1; z-index: 3; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 8px; }
+.lv-bar.is-collapsed { justify-self: start; }
+/* full screen: the picture fills the screen and the bar floats over it (collapse it with the chevron) */
+.lv-stage:fullscreen { grid-template-rows: minmax(0, 1fr); }
+.lv-stage:fullscreen .lv-screen { grid-row: 1; }
+.lv-stage:fullscreen .lv-bar { grid-row: 1; align-self: start; margin: 8px; }
+.lv-title { display: grid; line-height: 1.2; margin-inline-end: auto; min-inline-size: 0; }
+.lv-title small { color: var(--n-ink-2); font-size: 0.75rem; overflow-wrap: anywhere; }
+.lv-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.lv-actions .n-btn[aria-pressed="true"] { border-color: var(--n-accent-line); background: var(--n-accent-wash); color: var(--n-ink); }
+.lv-volume { display: inline-flex; align-items: center; gap: 4px; color: var(--n-ink-2); }
+.lv-volume input { inline-size: 84px; accent-color: var(--n-accent); }
+.lv-newer { position: absolute; inset-block-end: 12px; inset-inline-start: 50%; transform: translateX(-50%); z-index: 3; cursor: pointer; }
+.lv-panel { grid-column: 2; grid-row: 1 / span 2; display: grid; align-content: start; gap: 10px; padding: 12px; max-block-size: calc(100dvh - 8rem); overflow: auto; }
+.lv-capture { display: flex; flex-wrap: wrap; gap: 6px; }
+.lv-captures { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; font-size: 0.82rem; }
+.lv-captures li { display: flex; align-items: center; gap: 6px; }
+.lv-captures li .n-btn { margin-inline-start: auto; }
+.lv-text { inline-size: 100%; resize: vertical; }
+.lv-sheet { position: absolute; z-index: 4; inset-block-start: 8px; inset-inline-end: 8px; inline-size: min(320px, calc(100% - 16px));
+  display: grid; gap: 10px; padding: 12px; }
+.lv-setting { display: grid; gap: 4px; font-size: 0.82rem; color: var(--n-ink-2); }
+.lv-setting input { accent-color: var(--n-accent); }
+.lv-note { margin: 0; color: var(--n-ink-2); font-size: 0.78rem; }
+@media (max-width: 900px) {
+  .lv-stage.has-panel { grid-template-columns: minmax(0, 1fr); }
+  .lv-panel { grid-column: 1; grid-row: auto; max-block-size: none; }
+  .lv-screen { max-block-size: none; }
+  .lv-bar .lv-volume input { inline-size: 64px; }
+}
+@media (orientation: portrait) and (max-width: 700px) {
+  /* the game letterboxes inside; the touch controller gets room around the picture; the tab bar stays clear */
+  .lv-screen { aspect-ratio: auto; block-size: calc(100dvh - 16.5rem - env(safe-area-inset-bottom)); max-block-size: none; }
+}
+@media (orientation: landscape) and (max-height: 500px) {
+  .lv-screen { max-block-size: calc(100dvh - 10.5rem); }
+}
+
+/* touch controller: sits over the picture, only its controls take touches; sized from the picture (container units) */
+.lv-screen { container-type: size; }
+.lv-pad { --lv-scale: 1; --lv-u: calc(clamp(30px, min(10.5cqh, 9cqw), 66px) * var(--lv-scale)); --lv-gap: calc(var(--lv-u) * 0.18);
+  position: absolute; inset: 0; z-index: 2; pointer-events: none; user-select: none; -webkit-user-select: none; touch-action: none; }
+.lv-pad button, .lv-pad [role="slider"] { pointer-events: auto; touch-action: none; -webkit-tap-highlight-color: transparent; }
+.lv-btn { inline-size: calc(var(--lv-u) * 0.78); block-size: calc(var(--lv-u) * 0.78); border-radius: 50%; border: 1px solid rgb(255 255 255 / 0.35);
+  background: rgb(20 20 24 / 0.55); color: #fff; font: 600 calc(var(--lv-u) * 0.24)/1 var(--n-font); display: grid; place-items: center; padding: 0; }
+.lv-btn.is-on { background: rgb(255 255 255 / 0.85); color: #111; }
+.lv-btn.is-small { inline-size: calc(var(--lv-u) * 0.8); block-size: calc(var(--lv-u) * 0.45); border-radius: 999px; font-size: calc(var(--lv-u) * 0.2); }
+.lv-btn.is-bumper { inline-size: calc(var(--lv-u) * 1.4); block-size: calc(var(--lv-u) * 0.55); border-radius: 12px; }
+.lv-btn.is-a.is-on { background: var(--cds-support-success); } .lv-btn.is-b.is-on { background: var(--cds-support-error); }
+.lv-btn.is-x.is-on { background: var(--cds-support-info); } .lv-btn.is-y.is-on { background: var(--cds-support-warning); }
+.lv-cluster { position: absolute; inset-block-end: var(--lv-gap); display: grid; gap: var(--lv-gap); align-items: end; justify-items: center; }
+.lv-cluster.is-move { inset-inline-start: var(--lv-gap); grid-template-areas: "ls dpad" "stick dpad"; }
+.lv-cluster.is-act { inset-inline-end: var(--lv-gap); grid-template-areas: "rs face" "stick face"; }
+.lv-pad.is-swapped .lv-cluster.is-move { inset-inline-start: auto; inset-inline-end: var(--lv-gap); grid-template-areas: "dpad ls" "dpad stick"; }
+.lv-pad.is-swapped .lv-cluster.is-act { inset-inline-end: auto; inset-inline-start: var(--lv-gap); grid-template-areas: "face rs" "face stick"; }
+.lv-cluster .is-ls { grid-area: ls; } .lv-cluster .is-rs { grid-area: rs; }
+.lv-stick { grid-area: stick; position: relative; inline-size: calc(var(--lv-u) * 2); block-size: calc(var(--lv-u) * 2); border-radius: 50%;
+  border: 1px solid rgb(255 255 255 / 0.3); background: rgb(20 20 24 / 0.4); }
+.lv-knob { position: absolute; inset: 27%; border-radius: 50%; background: rgb(255 255 255 / 0.55); pointer-events: none; }
+.lv-dpad { grid-area: dpad; display: grid; grid-template-areas: ". up ." "left . right" ". down ."; gap: 2px; }
+.lv-dpad .lv-btn { inline-size: calc(var(--lv-u) * 0.6); block-size: calc(var(--lv-u) * 0.6); border-radius: 8px; font-size: calc(var(--lv-u) * 0.16); }
+.lv-dpad .is-up { grid-area: up; } .lv-dpad .is-down { grid-area: down; } .lv-dpad .is-left { grid-area: left; } .lv-dpad .is-right { grid-area: right; }
+.lv-face { grid-area: face; display: grid; grid-template-areas: ". y ." "x . b" ". a ."; gap: 2px; }
+.lv-face .is-y { grid-area: y; } .lv-face .is-x { grid-area: x; } .lv-face .is-b { grid-area: b; } .lv-face .is-a { grid-area: a; }
+.lv-shoulders { position: absolute; inset-block-start: var(--lv-gap); display: flex; gap: var(--lv-gap); align-items: flex-start; }
+.lv-shoulders.is-left { inset-inline-start: var(--lv-gap); }
+.lv-shoulders.is-right { inset-inline-end: var(--lv-gap); }
+.lv-trigger { position: relative; inline-size: calc(var(--lv-u) * 0.9); block-size: calc(var(--lv-u) * 1.4); border-radius: 12px;
+  border: 1px solid rgb(255 255 255 / 0.35); background: rgb(20 20 24 / 0.5); overflow: hidden; color: #fff; display: grid; place-items: center; }
+.lv-trigger b { position: relative; font: 600 calc(var(--lv-u) * 0.22)/1 var(--n-font); }
+.lv-fill { position: absolute; inset-inline: 0; inset-block-start: 0; background: rgb(255 255 255 / 0.55); pointer-events: none; }
+.lv-center { position: absolute; inset-block-start: var(--lv-gap); inset-inline-start: 50%; transform: translateX(-50%); display: flex; gap: var(--lv-gap); }

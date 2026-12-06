@@ -13,11 +13,13 @@ import hashlib
 import json
 import os
 import secrets
+import shutil
 import struct
 import sys
 import tempfile
 import time
 import zlib
+from pathlib import Path
 
 import httpx
 
@@ -247,7 +249,7 @@ def demo_github(req: httpx.Request) -> httpx.Response:
     return httpx.Response(403)
 
 
-def seed_demo_xbox(db) -> None:
+def seed_demo_xbox(db, data_dir: str) -> None:
     """A demo native Xbox request with one build, so the Xbox card and console page can be looked at (simulated data:
     no console, no relay, no package file)."""
     now = time.time()
@@ -272,6 +274,17 @@ def seed_demo_xbox(db) -> None:
                            ("launch", "started; the game's process is running (simulated)")):
         db.x("INSERT INTO xbox_jobs(build_id,action,status,created,claimed,finished,result) VALUES(?,?,?,?,?,?,?)",
              (bid, action, "done", now, now, now, json.dumps({"ok": True, "detail": detail})))
+    # Live Game Studio: a second build with a browser version (a stub page standing in for the Godot web export).
+    web = json.dumps({"tests": {"ok": True, "passed": 32, "total": 32}, "web": {
+        "ok": True, "engine_version": "3.6.stable.official.de2f0f147", "version": "1.0.0", "unpacked": True,
+        "source": {"commit": "0c7fbd3" + "0" * 33, "dirty": False}, "note": "preview stub standing in for the web export"}})
+    wid = db.x("INSERT INTO xbox_builds(task_id,run,created,identity,name,version,stages,facts,package,sha256,size) "
+               "VALUES(?,?,?,?,?,?,?,?,?,?,?)", (tid, 1, now + 1, "Nova.FirstContact", "FirstContact", "1.0.0.4", json.dumps(st),
+                                               web, "", "0" * 64, 0)).lastrowid
+    wdir = Path(data_dir) / "xbox" / "builds" / str(wid) / "web"
+    wdir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(Path(ROOT) / "dev" / "live-demo" / "index.html", wdir / "index.html")
+    shutil.copy2(Path(ROOT) / "agent" / "xbox" / "engines" / "godot3" / "live" / "nova-live.js", wdir / "nova-live.js")
     db.kv_set("xbox_console", {"host": "192.168.1.134", "port": 11443, "name": "XBOX", "pin_sha256": ""})
     db.x("INSERT INTO xbox_relays(name,token_hash,created,last_seen,info) VALUES(?,?,?,?,?)",
          ("Demo relay (simulated)", "demo-" + secrets.token_hex(8), now, now + 10 ** 7,
@@ -295,7 +308,7 @@ async def main() -> None:
         Auth(ctrl.db).set_password(os.environ.get("PREVIEW_AUTH_PASSWORD") or "preview-temporary-password", True)
     admin_app = build_admin(ctrl, router=router, agent=manager)
     seed_demo_image(admin_app, ctrl.db, cid, tid)
-    seed_demo_xbox(ctrl.db)
+    seed_demo_xbox(ctrl.db, ctrl.env.data_dir)
     app = admin_app if real_auth else AsOwner(admin_app)
     port = int(os.environ.get("PORT", "4173"))
     await uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning")).serve()

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { InlineNotification } from "@carbon/react";
 import { Download, Renew } from "@carbon/icons-react";
 import { API_BASE, api } from "../api/client";
-import type { EngineLevel, EngineRegistry, XboxStatus } from "../api/types";
+import type { EngineLevel, EngineRegistry, XboxJob, XboxStatus } from "../api/types";
 import { LoadError, Loading, PageHeader } from "../components/Ui";
 import { useAsync } from "../hooks";
 import { dateTime, errorMessage, timeAgo } from "../utils";
@@ -107,7 +107,12 @@ function Body({ s, reload }: { s: XboxStatus; reload: () => void }) {
           <button type="button" className="n-btn is-sm" disabled={!!busy || !s.console.host || !s.relays.length} onClick={() => run("diag", () => api.xboxDiagnose())}>
             Run diagnosis on the relay
           </button>
+          <button type="button" className="n-btn is-sm" disabled={!!busy || !s.console.host || !s.relays.length} onClick={() => run("probe", () => api.xboxProbe())}
+            data-testid="xbox-probe">
+            Measure console capabilities
+          </button>
         </div>
+        {s.probe ? <ProbeResult job={s.probe} /> : null}
         <p className="ag-hint">Retail Mode or a console that is off looks the same from outside: the Device Portal does not answer. NOVA never switches console modes; open Dev Home on the console when Developer Mode is needed.</p>
       </section>
 
@@ -228,5 +233,29 @@ function Engines() {
         <ul className="xb-risks">{r.evaluated.map((x) => <li key={x.id}><b>{x.name}</b> ({x.licence}): {x.verdict}. {x.reason}.</li>)}</ul>
       </details>
     </section>
+  );
+}
+
+/** What the console answered to the read-only probe (Live Game Studio, Xbox-first investigation). Measured facts only. */
+function ProbeResult({ job }: { job: XboxJob }) {
+  const p = job.probe;
+  return (
+    <details className="ws-details" data-testid="xbox-probe-result" open={!!p}>
+      <summary>Capability probe · {job.status}{job.finished ? ` · ${dateTime(job.finished)}` : ""}{job.detail ? ` — ${job.detail}` : ""}</summary>
+      {p ? (
+        <>
+          <p className="ag-hint">Device Portal screenshots: {p.screenshot_fps ? `${p.screenshot_fps} per second` : "none succeeded"} (still pictures, not a video
+            stream). Every request was a read (GET); nothing was changed on the console.</p>
+          <ul className="xb-jobs">
+            {p.endpoints.map((e) => (
+              <li key={e.path}>
+                <span className={`n-dot is-${e.ok ? "ok" : "bad"}`} /> <code>{e.path}</code> {e.status ?? "no answer"} · {e.ms} ms
+                {e.facts ? ` · ${Object.entries(e.facts).map(([k, v]) => `${k}: ${String(v)}`).join(", ")}` : ""}{e.error ? ` — ${e.error}` : ""}
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : <p className="ag-hint">{job.status === "failed" ? "The probe did not run." : "Waiting for the home relay (version 1.2.0 or newer)."}</p>}
+    </details>
   );
 }
