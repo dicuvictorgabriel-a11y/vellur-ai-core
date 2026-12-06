@@ -138,8 +138,12 @@ def workflow(project: str) -> str:
     lin, win = p["runners"]["linux"], p["runners"]["windows"]
     proj = project
     pre = "" if proj == "." else proj + "/"
-    cache = (f"key: Library-{{0}}-${{{{ hashFiles('{pre}Packages/manifest.json', '{pre}Packages/packages-lock.json', "
-             f"'{pre}ProjectSettings/ProjectVersion.txt') }}}}")
+    hashed = (f"hashFiles('{pre}Packages/manifest.json', '{pre}Packages/packages-lock.json', "
+              f"'{pre}ProjectSettings/ProjectVersion.txt')")
+
+    def cache_key(target):      # a GitHub expression: it must reach the file as ${{ … }}
+        return "key: Library-" + target + "-${{ " + hashed + " }}"
+
     web_src = "build/WebGL/web"
     return f"""# NOVA Unity build ({p['editor']['stream']}, {p['editor']['version']}). Written by `nova-unity` (docs/UNITY.md in
 # NOVA's repository); `nova-unity check` expects exactly this file, so change pins in NOVA, not here.
@@ -192,7 +196,7 @@ jobs:
       - uses: {a['cache']}
         with:
           path: {pre}Library
-          {cache.format('test')}
+          {cache_key('test')}
           restore-keys: Library-test-
       - uses: {a['test_runner']}
         with:
@@ -220,7 +224,7 @@ jobs:
       - uses: {a['cache']}
         with:
           path: {pre}Library
-          {cache.format('WebGL')}
+          {cache_key('WebGL')}
           restore-keys: Library-WebGL-
       - uses: {a['builder']}
         with:
@@ -261,7 +265,7 @@ jobs:
       - uses: {a['cache']}
         with:
           path: {pre}Library
-          {cache.format('WSAPlayer')}
+          {cache_key('WSAPlayer')}
           restore-keys: Library-WSAPlayer-
       - uses: {a['builder']}
         with:
