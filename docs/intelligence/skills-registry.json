@@ -83,6 +83,16 @@
       "notes": "lib/assets.gd, lib/grid_nav.gd and lib/fx.gd are plain Godot 3 GDScript checked headless by NOVA's tests; the gameplay catalog and lessons (app/intelligence/gamecraft.json) are added to the prompt by app/gamecraft.py."
     },
     {
+      "id": "nova-unity-game",
+      "category": "game development",
+      "source": {"repo": "this repository", "path": "agent/skills/nova-unity-game", "license": "same as NOVA"},
+      "integration": "NOVA skill: Unity 6.3 LTS Xbox games with nova-unity (init/adopt/check), code-built worlds, Input System, NovaProbe state, tests that game-ci runs; Unity itself runs only in the project's GitHub Actions",
+      "listing_chars": 240,
+      "activation": "native Xbox game requests (class xbox_game) whose text names Unity (workflow.json contextual_skills)",
+      "conflicts": [],
+      "notes": "Pins in agent/unity/unity.json, API rules in agent/unity/rules.json; app/unity.py runs the CI and feeds compiler errors back. docs/UNITY.md."
+    },
+    {
       "id": "nova-game-feel",
       "category": "game development",
       "source": {"repo": "this repository", "path": "agent/skills/nova-game-feel", "license": "same as NOVA"},

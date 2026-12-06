@@ -24,7 +24,11 @@
       "template": "proving-ground",
       "project": "nova-xbox.json with \"engine\": \"godot3\" and a Godot 3 project folder (GDScript; GDNative C for hot code)",
       "pins": "agent/xbox/engines/godot3/engine.json (editor SHA-512, UWP template SHA-256)",
-      "package": {"application_id": "App", "framework_dependency": "Microsoft.VCLibs.140.00", "graphics": "ANGLE (GLES3 on Direct3D 11), GLES2 fallback"},
+      "package": {
+        "application_id": "App",
+        "framework_dependency": "Microsoft.VCLibs.140.00",
+        "graphics": "ANGLE (GLES3 on Direct3D 11), GLES2 fallback"
+      },
       "risks": [
         "Microsoft.VCLibs.140.00 (UWP C++ runtime) must be present on the console; not yet observed on the owner's Xbox",
         "Godot 3.6's UWP template and ANGLE have not run on the owner's Xbox Series X yet",
@@ -32,37 +36,124 @@
         "UWP apps start as type App (shared resources) until switched to Game in Dev Home"
       ],
       "live_runtime": {
-        "mode": "web_export", "status": "build_verified",
+        "mode": "web_export",
+        "status": "build_verified",
         "how": "nova-xbox web: the same project exported with Godot 3.6's official webassembly_release template (pinned in engine.json), shipped with every Xbox build; tests/test_live.py drives it in headless Chromium (SwiftShader)",
-        "input": {"gamepad": "browser Gamepad API read by the engine (standard mapping; LT/RT fixed by the bridge)", "virtual_pad": "build_verified: sticks, analog triggers, 16 buttons, simultaneous presses, release on blur or hidden tab", "keyboard_mouse": "engine_feature: the engine's own web input once the frame has focus"},
-        "capture": {"screenshot": "build_verified", "rolling_clip_30s": "build_verified (video + game audio, WebM)", "manual_recording": "implemented", "state_snapshots": "build_verified (nova_state of the player and probes, twice a second)"},
-        "limits": ["WebGL 2 on the viewer's device: performance differs from the Xbox", "GDNative libraries do not run in the browser: the game's GDScript fallback runs there", "no threads in the web template", "never evidence about the console: kept apart from launched / hardware_verified"]
+        "input": {
+          "gamepad": "browser Gamepad API read by the engine (standard mapping; LT/RT fixed by the bridge)",
+          "virtual_pad": "build_verified: sticks, analog triggers, 16 buttons, simultaneous presses, release on blur or hidden tab",
+          "keyboard_mouse": "engine_feature: the engine's own web input once the frame has focus"
+        },
+        "capture": {
+          "screenshot": "build_verified",
+          "rolling_clip_30s": "build_verified (video + game audio, WebM)",
+          "manual_recording": "implemented",
+          "state_snapshots": "build_verified (nova_state of the player and probes, twice a second)"
+        },
+        "limits": [
+          "WebGL 2 on the viewer's device: performance differs from the Xbox",
+          "GDNative libraries do not run in the browser: the game's GDScript fallback runs there",
+          "no threads in the web template",
+          "never evidence about the console: kept apart from launched / hardware_verified"
+        ]
       },
       "capabilities": {
-        "imported_meshes": {"status": "build_verified", "how": "Godot glTF importer; PROVING GROUND's tests load the Kenney truck and check its mesh"},
-        "textures_materials": {"status": "build_verified", "how": "imported textures and SpatialMaterial; tests check the truck's albedo texture"},
-        "scene_management": {"status": "build_verified", "how": "scenes and instancing; the world is built and exercised headless"},
-        "lighting_shadows": {"status": "implemented", "how": "DirectionalLight with 4-split shadows, omni and spot lights, sky, fog, glow"},
-        "cameras": {"status": "implemented", "how": "chase, far and hood cameras with right-stick orbit"},
-        "skeletal_animation": {"status": "engine_feature", "how": "Skeleton + AnimationPlayer from glTF"},
-        "object_animation": {"status": "engine_feature", "how": "AnimationPlayer / Tween"},
-        "audio_playback": {"status": "implemented", "how": "Ogg Vorbis streams; XAudio2 output on UWP"},
-        "spatial_audio": {"status": "implemented", "how": "AudioStreamPlayer3D for engine, skid, impact and an ambient source"},
-        "collision": {"status": "build_verified", "how": "Bullet shapes, trimesh colliders for imported models; the wall impact test"},
-        "physics": {"status": "build_verified", "how": "Bullet rigid bodies and the raycast VehicleBody; the drive and steer tests"},
-        "soft_body": {"status": "engine_feature", "how": "Godot 3 SoftBody (Bullet); a genuine beam/node solver needs native code (GDNative), see the Rigs of Rods plan"},
-        "runtime_mesh_deformation": {"status": "build_verified", "how": "crash dents and repair in nova_native (C) with a GDScript fallback; tests compare both"},
-        "dynamic_vertex_buffers": {"status": "build_verified", "how": "the truck's surface is rebuilt every repair frame (vertices and normals)"},
-        "controller_input": {"status": "implemented", "how": "Windows.Gaming.Input through Godot's UWP joypad driver (__UWP_GAMEPAD__ mapping)"},
-        "vibration": {"status": "implemented", "how": "Input.start_joy_vibration → GamepadVibration"},
-        "terrain": {"status": "build_verified", "how": "procedural height field with trimesh collision; tests check it"},
-        "asset_packaging": {"status": "build_verified", "how": "the export imports and packs assets into game/.import; checked in the package"},
-        "save_data": {"status": "build_verified", "how": "user:// (the package's LocalState) JSON; tests write and read it"},
-        "native_code": {"status": "build_verified", "how": "GDNative C library: Linux .so loaded in tests, UWP DLL compiled and audited"},
-        "package_generation": {"status": "build_verified", "how": "Godot UWP export → NOVA layout and logos → openappx validate/pack/inspect"},
-        "signing": {"status": "build_verified", "how": "NOVA's controller signs it like kit games"},
-        "deployment": {"status": "implemented", "how": "the home relay installs and launches it (app id App) through Device Portal"},
-        "runtime_diagnostics": {"status": "build_verified", "how": "overlay (FPS, frame times, renderer, adapter, native status, controller) + user://diagnostics.json"}
+        "imported_meshes": {
+          "status": "build_verified",
+          "how": "Godot glTF importer; PROVING GROUND's tests load the Kenney truck and check its mesh"
+        },
+        "textures_materials": {
+          "status": "build_verified",
+          "how": "imported textures and SpatialMaterial; tests check the truck's albedo texture"
+        },
+        "scene_management": {
+          "status": "build_verified",
+          "how": "scenes and instancing; the world is built and exercised headless"
+        },
+        "lighting_shadows": {
+          "status": "implemented",
+          "how": "DirectionalLight with 4-split shadows, omni and spot lights, sky, fog, glow"
+        },
+        "cameras": {
+          "status": "implemented",
+          "how": "chase, far and hood cameras with right-stick orbit"
+        },
+        "skeletal_animation": {
+          "status": "engine_feature",
+          "how": "Skeleton + AnimationPlayer from glTF"
+        },
+        "object_animation": {
+          "status": "engine_feature",
+          "how": "AnimationPlayer / Tween"
+        },
+        "audio_playback": {
+          "status": "implemented",
+          "how": "Ogg Vorbis streams; XAudio2 output on UWP"
+        },
+        "spatial_audio": {
+          "status": "implemented",
+          "how": "AudioStreamPlayer3D for engine, skid, impact and an ambient source"
+        },
+        "collision": {
+          "status": "build_verified",
+          "how": "Bullet shapes, trimesh colliders for imported models; the wall impact test"
+        },
+        "physics": {
+          "status": "build_verified",
+          "how": "Bullet rigid bodies and the raycast VehicleBody; the drive and steer tests"
+        },
+        "soft_body": {
+          "status": "engine_feature",
+          "how": "Godot 3 SoftBody (Bullet); a genuine beam/node solver needs native code (GDNative), see the Rigs of Rods plan"
+        },
+        "runtime_mesh_deformation": {
+          "status": "build_verified",
+          "how": "crash dents and repair in nova_native (C) with a GDScript fallback; tests compare both"
+        },
+        "dynamic_vertex_buffers": {
+          "status": "build_verified",
+          "how": "the truck's surface is rebuilt every repair frame (vertices and normals)"
+        },
+        "controller_input": {
+          "status": "implemented",
+          "how": "Windows.Gaming.Input through Godot's UWP joypad driver (__UWP_GAMEPAD__ mapping)"
+        },
+        "vibration": {
+          "status": "implemented",
+          "how": "Input.start_joy_vibration \u2192 GamepadVibration"
+        },
+        "terrain": {
+          "status": "build_verified",
+          "how": "procedural height field with trimesh collision; tests check it"
+        },
+        "asset_packaging": {
+          "status": "build_verified",
+          "how": "the export imports and packs assets into game/.import; checked in the package"
+        },
+        "save_data": {
+          "status": "build_verified",
+          "how": "user:// (the package's LocalState) JSON; tests write and read it"
+        },
+        "native_code": {
+          "status": "build_verified",
+          "how": "GDNative C library: Linux .so loaded in tests, UWP DLL compiled and audited"
+        },
+        "package_generation": {
+          "status": "build_verified",
+          "how": "Godot UWP export \u2192 NOVA layout and logos \u2192 openappx validate/pack/inspect"
+        },
+        "signing": {
+          "status": "build_verified",
+          "how": "NOVA's controller signs it like kit games"
+        },
+        "deployment": {
+          "status": "implemented",
+          "how": "the home relay installs and launches it (app id App) through Device Portal"
+        },
+        "runtime_diagnostics": {
+          "status": "build_verified",
+          "how": "overlay (FPS, frame times, renderer, adapter, native status, controller) + user://diagnostics.json"
+        }
       }
     },
     {
@@ -75,36 +166,285 @@
       "template": "first-contact",
       "project": "nova-xbox.json (engine kit, the default) with src/*.cpp implementing nova::Game and tests/*.cpp",
       "pins": "llvm-mingw in agent/Dockerfile",
-      "package": {"application_id": "Game", "framework_dependency": "", "graphics": "Direct3D 11"},
+      "package": {
+        "application_id": "Game",
+        "framework_dependency": "",
+        "graphics": "Direct3D 11"
+      },
       "risks": [],
-      "live_runtime": {"mode": "none", "status": "unavailable", "how": "native Direct3D 11 for UWP only; no browser build", "input": {}, "capture": {}, "limits": ["play it on the Xbox (deploy from the request's Xbox card)"]},
+      "live_runtime": {
+        "mode": "none",
+        "status": "unavailable",
+        "how": "native Direct3D 11 for UWP only; no browser build",
+        "input": {},
+        "capture": {},
+        "limits": [
+          "play it on the Xbox (deploy from the request's Xbox card)"
+        ]
+      },
       "capabilities": {
-        "imported_meshes": {"status": "unavailable", "how": "primitives only"},
-        "textures_materials": {"status": "unavailable", "how": "colour, metallic, emissive and grid materials only"},
-        "lighting_shadows": {"status": "build_verified", "how": "up to 4 point lights, sun, fog; no shadows"},
-        "cameras": {"status": "build_verified", "how": "one perspective camera per frame"},
-        "audio_playback": {"status": "unavailable", "how": "no audio"},
-        "spatial_audio": {"status": "unavailable", "how": "no audio"},
-        "collision": {"status": "build_verified", "how": "game code (tests drive it)"},
-        "physics": {"status": "unavailable", "how": "no physics engine"},
-        "runtime_mesh_deformation": {"status": "unavailable", "how": "no meshes"},
-        "controller_input": {"status": "build_verified", "how": "Windows.Gaming.Input"},
-        "vibration": {"status": "build_verified", "how": "rumble per frame"},
-        "save_data": {"status": "unavailable", "how": "not in the kit API"},
-        "package_generation": {"status": "build_verified", "how": "compile, link, PE audit, openappx"},
-        "signing": {"status": "build_verified", "how": "NOVA's controller"},
-        "deployment": {"status": "implemented", "how": "the home relay"},
-        "runtime_diagnostics": {"status": "build_verified", "how": "Stats overlay"}
+        "imported_meshes": {
+          "status": "unavailable",
+          "how": "primitives only"
+        },
+        "textures_materials": {
+          "status": "unavailable",
+          "how": "colour, metallic, emissive and grid materials only"
+        },
+        "lighting_shadows": {
+          "status": "build_verified",
+          "how": "up to 4 point lights, sun, fog; no shadows"
+        },
+        "cameras": {
+          "status": "build_verified",
+          "how": "one perspective camera per frame"
+        },
+        "audio_playback": {
+          "status": "unavailable",
+          "how": "no audio"
+        },
+        "spatial_audio": {
+          "status": "unavailable",
+          "how": "no audio"
+        },
+        "collision": {
+          "status": "build_verified",
+          "how": "game code (tests drive it)"
+        },
+        "physics": {
+          "status": "unavailable",
+          "how": "no physics engine"
+        },
+        "runtime_mesh_deformation": {
+          "status": "unavailable",
+          "how": "no meshes"
+        },
+        "controller_input": {
+          "status": "build_verified",
+          "how": "Windows.Gaming.Input"
+        },
+        "vibration": {
+          "status": "build_verified",
+          "how": "rumble per frame"
+        },
+        "save_data": {
+          "status": "unavailable",
+          "how": "not in the kit API"
+        },
+        "package_generation": {
+          "status": "build_verified",
+          "how": "compile, link, PE audit, openappx"
+        },
+        "signing": {
+          "status": "build_verified",
+          "how": "NOVA's controller"
+        },
+        "deployment": {
+          "status": "implemented",
+          "how": "the home relay"
+        },
+        "runtime_diagnostics": {
+          "status": "build_verified",
+          "how": "Stats overlay"
+        }
+      }
+    },
+    {
+      "id": "unity6",
+      "name": "Unity 6.3 LTS",
+      "version": "6000.3.10f1",
+      "licence": "Unity Personal, proprietary; accepted by the owner only",
+      "role": "Modern 3D engine: C#, PhysX physics and joints (ragdolls), animation, rich assets.",
+      "use_when": "the request names Unity or a Unity project, or needs physics characters / ragdolls",
+      "template": "nova-unity init",
+      "init": "nova-unity init DIR --name NAME` or `nova-unity adopt DIR`, then `nova-unity check",
+      "project": "a Unity 6 project with nova-xbox.json (\"engine\": \"unity6\") next to Assets/, NOVA's kit in Assets/Nova and .github/workflows/nova-unity.yml",
+      "pins": "agent/unity/unity.json (editor, game-ci images, actions pinned by commit, packages)",
+      "build": "GitHub Actions in the game's repository (game-ci): Linux runner for tests + WebGL, Windows runner for the UWP solution + msbuild; NOVA re-signs the package",
+      "package": {
+        "application_id": "App",
+        "framework_dependency": "Microsoft.VCLibs.140.00",
+        "graphics": "Direct3D 11 (Unity UWP player, IL2CPP)"
+      },
+      "risks": [
+        "no Unity build has run through NOVA yet: the kit (NovaBuild.cs, NovaLive.cs) and the workflow are checked statically only until the first GitHub Actions run",
+        "needs the owner's Unity Personal licence as repository secrets (UNITY_LICENSE, UNITY_EMAIL, UNITY_PASSWORD)",
+        "GitHub Actions minutes: private repositories have a free monthly quota and Windows minutes count double",
+        "the msbuild-produced package has not been re-signed by openappx and deployed to the owner's Xbox yet",
+        "large IL2CPP packages may need more memory to sign than the 512 MB controller allows",
+        "the Unity WebGL player in Live Game's sandboxed frame (no storage) has not been observed yet"
+      ],
+      "live_runtime": {
+        "mode": "web_export",
+        "status": "implemented",
+        "how": "the project's workflow builds WebGL with NOVA's template (nova-live.js, data-engine=\"unity\"), flattens it; NOVA plays it with nova-webcheck and serves it in Live Game",
+        "input": {
+          "gamepad": "browser Gamepad API read by the Input System (no trigger rescale)",
+          "virtual_pad": "implemented",
+          "keyboard_mouse": "engine_feature"
+        },
+        "capture": {
+          "screenshot": "implemented",
+          "rolling_clip_30s": "implemented",
+          "manual_recording": "implemented",
+          "state_snapshots": "implemented (NovaLive.cs)"
+        },
+        "limits": [
+          "WebGL 2 on the viewer's device",
+          "no threads",
+          "no StreamingAssets (flat files only)",
+          "never evidence about the console"
+        ]
+      },
+      "capabilities": {
+        "imported_meshes": {
+          "status": "engine_feature",
+          "how": "FBX/OBJ importers; glTF through com.unity.cloud.gltfast (catalog)"
+        },
+        "textures_materials": {
+          "status": "engine_feature",
+          "how": "texture importers; materials created from code with always-included shaders (NovaBuild)"
+        },
+        "scene_management": {
+          "status": "engine_feature",
+          "how": "scenes; NOVA's starter builds the world from code (no hand-written scene files)"
+        },
+        "lighting_shadows": {
+          "status": "engine_feature",
+          "how": "built-in render pipeline lights and shadows; URP for projects that already use it"
+        },
+        "cameras": {
+          "status": "engine_feature",
+          "how": "Camera; Cinemachine 3 in the catalog"
+        },
+        "skeletal_animation": {
+          "status": "engine_feature",
+          "how": "Animator / Mecanim; Animation Rigging in the catalog"
+        },
+        "object_animation": {
+          "status": "engine_feature",
+          "how": "Animator, Timeline"
+        },
+        "audio_playback": {
+          "status": "engine_feature",
+          "how": "AudioSource"
+        },
+        "spatial_audio": {
+          "status": "engine_feature",
+          "how": "3D AudioSource"
+        },
+        "collision": {
+          "status": "engine_feature",
+          "how": "PhysX colliders"
+        },
+        "physics": {
+          "status": "engine_feature",
+          "how": "PhysX rigid bodies, joints (ConfigurableJoint for active ragdolls)"
+        },
+        "soft_body": {
+          "status": "engine_feature",
+          "how": "Cloth only; no general soft-body solver"
+        },
+        "runtime_mesh_deformation": {
+          "status": "engine_feature",
+          "how": "Mesh API (SetVertices) from C#"
+        },
+        "dynamic_vertex_buffers": {
+          "status": "engine_feature",
+          "how": "Mesh.MarkDynamic / SetVertexBufferData"
+        },
+        "controller_input": {
+          "status": "engine_feature",
+          "how": "Input System 1.20.2: Gamepad.current (Windows.Gaming.Input on UWP, Gamepad API in browsers)"
+        },
+        "vibration": {
+          "status": "engine_feature",
+          "how": "Gamepad.SetMotorSpeeds"
+        },
+        "terrain": {
+          "status": "engine_feature",
+          "how": "Terrain + TerrainCollider modules"
+        },
+        "asset_packaging": {
+          "status": "engine_feature",
+          "how": "Unity's player build packs the assets"
+        },
+        "save_data": {
+          "status": "engine_feature",
+          "how": "Application.persistentDataPath / PlayerPrefs"
+        },
+        "native_code": {
+          "status": "engine_feature",
+          "how": "C# compiled to C++ by IL2CPP (UWP); native plugins possible"
+        },
+        "runtime_diagnostics": {
+          "status": "implemented",
+          "how": "NovaLive.cs: snapshots with nova_live.gd's field names in browser builds; NovaProbe states"
+        },
+        "package_generation": {
+          "status": "engine_feature",
+          "how": "provided by Unity; not exercised by NOVA yet"
+        },
+        "signing": {
+          "status": "engine_feature",
+          "how": "provided by Unity; not exercised by NOVA yet"
+        },
+        "deployment": {
+          "status": "engine_feature",
+          "how": "provided by Unity; not exercised by NOVA yet"
+        }
       }
     }
   ],
   "evaluated": [
-    {"id": "godot4", "name": "Godot 4.x", "licence": "MIT", "verdict": "not usable", "reason": "no UWP export platform (removed in 4.0)"},
-    {"id": "godot361", "name": "Godot 3.6.1+", "licence": "MIT", "verdict": "not usable", "reason": "official export templates no longer include UWP; 3.6-stable is the last release with them"},
-    {"id": "rbfx", "name": "rbfx (rebelfork)", "licence": "MIT", "verdict": "not usable", "reason": "UWP is not among its supported platforms; it would need porting work on Windows"},
-    {"id": "axmol", "name": "Axmol", "licence": "MIT", "verdict": "not adopted", "reason": "UWP support exists but builds only with Visual Studio 2022 UWP tools on Windows (no Linux cross build); mainly a 2D engine with basic 3D"},
-    {"id": "directxtk", "name": "DirectXTK / DirectXMesh / DirectXTex", "licence": "MIT", "verdict": "not adopted now", "reason": "libraries, not an engine (no scenes, physics or audio mixing beyond DirectXTK Audio); candidates if the lightweight kit ever needs mesh/texture loading"},
-    {"id": "ogre", "name": "OGRE 1.x", "licence": "MIT", "verdict": "possible only with a Windows build worker", "reason": "keeps a WINDOWS_STORE (UWP) Direct3D 11 render system in its CMake, but needs MSVC; Rigs of Rods pins an old 1.11 fork with OIS, MyGUI and Caelum, which have no UWP support"},
-    {"id": "flax", "name": "Flax Engine 1.13", "licence": "Flax EULA (source available; royalty terms not verified here)", "verdict": "not integrated", "reason": "Xbox is a GDK-only platform for Flax (restricted SDK, licensed developers); no UWP / Developer Mode export; the Linux editor needs Vulkan, .NET and a GPU. See docs/FLAX.md"}
+    {
+      "id": "godot4",
+      "name": "Godot 4.x",
+      "licence": "MIT",
+      "verdict": "not usable",
+      "reason": "no UWP export platform (removed in 4.0)"
+    },
+    {
+      "id": "godot361",
+      "name": "Godot 3.6.1+",
+      "licence": "MIT",
+      "verdict": "not usable",
+      "reason": "official export templates no longer include UWP; 3.6-stable is the last release with them"
+    },
+    {
+      "id": "rbfx",
+      "name": "rbfx (rebelfork)",
+      "licence": "MIT",
+      "verdict": "not usable",
+      "reason": "UWP is not among its supported platforms; it would need porting work on Windows"
+    },
+    {
+      "id": "axmol",
+      "name": "Axmol",
+      "licence": "MIT",
+      "verdict": "not adopted",
+      "reason": "UWP support exists but builds only with Visual Studio 2022 UWP tools on Windows (no Linux cross build); mainly a 2D engine with basic 3D"
+    },
+    {
+      "id": "directxtk",
+      "name": "DirectXTK / DirectXMesh / DirectXTex",
+      "licence": "MIT",
+      "verdict": "not adopted now",
+      "reason": "libraries, not an engine (no scenes, physics or audio mixing beyond DirectXTK Audio); candidates if the lightweight kit ever needs mesh/texture loading"
+    },
+    {
+      "id": "ogre",
+      "name": "OGRE 1.x",
+      "licence": "MIT",
+      "verdict": "possible only with a Windows build worker",
+      "reason": "keeps a WINDOWS_STORE (UWP) Direct3D 11 render system in its CMake, but needs MSVC; Rigs of Rods pins an old 1.11 fork with OIS, MyGUI and Caelum, which have no UWP support"
+    },
+    {
+      "id": "flax",
+      "name": "Flax Engine 1.13",
+      "licence": "Flax EULA (source available; royalty terms not verified here)",
+      "verdict": "not integrated",
+      "reason": "Xbox is a GDK-only platform for Flax (restricted SDK, licensed developers); no UWP / Developer Mode export; the Linux editor needs Vulkan, .NET and a GPU. See docs/FLAX.md"
+    }
   ]
 }

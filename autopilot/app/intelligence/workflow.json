@@ -46,6 +46,18 @@
       ],
       "contextual_skills": [
         {
+          "skill": "nova-unity-game",
+          "why": "the request names Unity or a Unity project: C# with nova-unity, built by GitHub Actions (docs/UNITY.md)",
+          "keywords": [
+            "unity",
+            "unity6",
+            "unity 6",
+            "nova-unity",
+            "c#",
+            "csharp"
+          ]
+        },
+        {
           "skill": "nova-game-feel",
           "why": "movement, cameras, combat, vehicles or sound: runtime integrity first, then feel and audio",
           "keywords": [

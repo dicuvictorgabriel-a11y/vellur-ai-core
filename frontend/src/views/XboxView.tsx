@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { InlineNotification } from "@carbon/react";
 import { Download, Renew } from "@carbon/icons-react";
 import { API_BASE, api } from "../api/client";
-import type { EngineLevel, EngineRegistry, XboxJob, XboxStatus } from "../api/types";
+import type { EngineLevel, EngineRegistry, UnityLicenceStatus, XboxJob, XboxStatus } from "../api/types";
 import { LoadError, Loading, PageHeader } from "../components/Ui";
 import { useAsync } from "../hooks";
 import { dateTime, errorMessage, timeAgo } from "../utils";
@@ -22,6 +22,7 @@ export function XboxView() {
       {st.loading && !s ? <Loading label="Reading the console status" /> : null}
       {st.error ? <LoadError message={st.error} onRetry={st.reload} /> : null}
       {s ? <Body s={s} reload={st.reload} /> : null}
+      <UnityLicence />
       <Engines />
     </div>
   );
@@ -186,6 +187,59 @@ function Body({ s, reload }: { s: XboxStatus; reload: () => void }) {
         </section>
       ) : null}
     </>
+  );
+}
+
+/** Unity games (docs/UNITY.md) are built by the game repository's GitHub Actions with the owner's own Unity Personal
+ *  licence. Saved write-only: the server only ever answers "saved" and a masked e-mail, then sets the repository secrets. */
+function UnityLicence() {
+  const st = useAsync(() => api.xboxUnity(), []);
+  const [licence, setLicence] = useState("");
+  const [fileName, setFileName] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const u: UnityLicenceStatus | null = st.data;
+  const act = async (fn: () => Promise<unknown>) => {
+    setBusy(true);
+    setError("");
+    try {
+      await fn();
+      setLicence(""); setFileName(""); setPassword("");
+      st.reload();
+    } catch (reason) {
+      setError(errorMessage(reason));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const pick = async (file: File | undefined) => {
+    if (!file) return;
+    setFileName(file.name);
+    setLicence(await file.text());
+  };
+  const repos = u ? Object.keys(u.secrets) : [];
+  return (
+    <section className="n-panel ws-card" aria-label="Unity licence" data-testid="xbox-unity">
+      <div className="nova-sectiontitle">
+        <h2>Unity licence</h2>
+        {u ? <span className="n-chip"><span className={`n-dot is-${u.saved ? "ok" : "warn"}`} />{u.saved ? `saved · ${u.email}` : "not saved"}</span> : null}
+      </div>
+      <p className="n-sub">Unity games are compiled, tested and packaged by GitHub Actions in the game's repository, with your free Unity Personal licence. NOVA never accepts Unity's terms for you: get the licence once in Unity Hub (Preferences → Licenses → Add), then choose the file here. On Windows it is <span className="n-mono">C:\ProgramData\Unity\Unity_lic.ulf</span>.</p>
+      {st.error ? <LoadError message={st.error} onRetry={st.reload} /> : null}
+      {error ? <InlineNotification kind="error" lowContrast title="Not saved" subtitle={error} hideCloseButton /> : null}
+      <form className="xb-form" onSubmit={(e) => { e.preventDefault(); act(() => api.xboxUnitySave({ licence, email, password })); }}>
+        <label className="xb-wide">Licence file (Unity_lic.ulf)<input className="n-control" id="unity-licence" type="file" accept=".ulf,.xml,text/xml" onChange={(e) => pick(e.target.files?.[0])} /></label>
+        <label>Unity account e-mail<input className="n-control" id="unity-email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="off" /></label>
+        <label>Unity account password<input className="n-control" id="unity-password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" /></label>
+        <button type="submit" className="n-btn is-primary" disabled={busy || !licence || !email.trim() || !password}>{u?.saved ? "Replace licence" : "Save licence"}</button>
+      </form>
+      {fileName ? <p className="ag-hint">Chosen: {fileName}</p> : null}
+      <p className="ag-hint">Stored write-only on your server, like the GitHub token. NOVA puts it into the repository's Actions secrets (UNITY_LICENSE, UNITY_EMAIL, UNITY_PASSWORD); the GitHub token needs the Secrets and Workflows permissions. You can also add those three secrets on GitHub yourself instead.</p>
+      {u ? <p className="xb-foot">Builds during verification: {u.ci ? `on, up to ${u.minutes} min per run` : "off"}{repos.length ? ` · secrets set on ${repos.join(", ")}` : ""}{u.updated ? ` · saved ${timeAgo(u.updated)}` : ""}</p> : null}
+      {u?.saved ? <div className="ws-quick"><button type="button" className="n-btn is-sm" disabled={busy} onClick={() => act(() => api.xboxUnityForget())}>Remove from NOVA</button></div> : null}
+    </section>
   );
 }
 

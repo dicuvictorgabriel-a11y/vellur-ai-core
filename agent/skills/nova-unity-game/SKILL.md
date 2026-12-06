@@ -1,0 +1,56 @@
+---
+name: nova-unity-game
+description: Use when an Xbox game request names Unity (or the repository is a Unity project): write a Unity 6.3 LTS game in C# with `nova-unity`, world built from code, Input System controller, tests NOVA's GitHub Actions run. Unity never runs in your workspace.
+---
+
+# Unity games for Xbox with NOVA
+
+Unity 6.3 LTS (6000.3.10f1). **Unity is not installed in your workspace and you cannot run it.** After your run NOVA
+pushes your changes to a `nova-ci/...` branch; the project's GitHub Actions workflow compiles the game, runs its Unity
+tests, builds the browser version (Live Game) and, on the owner's "Build for Xbox", the UWP package. Compiler errors and
+failing tests come back to you in the correction run. So: write code that compiles the first time, and check it.
+
+## Start
+- New game: `nova-unity init . --name GameName` (in the repository root or a game folder). It writes the Unity project,
+  NOVA's kit (`Assets/Nova`, never edit), the WebGL template, `.github/workflows/nova-unity.yml`, and a small starter
+  game in `Assets/Game` with tests in `Assets/Tests`.
+- Existing Unity project: `nova-unity adopt PATH`. It adds the kit and workflow only. If the project uses another Unity
+  version, `nova-unity check` shows the exact `ProjectVersion.txt` text; upgrading means fixing what check reports.
+- Before you finish, and after every larger change: `nova-unity check .` must print `ok: True`. Read every warning.
+
+## Rules that keep the build green
+1. **C# only.** No GDScript, no Godot API (`extends`, `func`, `get_node`, `queue_free`).
+2. **Build the world from code** (`[RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]`, see
+   `Assets/Game/GameBoot.cs`). Do not hand-write `.unity`, `.prefab`, `.mat`, `.asset` or `.meta` files: they need ids you
+   cannot generate reliably. Models: `.glb` under `Assets/Resources/...` with `com.unity.cloud.gltfast`, loaded with
+   `Resources.Load<GameObject>("Models/Name")` (no extension).
+3. **Assemblies.** Game code lives in `Assets/Game` (`Game.asmdef`). Every `using` of a package namespace needs the
+   package (`nova-unity packages add . NAME`) **and** its assembly in the asmdef `references`
+   (`UnityEngine.InputSystem` → `Unity.InputSystem`, `Unity.Cinemachine` → `Unity.Cinemachine`, `Nova` → `Nova.Runtime`).
+   `check` reports each missing one.
+4. **Unity 6 API:** `Rigidbody.linearVelocity`, `linearDamping`, `angularDamping`;
+   `Object.FindFirstObjectByType/FindAnyObjectByType/FindObjectsByType(FindObjectsSortMode.None)`. `nova-unity rules`
+   lists all rules.
+5. **Editor code** (`using UnityEditor`) only in an `Editor` folder or an editor-only asmdef; otherwise the player build
+   fails.
+6. **Controller:** `UnityEngine.InputSystem.Gamepad.current` (sticks, triggers `leftTrigger.ReadValue()`, buttons
+   `buttonSouth` = A, `startButton` = Menu); keyboard as a fallback. The same code reads the Xbox pad on the console and
+   Live Game's virtual pad in the browser.
+7. **Shaders from code:** `Shader.Find("Standard")`, `"Unlit/Color"`, `"Unlit/Texture"`, `"Sprites/Default"`,
+   `"Particles/Standard Unlit"` are kept in builds by NovaBuild; any other name goes in nova-xbox.json
+   `"unity": {"always_include_shaders": [...]}`.
+8. **Browser build limits:** no threads, no `System.IO.File`, no `StreamingAssets`; save with `PlayerPrefs` or
+   `Application.persistentDataPath`.
+9. **State for NOVA:** add `NovaProbe` to the player and key objects; implement `INovaState.NovaState(NovaJson j)` to add
+   fields (`j.Int("health", hp)`). Live Game and NOVA's runtime check read them; NaN is flagged.
+
+## Tests (game-ci runs them before any build)
+- EditMode tests (`Assets/Tests/EditMode`, editor-only asmdef with `UNITY_INCLUDE_TESTS`) for pure logic.
+- PlayMode tests (`Assets/Tests/PlayMode`) that build the world, drive the player from code (e.g. `Drive(Vector2)`)
+  for some `WaitForFixedUpdate` frames and assert real effects (moved, no NaN, did not fall through the ground).
+- Test assemblies reference `Game`, `UnityEngine.TestRunner` (+ `UnityEditor.TestRunner` for EditMode) and
+  `nunit.framework.dll` in `precompiledReferences` with `overrideReferences: true`.
+
+## Report honestly
+You cannot compile here: say "nova-unity check ok; compile and tests run in GitHub Actions" — never "builds" or "runs on
+Xbox". NOVA's verification decides; the console is confirmed only by the owner.

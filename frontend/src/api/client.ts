@@ -32,6 +32,7 @@ import type {
   XboxJob,
   XboxStatus,
   EngineRegistry,
+  UnityLicenceStatus,
   XboxTaskState,
 } from "./types";
 
@@ -183,6 +184,10 @@ export const api = {
   taskEvidence: (id: number) => request<TaskEvidence>(`agent/tasks/${id}/evidence`),
   xbox: () => request<XboxStatus>("xbox"),
   xboxEngines: () => request<EngineRegistry>("xbox/engines"),
+  xboxUnity: () => request<UnityLicenceStatus>("xbox/unity"),
+  xboxUnitySave: (body: { licence: string; email: string; password: string }) =>
+    request<UnityLicenceStatus>("xbox/unity", { method: "POST", body: JSON.stringify(body) }),
+  xboxUnityForget: () => request<UnityLicenceStatus>("xbox/unity", { method: "DELETE" }),
   xboxConsole: (body: { host: string; port: number; name?: string; pin_sha256?: string }) =>
     request<XboxStatus["console"]>("xbox/console", { method: "POST", body: JSON.stringify(body) }),
   xboxCertificate: () => request<NonNullable<XboxStatus["certificate"]>>("xbox/certificate", { method: "POST", body: "{}" }),

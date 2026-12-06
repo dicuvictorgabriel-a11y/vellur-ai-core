@@ -3,5 +3,7 @@ uvicorn==0.54.0
 httpx==0.28.1
 asyncssh==2.24.1
 openappx[sign]==0.7.0
+# Unity route (app/unity.py): seals the owner's Unity licence for GitHub's Actions secrets API (imported only then).
+pynacl==1.6.2
 # fastapi 0.162.7's telemetry calls opentelemetry-api's old get_logger signature; 1.46.0 (2026-12-04) breaks every request.
 opentelemetry-api==1.45.3

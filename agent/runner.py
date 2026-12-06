@@ -1780,7 +1780,7 @@ WEBCHECK_TIMEOUT = 420
 ASSETS_TOOL = os.environ.get("NOVA_ASSETS", "nova-assets")
 MAX_XBOX_PACKAGE = 512 * 1024 * 1024
 MAX_XBOX_WEB = 256 * 1024 * 1024
-WEB_BUILD_FILES = (".html", ".js", ".wasm", ".pck", ".png", ".json")
+WEB_BUILD_FILES = (".html", ".js", ".wasm", ".pck", ".png", ".json")    # + ".data" for Unity builds from CI (ci_web)
 
 
 def xbox_project(repo):
@@ -1829,6 +1829,12 @@ def xbox_facts(t, repo, env, spec):
         res.update(ran=False, unavailable=True, reason="Xbox toolchain incomplete: " + ", ".join(doc.get("missing") or [doc.get("error", "?")]))
         return res
     res["toolchain"] = {k: doc.get(k) for k in ("uwp_compiler", "glslang", "openappx", "engine")}
+    if doc.get("engine") == "unity6":
+        # Unity (docs/UNITY.md): nothing Unity runs in this container. NOVA's static checks here; compiling, Unity's tests
+        # and the browser / Xbox builds run in the project's GitHub Actions workflow, which the controller starts.
+        res.update(engine="unity6", route="ci", unity_check=unity_check(proj, benv),
+                   assets=asset_facts(proj, benv), audio=audio_facts(proj, benv))
+        return res
     if doc.get("engine") == "godot3":
         res["toolchain"]["godot3"] = (doc.get("godot3") or {}).get("editor")
     res["tests"] = call(["test", proj], 300)
@@ -1853,6 +1859,24 @@ def xbox_facts(t, repo, env, spec):
     return res
 
 
+UNITY_TOOL = os.environ.get("NOVA_UNITY", "nova-unity")
+
+
+def unity_check(proj, env):
+    """`nova-unity check`: pins, packages, NOVA's kit and workflow, assembly references, Unity 6 API rules, editor-only
+    code in player scripts, C# syntax. Static facts only; never a compile."""
+    tool = shutil.which(UNITY_TOOL) or (UNITY_TOOL if os.path.isfile(UNITY_TOOL) else "")
+    if not tool:
+        return {"ran": False, "unavailable": True, "detail": "nova-unity is not installed in this agent image"}
+    try:
+        p = subprocess.run([tool, "--json", "check", proj], capture_output=True, text=True, timeout=300, env=env)
+        r = json.loads(p.stdout[p.stdout.index("{"):])
+    except (subprocess.TimeoutExpired, ValueError) as e:
+        return {"ran": True, "ok": False, "problems": [f"nova-unity check did not finish: {e}"]}
+    return {k: r.get(k) for k in ("ok", "ran", "unity", "pinned", "scripts", "assemblies", "tests", "syntax", "problems",
+                                  "warnings", "detail")}
+
+
 def web_build(t, call, proj, outdir):
     """Live Game Studio (docs/LIVE-GAME-STUDIO.md): the same Godot project exported for the browser with the official
     web template, zipped for the controller. Plays on the viewer's device; never evidence about the console."""
@@ -1873,6 +1897,32 @@ def web_build(t, call, proj, outdir):
     save_state(t)
     facts["runtime"] = web_runtime(t, proj, wdir, os.path.join(outdir, "webcheck"))
     return facts
+
+
+def ci_web(t, zpath, wdir, proj):
+    """A browser build from CI (flat files, like `nova-xbox web`): unpacked with the same file rules as the controller,
+    then played by nova-webcheck. The zip becomes the task's browser build (GET xbox-web) for Live Game."""
+    shutil.rmtree(wdir, ignore_errors=True)
+    os.makedirs(wdir)
+    try:
+        with zipfile.ZipFile(zpath) as z:
+            members = [m for m in z.infolist() if not m.is_dir()]
+            names = {m.filename for m in members}
+            bad = [m.filename for m in members if not re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$", m.filename)
+                   or not m.filename.endswith(WEB_BUILD_FILES + (".data",))]
+            if bad or len(members) > 64 or "index.html" not in names or sum(m.file_size for m in members) > 400 * 1024 * 1024:
+                return {"ok": False, "ran": True, "error": "unexpected browser build: " + (", ".join(bad[:5]) or
+                                                                                          "no index.html or too many files")}
+            for m in members:
+                with open(os.path.join(wdir, m.filename), "wb") as f:
+                    f.write(z.read(m))
+    except (zipfile.BadZipFile, OSError) as e:
+        return {"ok": False, "ran": True, "error": f"unreadable browser build: {e}"}
+    t["xbox_web"] = os.path.realpath(zpath)
+    save_state(t)
+    files = sorted(os.listdir(wdir))
+    return {"ok": True, "ran": True, "files": len(files), "bytes": sum(os.path.getsize(os.path.join(wdir, n)) for n in files),
+            "runtime": web_runtime(t, proj, wdir, os.path.join(os.path.dirname(wdir), "webcheck"))}
 
 
 def web_runtime(t, proj, wdir, outdir):
@@ -2222,6 +2272,35 @@ class H(BaseHTTPRequestHandler):
                 return self.send(404, {"error": "no browser build for this task (run the verification first)"})
             with open(web, "rb") as f:
                 return self.send(200, raw=f.read(), ctype="application/zip")
+        if method == "PUT" and action in ("xbox-web", "xbox-package"):
+            # Builds made elsewhere (a Unity project's GitHub Actions run, docs/UNITY.md), handed over by the controller:
+            # a browser build is unpacked and played by nova-webcheck like NOVA's own; a package is kept for signing.
+            if t["state"] in ("created", "running"):
+                return self.send(409, {"error": "running"})
+            cap = MAX_XBOX_WEB if action == "xbox-web" else MAX_XBOX_PACKAGE
+            n = int(self.headers.get("content-length") or 0)
+            if n <= 0 or n > cap:
+                return self.send(400, {"error": "missing or too large"})
+            outdir = os.path.join(t["dir"], "xbox", "ci")
+            os.makedirs(outdir, exist_ok=True)
+            target = os.path.join(outdir, "web.zip" if action == "xbox-web" else "package.msix")
+            with open(target, "wb") as f:
+                left = n
+                while left > 0:
+                    chunk = self.rfile.read(min(left, 1 << 20))
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    left -= len(chunk)
+            if left:
+                return self.send(400, {"error": "incomplete upload"})
+            if action == "xbox-package":
+                t["xbox_package"] = os.path.realpath(target)
+                save_state(t)
+                return self.send(200, {"ok": True, "bytes": n})
+            proj = xbox_project(repo) or repo
+            facts = ci_web(t, target, os.path.join(outdir, "web"), proj)
+            return self.send(200, facts)
         if method == "GET" and action == "checkpoints":
             return self.send(200, {"checkpoints": checkpoints(repo)})
         if method == "POST" and action in ("checkpoints", "restore"):

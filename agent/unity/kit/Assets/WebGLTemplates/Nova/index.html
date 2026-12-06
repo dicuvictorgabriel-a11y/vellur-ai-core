@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, height=device-height, initial-scale=1, user-scalable=no">
+<title>{{{ PRODUCT_NAME }}}</title>
+<!-- NOVA Live Game (docs/UNITY.md): this template is added by nova-unity. The workflow moves the Build/ files next to
+     this page (NOVA serves browser builds as flat files), so every URL below is a plain file name. nova-live.js adds
+     the virtual controller, capture and the error/state bridge; data-engine tells it which engine it is talking to. -->
+<script src="nova-live.js" data-engine="unity"></script>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  #unity-canvas { width: 100%; height: 100%; display: block; outline: none; touch-action: none; }
+  #nova-msg { position: fixed; left: 0; right: 0; bottom: 12px; text-align: center; color: #bbb; font: 14px system-ui, sans-serif; }
+</style>
+</head>
+<body>
+<canvas id="unity-canvas" tabindex="-1"></canvas>
+<div id="nova-msg">Loading…</div>
+<script>
+  (function () {
+    var msg = document.getElementById("nova-msg");
+    var config = {
+      dataUrl: "{{{ DATA_FILENAME }}}",
+      frameworkUrl: "{{{ FRAMEWORK_FILENAME }}}",
+      codeUrl: "{{{ CODE_FILENAME }}}",
+#if MEMORY_FILENAME
+      memoryUrl: "{{{ MEMORY_FILENAME }}}",
+#endif
+#if SYMBOLS_FILENAME
+      symbolsUrl: "{{{ SYMBOLS_FILENAME }}}",
+#endif
+      companyName: {{{ JSON.stringify(COMPANY_NAME) }}},
+      productName: {{{ JSON.stringify(PRODUCT_NAME) }}},
+      productVersion: {{{ JSON.stringify(PRODUCT_VERSION) }}},
+      showBanner: function (text, type) { (type === "error" ? console.error : console.warn)("Unity: " + text); }
+    };
+    var loader = document.createElement("script");
+    loader.src = "{{{ LOADER_FILENAME }}}";
+    loader.onload = function () {
+      createUnityInstance(document.getElementById("unity-canvas"), config, function (p) {
+        msg.textContent = "Loading " + Math.round(p * 100) + "%";
+      }).then(function (instance) {
+        msg.remove();
+        window.unityInstance = instance;
+      }).catch(function (e) {
+        msg.textContent = "The game could not start: " + e;
+        console.error("Unity failed to start: " + e);
+      });
+    };
+    loader.onerror = function () { msg.textContent = "The game files are missing"; console.error("Unity loader missing"); };
+    document.body.appendChild(loader);
+  })();
+</script>
+</body>
+</html>

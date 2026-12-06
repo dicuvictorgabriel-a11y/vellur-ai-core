@@ -1,0 +1,768 @@
+#!/usr/bin/env python3
+"""nova-unity: NOVA's Unity 6 project tool for Xbox games (docs/UNITY.md). No Unity editor runs here.
+
+  nova-unity init DIR --name NAME [--identity ID]   new Unity 6.3 LTS project with NOVA's kit and a starter game
+  nova-unity adopt DIR [--name NAME]                add / refresh NOVA's kit in an existing Unity project (nothing else
+                                                    changes; the editor version is reported, never changed)
+  nova-unity check DIR                              deterministic checks: pins, packages, kit, workflow, assembly
+                                                    references, Unity 6 API changes, editor-only code, C# syntax
+  nova-unity packages                               NOVA's package catalog (pinned versions)
+  nova-unity packages add DIR NAME                  add a catalog package with its pinned version
+  nova-unity rules [WORD]                           the Unity 6 API rules `check` applies
+  nova-unity workflow DIR                           print the GitHub Actions workflow NOVA expects for the project
+  nova-unity pack-web SRC OUT                       flatten a Unity WebGL build for NOVA Live Game (flat files)
+  nova-unity doctor                                 what this machine can do (normally: checks only)
+Add --json for machine output.
+
+How a Unity game is built (no Unity here, no licence accepted by NOVA): the project's own GitHub Actions workflow
+(.github/workflows/nova-unity.yml, game-ci, written by this tool) runs Unity's tests, the WebGL build for Live Game and
+the Universal Windows Platform build + msbuild package on GitHub's runners with the owner's Unity Personal licence
+(repository secrets). NOVA pushes the task's changes to a `nova-ci/...` branch, reads the results, re-signs the package
+with its certificate and deploys it through the home relay. A successful build never proves that the game runs on the
+console; that is the owner's confirmation.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+SHARE = Path(os.environ.get("NOVA_UNITY_SHARE") or (HERE / "unity" if (HERE / "unity" / "unity.json").is_file()
+                                                     else "/usr/local/share/nova/unity"))
+LIVE_JS = Path(os.environ.get("NOVA_LIVE_JS") or (SHARE.parent / "xbox" / "engines" / "godot3" / "live" / "nova-live.js"))
+PYTHONS = [os.environ.get("NOVA_UNITY_PYTHON", ""), "/opt/nova-unity/bin/python3", sys.executable]
+PUBLISHER = os.environ.get("NOVA_XBOX_PUBLISHER", "CN=NOVA-Xbox-Developer")
+WORKFLOW = Path(".github") / "workflows" / "nova-unity.yml"
+KIT_FILES = ("Assets/Nova/Editor/Nova.Editor.asmdef", "Assets/Nova/Editor/NovaBuild.cs",
+             "Assets/Nova/Runtime/Nova.Runtime.asmdef", "Assets/Nova/Runtime/NovaJson.cs", "Assets/Nova/Runtime/NovaLive.cs",
+             "Assets/Nova/Runtime/NovaProbe.cs", "Assets/Nova/Runtime/Plugins/WebGL/NovaLive.jslib",
+             "Assets/WebGLTemplates/Nova/index.html")
+LIVE_DEST = "Assets/WebGLTemplates/Nova/nova-live.js"
+GITIGNORE = ["/[Ll]ibrary/", "/[Tt]emp/", "/[Oo]bj/", "/[Bb]uild/", "/[Bb]uilds/", "/[Ll]ogs/", "/[Uu]ser[Ss]ettings/",
+             "/[Mm]emoryCaptures/", "/[Rr]ecordings/", "*.csproj", "*.sln", "*.suo", "*.user", "*.pidb", "*.booproj",
+             ".vs/", ".idea/", "*.apk", "*.aab", "/nova-web/", "/nova-uwp/", "/test-results/"]
+# Packages that Unity 6 replaced or retired: keeping them breaks or duplicates code.
+RETIRED = {"com.unity.textmeshpro": "merged into com.unity.ugui 2.0 in Unity 6: remove it from the manifest",
+           "com.unity.ide.vscode": "retired (Visual Studio Code support is in com.unity.ide.visualstudio): remove it",
+           "com.unity.xr.legacyinputhelpers": "legacy XR package: remove it unless the game is a VR game"}
+NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9]{1,30}")
+IDENT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]{2,49}")
+WEB_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$")
+
+# Assemblies that Unity packages provide: asmdef name → package. A script that uses the namespace needs the package in
+# Packages/manifest.json and, inside an assembly definition, the asmdef name in "references".
+PACKAGE_ASSEMBLIES = {
+    "Unity.InputSystem": "com.unity.inputsystem", "Unity.Cinemachine": "com.unity.cinemachine",
+    "Unity.Animation.Rigging": "com.unity.animation.rigging", "Unity.Timeline": "com.unity.timeline",
+    "glTFast": "com.unity.cloud.gltfast", "Unity.AI.Navigation": "com.unity.ai.navigation",
+    "Unity.Mathematics": "com.unity.mathematics", "Unity.Splines": "com.unity.splines", "UnityEngine.UI": "com.unity.ugui",
+    "Unity.TextMeshPro": "com.unity.ugui", "UnityEngine.TestRunner": "com.unity.test-framework",
+    "UnityEditor.TestRunner": "com.unity.test-framework", "Unity.ProBuilder": "com.unity.probuilder",
+    "Unity.RenderPipelines.Universal.Runtime": "com.unity.render-pipelines.universal",
+    "Unity.RenderPipelines.Core.Runtime": "com.unity.render-pipelines.universal",
+}
+NAMESPACE_ASSEMBLY = {
+    "UnityEngine.InputSystem": "Unity.InputSystem", "Unity.Cinemachine": "Unity.Cinemachine",
+    "UnityEngine.Animations.Rigging": "Unity.Animation.Rigging", "UnityEngine.Timeline": "Unity.Timeline",
+    "GLTFast": "glTFast", "Unity.AI.Navigation": "Unity.AI.Navigation", "Unity.Mathematics": "Unity.Mathematics",
+    "UnityEngine.Splines": "Unity.Splines", "UnityEngine.UI": "UnityEngine.UI", "TMPro": "Unity.TextMeshPro",
+    "UnityEngine.TestTools": "UnityEngine.TestRunner", "UnityEngine.Rendering.Universal": "Unity.RenderPipelines.Universal.Runtime",
+    "UnityEngine.ProBuilder": "Unity.ProBuilder", "Nova": "Nova.Runtime",
+}
+
+
+def out(obj: dict, as_json: bool, code: int) -> int:
+    if as_json:
+        print(json.dumps(obj, indent=1))
+    else:
+        for k, v in obj.items():
+            if isinstance(v, list):
+                print(f"{k}:")
+                for x in v:
+                    print(f"  - {x if not isinstance(x, dict) else json.dumps(x)}")
+            else:
+                print(f"{k}: {v if not isinstance(v, dict) else json.dumps(v)}")
+    return code
+
+
+def pins() -> dict:
+    return json.loads((SHARE / "unity.json").read_text(encoding="utf-8"))
+
+
+def rules() -> list:
+    return json.loads((SHARE / "rules.json").read_text(encoding="utf-8"))["rules"]
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def repo_root(d: Path) -> Path:
+    """The git repository that holds the project (the workflow must live at its root); the project itself if none."""
+    for p in [d, *d.parents]:
+        if (p / ".git").exists():
+            return p
+    return d
+
+
+def project_rel(d: Path) -> str:
+    rel = os.path.relpath(d, repo_root(d)).replace(os.sep, "/")
+    return "." if rel in ("", ".") else rel
+
+
+# ── generated files ───────────────────────────────────────────────────────────────────────────────────────────────
+def manifest(extra: dict | None = None) -> dict:
+    pk = pins()["packages"]
+    deps = {**pk["core"], **pk["default"], **(extra or {})}
+    deps.update({f"com.unity.modules.{m}": "1.0.0" for m in pk["modules"]})
+    return {"dependencies": dict(sorted(deps.items()))}
+
+
+def project_version() -> str:
+    e = pins()["editor"]
+    return f"m_EditorVersion: {e['version']}\nm_EditorVersionWithRevision: {e['version']} ({e['revision']})\n"
+
+
+def workflow(project: str) -> str:
+    """The project's GitHub Actions workflow (game-ci, pinned by commit). `check` compares the file with this text."""
+    p = pins()
+    a = {k: f"{v['uses']}@{v['sha']} # {v['tag']}" for k, v in p["actions"].items()}
+    img = p["images"]["registry_version"]
+    lin, win = p["runners"]["linux"], p["runners"]["windows"]
+    proj = project
+    pre = "" if proj == "." else proj + "/"
+    cache = (f"key: Library-{{0}}-${{{{ hashFiles('{pre}Packages/manifest.json', '{pre}Packages/packages-lock.json', "
+             f"'{pre}ProjectSettings/ProjectVersion.txt') }}}}")
+    web_src = "build/WebGL/web"
+    return f"""# NOVA Unity build ({p['editor']['stream']}, {p['editor']['version']}). Written by `nova-unity` (docs/UNITY.md in
+# NOVA's repository); `nova-unity check` expects exactly this file, so change pins in NOVA, not here.
+# It runs in this repository's GitHub Actions on GitHub's runners (free minutes; Windows minutes count double). NOVA
+# starts it by pushing the task's changes to nova-ci/web/... (tests + browser build) or nova-ci/xbox/... (also the
+# Xbox package); the owner can also start it from the Actions tab. It needs the repository secrets UNITY_LICENSE,
+# UNITY_EMAIL and UNITY_PASSWORD (the owner's Unity Personal licence; NOVA never accepts a licence for the owner).
+name: nova-unity
+on:
+  push:
+    branches: ["nova-ci/**"]
+  workflow_dispatch:
+    inputs:
+      xbox:
+        description: "Also build the Xbox (UWP) package"
+        type: boolean
+        default: true
+permissions:
+  contents: read
+concurrency:
+  group: nova-unity-${{{{ github.ref }}}}
+  cancel-in-progress: true
+env:
+  UNITY_LICENSE: ${{{{ secrets.UNITY_LICENSE }}}}
+  UNITY_EMAIL: ${{{{ secrets.UNITY_EMAIL }}}}
+  UNITY_PASSWORD: ${{{{ secrets.UNITY_PASSWORD }}}}
+jobs:
+  licence:
+    runs-on: {lin}
+    outputs:
+      ready: ${{{{ steps.check.outputs.ready }}}}
+    steps:
+      - id: check
+        run: |
+          if [ -n "$UNITY_LICENSE" ] && [ -n "$UNITY_EMAIL" ] && [ -n "$UNITY_PASSWORD" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::warning title=NOVA::Unity licence secrets missing (UNITY_LICENSE, UNITY_EMAIL, UNITY_PASSWORD): nothing was built"
+          fi
+  test:
+    needs: licence
+    if: needs.licence.outputs.ready == 'true'
+    runs-on: {lin}
+    timeout-minutes: 60
+    steps:
+      - uses: {a['checkout']}
+        with:
+          lfs: true
+      - uses: {a['cache']}
+        with:
+          path: {pre}Library
+          {cache.format('test')}
+          restore-keys: Library-test-
+      - uses: {a['test_runner']}
+        with:
+          projectPath: {proj}
+          testMode: all
+          artifactsPath: test-results
+          containerRegistryImageVersion: {img}
+          customParameters: -accept-apiupdate
+      - uses: {a['upload']}
+        if: always()
+        with:
+          name: nova-tests
+          path: test-results
+          if-no-files-found: ignore
+          retention-days: 14
+  web:
+    needs: [licence, test]
+    if: needs.licence.outputs.ready == 'true'
+    runs-on: {lin}
+    timeout-minutes: 90
+    steps:
+      - uses: {a['checkout']}
+        with:
+          lfs: true
+      - uses: {a['cache']}
+        with:
+          path: {pre}Library
+          {cache.format('WebGL')}
+          restore-keys: Library-WebGL-
+      - uses: {a['builder']}
+        with:
+          projectPath: {proj}
+          targetPlatform: WebGL
+          buildName: web
+          buildsPath: build
+          buildMethod: Nova.EditorTools.NovaBuild.BuildWeb
+          versioning: None
+          containerRegistryImageVersion: {img}
+          customParameters: -accept-apiupdate -novaBuildNumber ${{{{ github.run_number }}}}
+      - name: Flat files for NOVA Live Game
+        run: |
+          set -euo pipefail
+          src="{web_src}"
+          mkdir -p nova-web
+          cp "$src/index.html" "$src/nova-live.js" nova-web/
+          if [ -f "$src/nova-build.json" ]; then cp "$src/nova-build.json" nova-web/; fi
+          cp "$src"/Build/* nova-web/
+          n=$(find nova-web -type f | wc -l)
+          bad=$(find nova-web -type f ! -regex '.*/[A-Za-z0-9][A-Za-z0-9._-]*\\.\\(html\\|js\\|wasm\\|data\\|json\\|png\\)' | head -5)
+          if [ -n "$bad" ] || [ "$n" -gt 64 ]; then echo "::error title=NOVA::the browser build has unexpected files: $bad ($n files)"; exit 1; fi
+          ls -l nova-web
+      - uses: {a['upload']}
+        with:
+          name: nova-web
+          path: nova-web
+          retention-days: 14
+  uwp:
+    needs: [licence, test]
+    if: needs.licence.outputs.ready == 'true' && (startsWith(github.ref_name, 'nova-ci/xbox/') || (github.event_name == 'workflow_dispatch' && inputs.xbox))
+    runs-on: {win}
+    timeout-minutes: 150
+    steps:
+      - uses: {a['checkout']}
+        with:
+          lfs: true
+      - uses: {a['cache']}
+        with:
+          path: {pre}Library
+          {cache.format('WSAPlayer')}
+          restore-keys: Library-WSAPlayer-
+      - uses: {a['builder']}
+        with:
+          projectPath: {proj}
+          targetPlatform: WSAPlayer
+          buildName: uwp
+          buildsPath: build
+          buildMethod: Nova.EditorTools.NovaBuild.BuildUWP
+          versioning: None
+          containerRegistryImageVersion: {img}
+          customParameters: -accept-apiupdate -novaBuildNumber ${{{{ github.run_number }}}}
+      - uses: {a['msbuild']}
+      - name: Package with msbuild (unsigned; NOVA signs it with its certificate)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $manifest = Get-ChildItem build/WSAPlayer -Recurse -Filter Package.appxmanifest | Select-Object -First 1
+          if (-not $manifest) {{ throw "Unity wrote no Package.appxmanifest" }}
+          if (-not (Select-String -Path $manifest.FullName -SimpleMatch 'Publisher="{PUBLISHER}"' -Quiet)) {{ throw "the package publisher is not {PUBLISHER}" }}
+          $sln = Get-ChildItem build/WSAPlayer -Recurse -Filter *.sln | Select-Object -First 1
+          if (-not $sln) {{ throw "Unity wrote no Visual Studio solution" }}
+          msbuild $sln.FullName -restore -m -p:Configuration=Master -p:Platform=x64 -p:AppxBundle=Never `
+            -p:UapAppxPackageBuildMode=SideloadOnly -p:AppxPackageSigningEnabled=false -p:AppxPackageDir="$PWD\\appx\\"
+          if ($LASTEXITCODE -ne 0) {{ throw "msbuild failed ($LASTEXITCODE)" }}
+          New-Item -ItemType Directory -Force nova-uwp | Out-Null
+          $pkg = Get-ChildItem appx -Recurse -Include *.appx,*.msix | Where-Object {{ $_.FullName -notmatch '\\\\Dependencies\\\\' }} | Select-Object -First 1
+          if (-not $pkg) {{ throw "msbuild produced no package" }}
+          Copy-Item $pkg.FullName nova-uwp/
+          Get-ChildItem appx -Recurse -Include *.appx,*.msix | Where-Object {{ $_.FullName -match '\\\\Dependencies\\\\x64\\\\' }} | ForEach-Object {{
+            New-Item -ItemType Directory -Force nova-uwp/dependencies | Out-Null; Copy-Item $_.FullName nova-uwp/dependencies/ }}
+          $facts = Get-ChildItem build/WSAPlayer -Recurse -Filter nova-build.json | Select-Object -First 1
+          if ($facts) {{ Copy-Item $facts.FullName nova-uwp/ }}
+          Get-ChildItem nova-uwp -Recurse | Format-Table Name, Length
+      - uses: {a['upload']}
+        with:
+          name: nova-uwp
+          path: nova-uwp
+          retention-days: 14
+"""
+
+
+# ── init / adopt ──────────────────────────────────────────────────────────────────────────────────────────────────
+def write(path: Path, data: bytes, changed: list, root: Path) -> None:
+    if path.is_file() and path.read_bytes() == data:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    changed.append(os.path.relpath(path, root).replace(os.sep, "/"))
+
+
+def install_kit(d: Path, changed: list) -> None:
+    root = repo_root(d)
+    for rel in KIT_FILES:
+        write(d / rel, (SHARE / "kit" / rel).read_bytes(), changed, root)
+    if LIVE_JS.is_file():
+        write(d / LIVE_DEST, LIVE_JS.read_bytes(), changed, root)
+    write(root / WORKFLOW, workflow(project_rel(d)).encode(), changed, root)
+    gi = root / ".gitignore"
+    have = gi.read_text(encoding="utf-8").splitlines() if gi.is_file() else []
+    pre = "" if project_rel(d) == "." else project_rel(d)
+    ci_out = ("/nova-web/", "/nova-uwp/", "/test-results/")      # created at the repository root by the workflow
+    want = [(f"/{pre}{x}" if x.startswith("/") and pre and x not in ci_out else x) for x in GITIGNORE]
+    add = [x for x in want if x not in have]
+    if add:
+        text = "\n".join(have + (["", "# Unity (nova-unity)"] if have else ["# Unity (nova-unity)"]) + add) + "\n"
+        write(gi, text.encode(), changed, root)
+
+
+def nova_json(d: Path, name: str, identity: str, changed: list) -> None:
+    f = d / "nova-xbox.json"
+    if f.is_file():
+        p = json.loads(f.read_text(encoding="utf-8"))
+        if p.get("engine") != pins()["engine_id"]:
+            p["engine"] = pins()["engine_id"]
+            write(f, (json.dumps(p, indent=1) + "\n").encode(), changed, repo_root(d))
+        return
+    p = {"name": name, "identity": identity, "display_name": name, "version": "1.0.0", "engine": pins()["engine_id"],
+         "description": f"{name} for Xbox (Unity)", "unity": {"scenes": [], "always_include_shaders": []}}
+    write(f, (json.dumps(p, indent=1) + "\n").encode(), changed, repo_root(d))
+
+
+def cmd_init(a) -> int:
+    d = Path(a.dir).resolve()
+    if not NAME_RE.fullmatch(a.name or ""):
+        return out({"ok": False, "error": "--name must be 2-31 letters/digits starting with a letter"}, a.json, 2)
+    ident = a.identity or f"Nova.{a.name}"
+    if not IDENT_RE.fullmatch(ident):
+        return out({"ok": False, "error": "--identity must be 3-50 letters, digits, dots or hyphens"}, a.json, 2)
+    if (d / "Assets").exists() or (d / "ProjectSettings").exists():
+        return out({"ok": False, "error": f"{d} already holds a Unity project: use `nova-unity adopt {a.dir}`"}, a.json, 2)
+    changed: list = []
+    root = repo_root(d)
+    write(d / "ProjectSettings" / "ProjectVersion.txt", project_version().encode(), changed, root)
+    write(d / "Packages" / "manifest.json", (json.dumps(manifest(), indent=2) + "\n").encode(), changed, root)
+    for src in sorted((SHARE / "starter").rglob("*")):
+        if src.is_file():
+            write(d / src.relative_to(SHARE / "starter"), src.read_bytes(), changed, root)
+    nova_json(d, a.name, ident, changed)
+    install_kit(d, changed)
+    return out({"ok": True, "project": str(d), "engine": pins()["engine_id"], "unity": pins()["editor"]["version"],
+                "written": changed, "next": "write the game in Assets/Game (C#, world built from code), keep the tests in "
+                "Assets/Tests passing, run `nova-unity check` until it reports ok"}, a.json, 0)
+
+
+def cmd_adopt(a) -> int:
+    d = Path(a.dir).resolve()
+    pv = d / "ProjectSettings" / "ProjectVersion.txt"
+    if not (d / "Assets").is_dir() or not pv.is_file():
+        return out({"ok": False, "error": f"{d} is not a Unity project (needs Assets/ and ProjectSettings/ProjectVersion.txt)"}, a.json, 2)
+    name = a.name or re.sub(r"[^A-Za-z0-9]", "", d.name)[:31] or "Game"
+    if not NAME_RE.fullmatch(name):
+        name = "Game" + name[:27]
+    changed: list = []
+    nova_json(d, name, f"Nova.{name}", changed)
+    mf = d / "Packages" / "manifest.json"
+    m = json.loads(mf.read_text(encoding="utf-8")) if mf.is_file() else {"dependencies": {}}
+    deps = m.setdefault("dependencies", {})
+    p = pins()["packages"]
+    added = [k for k in {**p["default"], "com.unity.test-framework": p["core"]["com.unity.test-framework"]} if k not in deps]
+    for k in added:
+        deps[k] = p["catalog"][k]["version"]
+    if added:
+        write(mf, (json.dumps(m, indent=2) + "\n").encode(), changed, repo_root(d))
+    install_kit(d, changed)
+    version = editor_version(d)
+    note = "" if version == pins()["editor"]["version"] else (
+        f"the project uses Unity {version}; NOVA builds with {pins()['editor']['version']} (the CI images are pinned). Upgrade "
+        "deliberately: set ProjectSettings/ProjectVersion.txt (`nova-unity check` shows the expected text), keep the API "
+        "updater flag (-accept-apiupdate is in the workflow) and fix what `nova-unity check` reports")
+    return out({"ok": True, "project": str(d), "written": changed, "added_packages": added, "editor": version,
+                "upgrade_needed": bool(note), "note": note}, a.json, 0)
+
+
+def editor_version(d: Path) -> str:
+    try:
+        m = re.search(r"m_EditorVersion:\s*(\S+)", (d / "ProjectSettings" / "ProjectVersion.txt").read_text(encoding="utf-8"))
+        return m.group(1) if m else ""
+    except OSError:
+        return ""
+
+
+# ── check ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+SKIP_DIRS = {"Library", "Temp", "Obj", "obj", "Logs", "Build", "Builds", "UserSettings", "node_modules", ".git"}
+
+
+def walk(d: Path, suffix: str) -> list[Path]:
+    found = []
+    for root, dirs, names in os.walk(d / "Assets"):
+        dirs[:] = sorted(x for x in dirs if x not in SKIP_DIRS and not x.startswith("."))
+        found += [Path(root) / n for n in sorted(names) if n.endswith(suffix)]
+    return found
+
+
+def strip_comments(code: str) -> str:
+    """C# without comments (rules must not fire on commented-out code), same line numbers."""
+    code = re.sub(r"/\*.*?\*/", lambda m: re.sub(r"[^\n]", " ", m.group(0)), code, flags=re.S)
+    return re.sub(r"(?<!:)//[^\n]*", "", code)
+
+
+def syntax(files: list[Path]) -> tuple[str, dict]:
+    """C# syntax errors per file with tree-sitter-c-sharp (MIT; pinned in the agent image). ("", {}) when unavailable."""
+    if not files:
+        return "tree-sitter", {}
+    script = ("import sys,json,tree_sitter as t,tree_sitter_c_sharp as c\n"
+              "p=t.Parser(t.Language(c.language()));r={}\n"
+              "for f in sys.argv[1:]:\n"
+              " e=[]\n"
+              " def w(n):\n"
+              "  if len(e)>=3: return\n"
+              "  if n.type=='ERROR' or n.is_missing: e.append([n.start_point[0]+1,n.start_point[1]+1,('missing '+n.type) if n.is_missing else 'syntax error'])\n"
+              "  else:\n"
+              "   for k in n.children: w(k)\n"
+              " w(p.parse(open(f,'rb').read()).root_node)\n"
+              " if e: r[f]=e\n"
+              "print(json.dumps(r))\n")
+    for py in PYTHONS:
+        if not py or not os.path.isfile(py):
+            continue
+        try:
+            r = subprocess.run([py, "-I", "-c", script, *map(str, files)], capture_output=True, text=True, timeout=120)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if r.returncode == 0:
+            try:
+                return "tree-sitter", json.loads(r.stdout)
+            except ValueError:
+                continue
+    return "", {}
+
+
+def asmdefs(d: Path) -> dict:
+    """Assembly definitions in the project: folder → {name, references, editor, path}."""
+    out_ = {}
+    for f in walk(d, ".asmdef"):
+        try:
+            j = json.loads(f.read_text(encoding="utf-8-sig"))
+        except ValueError as e:
+            out_[f.parent] = {"name": "", "references": [], "editor": False, "path": f, "error": str(e)}
+            continue
+        refs = [r for r in j.get("references") or [] if isinstance(r, str)]
+        out_[f.parent] = {"name": str(j.get("name", "")), "references": refs, "path": f,
+                          "editor": (j.get("includePlatforms") or []) == ["Editor"], "error": "",
+                          "tests": "UNITY_INCLUDE_TESTS" in (j.get("defineConstraints") or [])}
+    return out_
+
+
+def owner(f: Path, defs: dict) -> dict | None:
+    for p in f.parents:
+        if p in defs:
+            return defs[p]
+    return None
+
+
+def cmd_check(a) -> int:
+    d = Path(a.dir).resolve()
+    problems, warnings = [], []
+    P = pins()
+
+    def prob(where, msg):
+        problems.append(f"{where}: {msg}")
+
+    def warn(where, msg):
+        warnings.append(f"{where}: {msg}")
+
+    # project file and editor version
+    try:
+        cfg = json.loads((d / "nova-xbox.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        cfg = {}
+        prob("nova-xbox.json", f"missing or invalid ({e.__class__.__name__}); run `nova-unity adopt .`")
+    if cfg:
+        if cfg.get("engine") != P["engine_id"]:
+            prob("nova-xbox.json", f"\"engine\" must be \"{P['engine_id']}\"")
+        if not NAME_RE.fullmatch(str(cfg.get("name", ""))):
+            prob("nova-xbox.json", "\"name\" must be 2-31 letters/digits starting with a letter")
+        if not IDENT_RE.fullmatch(str(cfg.get("identity", f"Nova.{cfg.get('name', '')}"))):
+            prob("nova-xbox.json", "\"identity\" must be 3-50 letters, digits, dots or hyphens")
+        if not re.fullmatch(r"\d{1,4}\.\d{1,4}\.\d{1,4}", str(cfg.get("version", "1.0.0"))):
+            prob("nova-xbox.json", "\"version\" must look like 1.2.3")
+        for s in ((cfg.get("unity") or {}).get("scenes") or []):
+            if not (d / s).is_file():
+                prob("nova-xbox.json", f"unity.scenes lists {s}, which does not exist")
+    if not (d / "Assets").is_dir():
+        prob("Assets", "missing: this is not a Unity project")
+    ver = editor_version(d)
+    if ver != P["editor"]["version"]:
+        prob("ProjectSettings/ProjectVersion.txt", f"Unity {ver or '?'} — NOVA builds with {P['editor']['version']} (pinned CI "
+             f"images); write exactly:\n{project_version()}")
+
+    # packages
+    deps = {}
+    try:
+        deps = json.loads((d / "Packages" / "manifest.json").read_text(encoding="utf-8")).get("dependencies") or {}
+    except (OSError, ValueError) as e:
+        prob("Packages/manifest.json", f"missing or invalid ({e.__class__.__name__})")
+    cat = P["packages"]["catalog"]
+    for need in list(P["packages"]["default"]) + ["com.unity.test-framework"]:
+        if need not in deps:
+            prob("Packages/manifest.json", f"{need} is required (`nova-unity packages add . {need}`)")
+    for m in ("physics", "jsonserialize", "audio", "animation", "ui"):
+        if deps and f"com.unity.modules.{m}" not in deps:
+            warn("Packages/manifest.json", f"com.unity.modules.{m} is missing: the engine module is not built in without it")
+    for name, version in deps.items():
+        v = str(version)
+        if name.startswith("com.unity.modules."):
+            continue
+        if v.startswith("file:"):
+            target = (d / "Packages" / v[5:]).resolve()
+            if not str(target).startswith(str(d)):
+                prob("Packages/manifest.json", f"{name} points outside the project ({v}): CI cannot see it")
+            continue
+        if "://" in v or v.startswith("git"):
+            warn("Packages/manifest.json", f"{name} comes from {v}: not pinned by NOVA; prefer a catalog package")
+            continue
+        c = cat.get(name)
+        if name in RETIRED:
+            prob("Packages/manifest.json", f"{name}: {RETIRED[name]}")
+        elif not c:
+            warn("Packages/manifest.json", f"{name} {v} is not in NOVA's catalog: make sure this version exists for Unity "
+                 f"{P['editor']['version']} (packages.unity.com)")
+        elif v != c["version"]:
+            (prob if c.get("core") else warn)("Packages/manifest.json", f"{name} {v}: NOVA pins {c['version']}"
+                                              + (" (core package: it must match the editor)" if c.get("core") else ""))
+
+    # kit, live bridge, workflow
+    for rel in KIT_FILES:
+        f = d / rel
+        if not f.is_file() or f.read_bytes() != (SHARE / "kit" / rel).read_bytes():
+            prob(rel, "missing or changed: run `nova-unity adopt .` (NOVA's kit files are not edited by hand)")
+    if LIVE_JS.is_file() and (not (d / LIVE_DEST).is_file() or (d / LIVE_DEST).read_bytes() != LIVE_JS.read_bytes()):
+        prob(LIVE_DEST, "missing or outdated: run `nova-unity adopt .`")
+    root = repo_root(d)
+    wf = root / WORKFLOW
+    if not wf.is_file() or wf.read_text(encoding="utf-8") != workflow(project_rel(d)):
+        prob(str(WORKFLOW), "missing or changed: run `nova-unity adopt .` (the workflow is generated from NOVA's pins)")
+    for bad in ("Library", "Temp", "Logs", "obj"):
+        if (d / bad).is_dir() and git_tracked(root, d / bad):
+            prob(bad, "is committed: Unity regenerates it; remove it from git and keep it in .gitignore")
+    if (d / "Assets" / "StreamingAssets").is_dir():
+        warn("Assets/StreamingAssets", "not available in the Live Game browser build (NOVA serves flat files only)")
+
+    # assemblies and scripts
+    defs = asmdefs(d)
+    names = {v["name"] for v in defs.values() if v["name"]}
+    seen_names: dict = {}
+    for v in defs.values():
+        rel = os.path.relpath(v["path"], d)
+        if v["error"]:
+            prob(rel, f"invalid JSON: {v['error']}")
+            continue
+        if v["name"] in seen_names:
+            prob(rel, f"assembly name {v['name']} is also used by {seen_names[v['name']]}")
+        seen_names[v["name"]] = rel
+        for r in v["references"]:
+            if r.startswith("GUID:"):
+                warn(rel, f"reference {r} by GUID: NOVA cannot check it; prefer the assembly name")
+            elif r in names:
+                continue
+            elif r in PACKAGE_ASSEMBLIES:
+                if deps and PACKAGE_ASSEMBLIES[r] not in deps:
+                    prob(rel, f"references {r}, but {PACKAGE_ASSEMBLIES[r]} is not in Packages/manifest.json")
+            else:
+                warn(rel, f"references {r}, which is neither in this project nor in NOVA's known package assemblies")
+    scripts = walk(d, ".cs")
+    kit = {(d / k).resolve() for k in KIT_FILES}
+    rule_list = rules()
+    classes: dict = {}
+    tests = {"editmode": 0, "playmode": 0}
+    for f in scripts:
+        rel = os.path.relpath(f, d)
+        try:
+            raw = f.read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeDecodeError):
+            prob(rel, "not readable as UTF-8")
+            continue
+        code = strip_comments(raw)
+        lines = code.splitlines()
+        own = owner(f, defs)
+        editor = "Editor" in f.relative_to(d).parts[:-1] if own is None else own["editor"]
+        n_tests = len(re.findall(r"\[\s*(?:Test|UnityTest|TestCase)\b", code))
+        if n_tests:
+            tests["editmode" if editor else "playmode"] += n_tests
+        if f.resolve() in kit:
+            continue
+        if re.search(r"^\s*using\s+UnityEditor\b", code, re.M) and not editor and "#if UNITY_EDITOR" not in code:
+            prob(rel, "uses UnityEditor outside an Editor folder or editor-only assembly: player builds fail. Move it to "
+                 "an Editor folder or wrap it in #if UNITY_EDITOR")
+        for ns in re.findall(r"^\s*using\s+(?:static\s+)?([A-Za-z_][\w.]*)\s*;", code, re.M):
+            asm = next((v for k, v in NAMESPACE_ASSEMBLY.items() if ns == k or ns.startswith(k + ".")), None)
+            if not asm:
+                continue
+            pkg = PACKAGE_ASSEMBLIES.get(asm)
+            if pkg and deps and pkg not in deps:
+                prob(rel, f"`using {ns};` needs the package {pkg} (`nova-unity packages add . {pkg}`)")
+            if own is not None and asm != own["name"] and asm not in own["references"] and not (
+                    asm == "UnityEngine.TestRunner" and own.get("tests")):
+                prob(rel, f"`using {ns};` needs \"{asm}\" in the \"references\" of {os.path.relpath(own['path'], d)}")
+        for i, line in enumerate(lines, 1):
+            for r in rule_list:
+                if re.search(r["pattern"], line):
+                    (prob if r["level"] == "error" else warn)(f"{rel}:{i}", r["message"])
+        m = re.search(r"\bclass\s+([A-Za-z_]\w*)\s*(?:<[^>]*>)?\s*:\s*(?:UnityEngine\.)?(?:MonoBehaviour|ScriptableObject)\b", code)
+        if m and m.group(1) != f.stem:
+            warn(rel, f"{m.group(1)} derives from MonoBehaviour/ScriptableObject but the file is {f.name}: Unity needs the "
+                 f"file name to match the class to attach it in scenes and prefabs")
+        nsm = re.search(r"^\s*namespace\s+([\w.]+)", code, re.M)
+        asm_name = own["name"] if own else ("Assembly-CSharp-Editor" if editor else "Assembly-CSharp")
+        block_ns = bool(nsm) and not re.search(r"^\s*namespace\s+[\w.]+\s*;", code, re.M)
+        for tm in re.finditer(r"(?<![\w.])(?:class|struct|enum|interface|record)\s+([A-Za-z_]\w*)", code):
+            c = tm.group(1)
+            depth = code.count("{", 0, tm.start()) - code.count("}", 0, tm.start())
+            if depth > (1 if block_ns else 0) or re.search(rf"\bpartial\s+(?:class|struct|record)\s+{c}\b", code):
+                continue                      # nested types and partial types may repeat a name legally
+            key = (asm_name, nsm.group(1) if nsm else "", c)
+            if key in classes and classes[key] != rel:
+                prob(rel, f"type {key[1] + '.' if key[1] else ''}{c} is also defined in {classes[key]} (same assembly): compile error")
+            classes.setdefault(key, rel)
+    for f in walk(d, ".jslib"):
+        if "Pointer_stringify" in f.read_text(encoding="utf-8", errors="replace"):
+            prob(os.path.relpath(f, d), "Pointer_stringify was removed from Unity's WebGL runtime: use UTF8ToString")
+    parser, errs = syntax(scripts)
+    for f, es in errs.items():
+        for line, col, what in es:
+            prob(f"{os.path.relpath(f, d)}:{line}:{col}", f"C# {what}")
+    if not parser:
+        warn("C#", "syntax not checked: tree-sitter-c-sharp is not installed here (the CI compile will report errors)")
+    if tests["editmode"] + tests["playmode"] == 0:
+        warn("Assets/Tests", "no Unity tests: add EditMode/PlayMode tests (an assembly with defineConstraints "
+             "UNITY_INCLUDE_TESTS); the CI runs them before building")
+    big = [f for f in (d / "Assets").rglob("*") if f.is_file() and f.stat().st_size > 95 * 1024 * 1024] if (d / "Assets").is_dir() else []
+    for f in big[:5]:
+        prob(os.path.relpath(f, d), "larger than GitHub's 100 MB file limit: use Git LFS or a smaller asset")
+    ok = not problems
+    return out({"ok": ok, "ran": True, "engine": P["engine_id"], "unity": ver, "pinned": P["editor"]["version"],
+                "scripts": len(scripts), "assemblies": len(defs), "tests": tests, "syntax": parser or "unavailable",
+                "problems": problems[:80], "warnings": warnings[:60], "passed": 0 if problems else 1, "total": 1,
+                "detail": "static checks only: compiling, Unity tests and builds run in GitHub Actions"},
+               a.json, 0 if ok else 1)
+
+
+def git_tracked(root: Path, path: Path) -> bool:
+    try:
+        r = subprocess.run(["git", "-C", str(root), "ls-files", "--", str(path)], capture_output=True, text=True, timeout=30)
+        return bool(r.stdout.strip())
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+# ── packages, rules, workflow, pack-web, doctor ───────────────────────────────────────────────────────────────────
+def cmd_packages(a) -> int:
+    cat = pins()["packages"]["catalog"]
+    if a.action != "add":
+        return out({"unity": pins()["editor"]["version"], "packages": [{"name": k, **v} for k, v in cat.items()]}, a.json, 0)
+    if not a.dir or not a.name:
+        return out({"ok": False, "error": "usage: nova-unity packages add DIR NAME"}, a.json, 2)
+    if a.name not in cat:
+        return out({"ok": False, "error": f"{a.name} is not in NOVA's catalog", "catalog": sorted(cat)}, a.json, 2)
+    mf = Path(a.dir).resolve() / "Packages" / "manifest.json"
+    m = json.loads(mf.read_text(encoding="utf-8"))
+    m.setdefault("dependencies", {})[a.name] = cat[a.name]["version"]
+    m["dependencies"] = dict(sorted(m["dependencies"].items()))
+    mf.write_text(json.dumps(m, indent=2) + "\n", encoding="utf-8")
+    asm = [k for k, v in PACKAGE_ASSEMBLIES.items() if v == a.name]
+    return out({"ok": True, "added": a.name, "version": cat[a.name]["version"],
+                "note": f"scripts in an assembly definition also need {', '.join(asm)} in its \"references\"" if asm else ""},
+               a.json, 0)
+
+
+def cmd_rules(a) -> int:
+    word = (a.word or "").lower()
+    rs = [r for r in rules() if not word or word in json.dumps(r).lower()]
+    return out({"rules": [{"level": r["level"], "message": r["message"]} for r in rs]}, a.json, 0)
+
+
+def cmd_workflow(a) -> int:
+    print(workflow(project_rel(Path(a.dir).resolve())), end="")
+    return 0
+
+
+def cmd_pack_web(a) -> int:
+    """Same flattening as the workflow, for a build made elsewhere (e.g. the owner's PC): index.html, nova-live.js,
+    nova-build.json and Build/* side by side, only the file types NOVA serves."""
+    src, dst = Path(a.src).resolve(), Path(a.out).resolve()
+    if not (src / "index.html").is_file() or not (src / "Build").is_dir():
+        return out({"ok": False, "error": f"{src} is not a Unity WebGL build (index.html + Build/)"}, a.json, 2)
+    files = [src / "index.html"] + [src / n for n in ("nova-live.js", "nova-build.json") if (src / n).is_file()]
+    files += sorted(p for p in (src / "Build").iterdir() if p.is_file())
+    allowed = tuple(pins()["web"]["files"])
+    bad = [p.name for p in files if not WEB_NAME.match(p.name) or not p.name.endswith(allowed)]
+    if bad or len(files) > 64:
+        return out({"ok": False, "error": "unexpected files (compression must be off, no subfolders): " + ", ".join(bad[:5])}, a.json, 1)
+    if not (src / "nova-live.js").is_file():
+        return out({"ok": False, "error": "nova-live.js is missing: the build did not use the Nova WebGL template"}, a.json, 1)
+    shutil.rmtree(dst, ignore_errors=True)
+    dst.mkdir(parents=True)
+    for p in files:
+        shutil.copy2(p, dst / p.name)
+    return out({"ok": True, "out": str(dst), "files": len(files), "bytes": sum(p.stat().st_size for p in files)}, a.json, 0)
+
+
+def cmd_doctor(a) -> int:
+    probe, _ = syntax([SHARE / "kit" / "Assets" / "Nova" / "Runtime" / "NovaJson.cs"])
+    editor = os.environ.get("UNITY_PATH", "")
+    return out({"ok": True, "engine": pins()["engine_id"], "unity": pins()["editor"]["version"],
+                "route": "github-actions", "local_editor": bool(editor and os.path.isfile(editor)),
+                "syntax_checker": bool(probe), "kit": str(SHARE), "nova_live_js": LIVE_JS.is_file(),
+                "detail": "Unity does not run in NOVA's agent: the project's GitHub Actions workflow compiles, tests and "
+                          "builds it (docs/UNITY.md)"}, a.json, 0)
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="nova-unity", description=__doc__.split("\n\n")[0])
+    ap.add_argument("--json", action="store_true")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("init")
+    s.add_argument("dir")
+    s.add_argument("--name", required=True)
+    s.add_argument("--identity")
+    s = sub.add_parser("adopt")
+    s.add_argument("dir")
+    s.add_argument("--name")
+    s = sub.add_parser("check")
+    s.add_argument("dir", nargs="?", default=".")
+    s = sub.add_parser("packages")
+    s.add_argument("action", nargs="?", choices=["list", "add"], default="list")
+    s.add_argument("dir", nargs="?")
+    s.add_argument("name", nargs="?")
+    s = sub.add_parser("rules")
+    s.add_argument("word", nargs="?")
+    s = sub.add_parser("workflow")
+    s.add_argument("dir", nargs="?", default=".")
+    s = sub.add_parser("pack-web")
+    s.add_argument("src")
+    s.add_argument("out")
+    sub.add_parser("doctor")
+    a = ap.parse_args(argv)
+    if "--json" in (argv if argv is not None else sys.argv[1:]):
+        a.json = True
+    return {"init": cmd_init, "adopt": cmd_adopt, "check": cmd_check, "packages": cmd_packages, "rules": cmd_rules,
+            "workflow": cmd_workflow, "pack-web": cmd_pack_web, "doctor": cmd_doctor}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

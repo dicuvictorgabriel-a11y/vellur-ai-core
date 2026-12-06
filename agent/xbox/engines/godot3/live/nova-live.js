@@ -1,6 +1,7 @@
-/* NOVA Live Game Studio bridge, loaded in the <head> of a Godot 3.6 web export before the engine starts
- * (docs/LIVE-GAME-STUDIO.md). NOVA serves the game in a sandboxed frame (an opaque origin with no access to the
- * dashboard, its cookies or its API), so the Live page drives it only with postMessage: {nova: "live", id, cmd, args}
+/* NOVA Live Game Studio bridge, loaded in the <head> of a Godot 3.6 web export (or of a Unity build made with
+ * NOVA's WebGL template, docs/UNITY.md) before the engine starts (docs/LIVE-GAME-STUDIO.md). NOVA serves the game in
+ * a sandboxed frame (an opaque origin with no access to the dashboard, its cookies or its API), so the Live page
+ * drives it only with postMessage: {nova: "live", id, cmd, args}
  * from window.parent, answered with {nova: "live", id, ok, result|error}; the game also posts {nova: "live", event:
  * "state" | "ready" | "error"}. The same functions are on window.__novaLive for tests in the frame itself:
  *
@@ -19,7 +20,11 @@
 (function () {
   "use strict";
   var KEEP_STATES = 120, KEEP_LOGS = 300, KEEP_INPUT_MS = 60000, BUFFER_MS = 30000, BUFFER_MAX_BYTES = 40 * 1024 * 1024;
-  var live = { states: [], logs: [], inputs: [], started: Date.now(), build: null, errors: 0 };
+  // Which engine runs in this page: the Godot export loads this file plainly; NOVA's Unity WebGL template (docs/UNITY.md)
+  // adds data-engine="unity". Only engine-specific fixes depend on it (the Godot trigger rescale below).
+  var me = document.currentScript;
+  var ENGINE = (me && me.getAttribute("data-engine")) || "godot3";
+  var live = { states: [], logs: [], inputs: [], started: Date.now(), build: null, errors: 0, engine: ENGINE };
   window.__novaLive = live;
 
   /* ── sandbox: an opaque origin has no service workers or storage; hide what would throw so the engine starts ── */
@@ -157,9 +162,10 @@
   var realGet = function () { try { return nativeGet() || []; } catch (e) { return []; } };
   // Godot 3.6 feeds standard buttons 6/7 (LT/RT, 0..1) to the engine as full-range axes (-1..1); nova_live.gd maps
   // them as axes and this view rescales them, so the game reads 0 at rest and the true analog value when pressed
-  // (physical and virtual pads alike). Everything else is passed through unchanged.
+  // (physical and virtual pads alike). Everything else is passed through unchanged. Unity's Input System reads the
+  // standard mapping's triggers as buttons 6/7 (0..1) itself, so Unity pages get the pads unchanged.
   function engineView(p) {
-    if (!p || p.mapping !== "standard" || !p.buttons || p.buttons.length < 8) return p;
+    if (ENGINE !== "godot3" || !p || p.mapping !== "standard" || !p.buttons || p.buttons.length < 8) return p;
     var buttons = Array.prototype.map.call(p.buttons, function (b, i) {
       return i === 6 || i === 7 ? { pressed: b.pressed, touched: b.touched, value: 2 * b.value - 1 } : b;
     });

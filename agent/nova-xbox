@@ -17,13 +17,15 @@ works and by NOVA's runner for the trusted verification after the run.
   nova-xbox api show CLASS[.MEMBER] | api find WORD        signatures from the pinned engine's own ClassDB
   nova-xbox api index [--verify]                           regenerate (or compare) the index with `godot --doctool`
 
-Two engines (nova-xbox.json "engine"; docs/XBOX-ENGINES.md):
+Engines (nova-xbox.json "engine"; docs/XBOX-ENGINES.md, docs/UNITY.md):
   "kit" (default)  NOVA's lightweight Direct3D 11 kit (agent/xbox/kit): C++ games compiled with llvm-mingw. Small and
                    fast; no mesh, texture or audio loading.
   "godot3"         Godot Engine 3.6 (MIT), the full 3D engine: imported glTF meshes, textures, materials, lights and
                    shadows, animation, 3D audio, Bullet physics, controller input and vibration. The project is exported
                    with Godot's official prebuilt UWP template by the Linux headless editor; native C code (GDNative)
                    is compiled with the same llvm-mingw toolchain. Tests run headless with the same Godot binary.
+  "unity6"         Unity 6.3 LTS through `nova-unity` (C#). Nothing Unity runs here: the project's own GitHub Actions
+                   workflow builds it with the owner's Unity licence; `test`/`build` here only say so.
 
 Every command prints one JSON object with --json. Exit codes: 0 ok, 1 the build/test/audit failed, 2 bad usage or a
 missing tool. A successful build proves compilation, linking and package structure only: never that the game runs on
@@ -64,7 +66,11 @@ PYTHON = os.environ.get("NOVA_XBOX_PYTHON", "/opt/nova-xbox/bin/python3")
 CACHE = Path(os.environ.get("NOVA_XBOX_CACHE") or (Path(os.environ.get("AGENT_WORK", str(Path.home()))) / ".cache" / "nova-xbox"))
 PUBLISHER = os.environ.get("NOVA_XBOX_PUBLISHER", "CN=NOVA-Xbox-Developer")
 GODOT_HOME = Path(os.environ.get("NOVA_GODOT_HOME", "/opt/godot"))   # godot, templates/uwp_x64_*.zip, engine.json
-ENGINES = ("kit", "godot3")
+ENGINES = ("kit", "godot3", "unity6")
+UNITY_TOOL = os.environ.get("NOVA_UNITY", "nova-unity")
+UNITY_CI = ("Unity does not run in NOVA's agent: the project's GitHub Actions workflow (.github/workflows/nova-unity.yml, "
+            "game-ci) compiles it, runs its tests and builds the browser and Xbox packages; `nova-unity check` runs NOVA's "
+            "static checks here (docs/UNITY.md)")
 TRIPLE = "x86_64-w64-mingw32uwp"
 CXXFLAGS = ["-std=c++17", "-O2", "-Wall", "-Wno-unused-function", "-ffunction-sections", "-fdata-sections"]
 LDFLAGS = ["-static", "-mwindows", "-municode", "-Wl,--appcontainer", "-Wl,--gc-sections", "-s"]
@@ -168,7 +174,18 @@ def load_project(d: Path) -> dict:
         if not isinstance(play, list) or not all(isinstance(x, str) and x.endswith(".json") for x in play):
             raise ProjectError("godot.playtest must list scenario files like [\"playtest/*.json\"]")
         p["godot"] = {"project": proj, "native": nat, "tests": tests, "playtest": play}
+    if engine == "unity6":
+        u = p.get("unity") or {}
+        if not isinstance(u, dict):
+            raise ProjectError("unity must be an object")
+        if not (d / "Assets").is_dir():
+            raise ProjectError("a unity6 game is a Unity project: nova-xbox.json sits next to Assets/ (run `nova-unity init`)")
+        p["unity"] = {"scenes": list(u.get("scenes") or []), "always_include_shaders": list(u.get("always_include_shaders") or [])}
     return p
+
+
+def unity_tool() -> str:
+    return shutil.which(UNITY_TOOL) or (UNITY_TOOL if os.path.isfile(UNITY_TOOL) else "")
 
 
 def files(d: Path, patterns: list) -> list[Path]:
@@ -1036,6 +1053,9 @@ def cmd_doctor(a) -> int:
         except ProjectError as e:
             info["project_error"] = str(e)
     info["engine"] = engine
+    if engine == "unity6":
+        missing = [] if unity_tool() else ["nova-unity"]
+        info.update(route="github-actions", detail=UNITY_CI)
     if engine == "godot3":
         missing = [k for k in missing if k not in ("kit", "host_compiler")]
         if not g["ready"]:
@@ -1053,7 +1073,8 @@ def cmd_engines(a) -> int:
     return out({"ok": True, "engines": {
         "kit": {"installed": kit_ok, "toolchain": compiler_id(tool(f"{TRIPLE}-clang++")) if kit_ok else ""},
         "godot3": {"installed": g["ready"], "version": spec.get("version", ""), "editor": g["editor"],
-                   "templates": g["templates"], "licence": spec.get("licence", "")}}}, a.json, 0)
+                   "templates": g["templates"], "licence": spec.get("licence", "")},
+        "unity6": {"installed": bool(unity_tool()), "route": "github-actions", "detail": UNITY_CI}}}, a.json, 0)
 
 
 def cmd_init(a) -> int:
@@ -1084,6 +1105,8 @@ def cmd_test(a) -> int:
         p = load_project(d)
         if p["engine"] == "godot3":
             return godot_test(a, d, p)
+        if p["engine"] == "unity6":
+            return out({"ok": None, "ran": False, "engine": "unity6", "detail": UNITY_CI}, a.json, 0)
         tests = files(d, p["tests"])
         srcs = files(d, p["sources"])
     except ProjectError as e:
@@ -1129,6 +1152,10 @@ def cmd_build(a) -> int:
         return fail("project", str(e), 2)
     if p["engine"] == "kit" and not srcs:
         return fail("project", "no source files match `sources` in nova-xbox.json", 2)
+    if p["engine"] == "unity6":
+        rep.update(ok=None, stage="ci", engine_id="unity6", name=p["name"], identity=p["identity"], detail=UNITY_CI)
+        rep.pop("log", None)
+        return out(rep, a.json, 0)
     version = f"{p['version']}.{max(0, min(int(a.build_number or 0), 65535))}"
     rep.update(name=p["name"], identity=p["identity"], version=version, publisher=PUBLISHER, engine_id=p["engine"],
                package_family=f"{p['identity']}_*", app_id="Game" if p["engine"] == "kit" else "App")

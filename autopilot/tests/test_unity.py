@@ -1,0 +1,488 @@
+"""NOVA's Unity route (docs/UNITY.md): nova-unity (project tool, static checks, generated workflow), nova-xbox's unity6
+engine, the controller's GitHub Actions driver (app/unity.py) against a mocked GitHub, the write-only licence, the
+quality gate and the registry. Unity itself never runs here and nothing reaches GitHub: the CI run is simulated."""
+import base64
+import hashlib
+import importlib.util
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+import httpx
+import pytest
+
+import test_agent
+from app import engines as reg
+from app import quality as qa
+from app.unity import SECRETS, UnityCI, licence_looks_valid
+from test_agent import ADMIN, WRITE, agents  # noqa: F401  (agents is a fixture)
+
+ROOT = Path(__file__).resolve().parents[2]
+TOOL = ROOT / "agent" / "nova-unity"
+XBOX = ROOT / "agent" / "nova-xbox"
+REQUIRED = os.environ.get("NOVA_UNITY_REQUIRED") == "1"     # CI installs tree-sitter-c-sharp and actionlint
+LICENCE = "<root><License id=\"Terms\"><DeveloperData Value=\"AAAA\"/><Features/></License></root>"
+
+
+def env():
+    e = dict(os.environ)
+    e.setdefault("NOVA_UNITY_PYTHON", sys.executable)
+    return e
+
+
+def cli(*args):
+    p = subprocess.run([sys.executable, str(TOOL), "--json", *args], capture_output=True, text=True, env=env(), timeout=300)
+    return p.returncode, json.loads(p.stdout[p.stdout.index("{"):])
+
+
+def has_parser() -> bool:
+    py = env()["NOVA_UNITY_PYTHON"]
+    return subprocess.run([py, "-c", "import tree_sitter, tree_sitter_c_sharp"], capture_output=True).returncode == 0
+
+
+def game(tmp_path: Path) -> Path:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    code, out = cli("init", str(repo / "game"), "--name", "Kinetic")
+    assert code == 0 and out["ok"], out
+    return repo / "game"
+
+
+def problems(out) -> str:
+    return "\n".join(f"{p}" for p in out.get("problems") or [])
+
+
+# ── nova-unity: init, check, negative cases ────────────────────────────────────────────────────────────────────────
+def test_init_creates_a_project_that_passes_the_check(tmp_path):
+    g = game(tmp_path)
+    pins = json.loads((ROOT / "agent" / "unity" / "unity.json").read_text())
+    assert (g / "ProjectSettings" / "ProjectVersion.txt").read_text().startswith(f"m_EditorVersion: {pins['editor']['version']}")
+    for f in ("Assets/Nova/Editor/NovaBuild.cs", "Assets/Nova/Runtime/NovaLive.cs", "Assets/WebGLTemplates/Nova/nova-live.js",
+              "Assets/Game/GameBoot.cs", "Assets/Tests/PlayMode/PlayerBallTests.cs", "nova-xbox.json"):
+        assert (g / f).is_file(), f
+    assert (g.parent / ".github" / "workflows" / "nova-unity.yml").is_file()      # workflows live at the repository root
+    assert "/game/[Ll]ibrary/" in (g.parent / ".gitignore").read_text()
+    cfg = json.loads((g / "nova-xbox.json").read_text())
+    assert cfg["engine"] == "unity6" and cfg["identity"] == "Nova.Kinetic"
+    code, out = cli("check", str(g))
+    assert code == 0 and out["ok"], problems(out)
+    assert out["tests"]["editmode"] >= 1 and out["tests"]["playmode"] >= 1 and out["scripts"] >= 6
+    if REQUIRED:
+        assert has_parser()
+    if has_parser():
+        assert out["syntax"] != "unavailable"
+    code, again = cli("init", str(g), "--name", "Kinetic")
+    assert code == 2 and "adopt" in again["error"]
+
+
+def test_check_reports_the_mistakes_models_make_in_unity_6(tmp_path):
+    g = game(tmp_path)
+    (g / "Assets" / "Game" / "Broken.cs").write_text(
+        "using UnityEngine;\nusing UnityEditor;\nusing Unity.Cinemachine;\n"
+        "public class Broken : MonoBehaviour {\n"
+        "  void Start() { Application.LoadLevel(1); var r = GetComponent<Rigidbody>(); r.sleepVelocity = 1; }\n"
+        "}\n")
+    (g / "Assets" / "Game" / "Godotish.cs").write_text("extends Node\nfunc _ready():\n\tpass\n")
+    (g / "Assets" / "Game" / "Dup.cs").write_text("using UnityEngine;\nnamespace Game { public class PlayerBall : MonoBehaviour {} }\n")
+    code, out = cli("check", str(g))
+    text = problems(out)
+    assert code == 1 and not out["ok"]
+    assert "UnityEditor" in text                               # editor API in a player script
+    assert "Unity.Cinemachine" in text or "cinemachine" in text  # namespace without package / asmdef reference
+    assert "LoadLevel" in text and "sleepVelocity" in text
+    assert "Godotish.cs" in text                                # GDScript is not C#
+    assert "PlayerBall" in text and "also defined" in text      # duplicate type in one assembly
+
+
+def test_check_enforces_pins_packages_and_the_kit(tmp_path):
+    g = game(tmp_path)
+    pv = g / "ProjectSettings" / "ProjectVersion.txt"
+    pv.write_text("m_EditorVersion: 2020.1.9f1\n")
+    mf = g / "Packages" / "manifest.json"
+    m = json.loads(mf.read_text())
+    m["dependencies"]["com.unity.textmeshpro"] = "3.0.6"
+    m["dependencies"]["com.unity.test-framework"] = "1.1.0"
+    m["dependencies"]["com.example.thing"] = "file:../../outside"
+    mf.write_text(json.dumps(m))
+    kit = g / "Assets" / "Nova" / "Editor" / "NovaBuild.cs"
+    kit.write_text(kit.read_text() + "\n// changed\n")
+    code, out = cli("check", str(g))
+    text = problems(out)
+    assert code == 1
+    for needle in ("2020.1.9f1", "textmeshpro", "test-framework", "file:", "NovaBuild.cs"):
+        assert needle in text, needle
+    # adopt restores the kit and reports (never changes) the editor version
+    code, out = cli("adopt", str(g))
+    assert code == 0 and out["upgrade_needed"] and "2020.1.9f1" in out["note"]
+    assert pv.read_text() == "m_EditorVersion: 2020.1.9f1\n"
+    assert "// changed" not in kit.read_text()
+
+
+def test_packages_catalog_and_add(tmp_path):
+    g = game(tmp_path)
+    code, out = cli("packages")
+    names = {p["name"] for p in out["packages"]}
+    assert {"com.unity.inputsystem", "com.unity.cinemachine", "com.unity.ai.navigation"} <= names
+    code, out = cli("packages", "add", str(g), "com.unity.cinemachine")
+    assert code == 0 and "Unity.Cinemachine" in out["note"]
+    assert json.loads((g / "Packages" / "manifest.json").read_text())["dependencies"]["com.unity.cinemachine"] == out["version"]
+    code, out = cli("packages", "add", str(g), "com.example.unknown")
+    assert code == 2 and "catalog" in out
+
+
+def test_pack_web_flattens_only_a_nova_template_build(tmp_path):
+    src = tmp_path / "webgl"
+    (src / "Build").mkdir(parents=True)
+    (src / "index.html").write_text("<html></html>")
+    for n in ("Game.loader.js", "Game.framework.js", "Game.wasm", "Game.data"):
+        (src / "Build" / n).write_bytes(b"x")
+    code, out = cli("pack-web", str(src), str(tmp_path / "out"))
+    assert code == 1 and "nova-live.js" in out["error"]
+    (src / "nova-live.js").write_text("//")
+    code, out = cli("pack-web", str(src), str(tmp_path / "out"))
+    assert code == 0 and out["files"] == 6
+    assert sorted(os.listdir(tmp_path / "out")) == sorted(["index.html", "nova-live.js", "Game.loader.js", "Game.framework.js",
+                                                           "Game.wasm", "Game.data"])
+    (src / "Build" / "Game.wasm.br").write_bytes(b"x")         # compressed builds cannot be served by Live Game
+    code, out = cli("pack-web", str(src), str(tmp_path / "out"))
+    assert code == 1 and "compression" in out["error"]
+
+
+# ── the generated workflow ─────────────────────────────────────────────────────────────────────────────────────────
+def test_workflow_is_generated_pinned_and_lints(tmp_path):
+    g = game(tmp_path)
+    wf = (g.parent / ".github" / "workflows" / "nova-unity.yml").read_text()
+    p = subprocess.run([sys.executable, str(TOOL), "workflow", str(g)], capture_output=True, text=True, env=env())
+    assert p.returncode == 0 and p.stdout == wf
+    uses = re.findall(r"uses:\s*(\S+)", wf)
+    assert uses and all(re.fullmatch(r"[\w.-]+/[\w./-]+@[0-9a-f]{40}", u) for u in uses), uses
+    pins = json.loads((ROOT / "agent" / "unity" / "unity.json").read_text())
+    assert pins["editor"]["version"] in wf and "nova-ci/**" in wf and "projectPath: game" in wf
+    for secret in SECRETS:
+        assert f"secrets.{secret}" in wf
+    assert "Nova.EditorTools.NovaBuild.BuildWeb" in wf and "Nova.EditorTools.NovaBuild.BuildUWP" in wf
+    assert "AppxPackageSigningEnabled=false" in wf and "SideloadOnly" in wf
+    lint = shutil.which("actionlint") or str(Path(env()["NOVA_UNITY_PYTHON"]).parent / "actionlint")
+    if not os.path.isfile(lint):
+        if REQUIRED:
+            pytest.fail("actionlint is required in CI")
+        pytest.skip("actionlint not installed")
+    r = subprocess.run([lint, "-shellcheck=", "-pyflakes=", str(g.parent / ".github" / "workflows" / "nova-unity.yml")],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_kit_sources_and_live_flag():
+    kit = ROOT / "agent" / "unity" / "kit" / "Assets"
+    build = (kit / "Nova" / "Editor" / "NovaBuild.cs").read_text()
+    assert "EditorApplication.Exit" in build and "IPostprocessBuildWithReport" in build
+    tpl = (kit / "WebGLTemplates" / "Nova" / "index.html").read_text()
+    assert 'data-engine="unity"' in tpl and "createUnityInstance" in tpl
+    js = (ROOT / "agent" / "xbox" / "engines" / "godot3" / "live" / "nova-live.js").read_text()
+    assert "data-engine" in js and "godot3" in js
+    asm = json.loads((kit / "Nova" / "Editor" / "Nova.Editor.asmdef").read_text())
+    assert asm["includePlatforms"] == ["Editor"]
+
+
+# ── nova-xbox knows the unity6 engine ──────────────────────────────────────────────────────────────────────────────
+def xbox(*args):
+    e = env()
+    e["NOVA_UNITY"] = str(TOOL)
+    p = subprocess.run([sys.executable, str(XBOX), "--json", *args], capture_output=True, text=True, env=e, timeout=300)
+    return p.returncode, json.loads(p.stdout[p.stdout.index("{"):])
+
+
+def test_nova_xbox_routes_unity_games_to_ci(tmp_path):
+    g = game(tmp_path)
+    code, out = xbox("test", str(g))
+    assert out["ok"] is None and out["engine"] == "unity6" and "GitHub Actions" in out["detail"]
+    code, out = xbox("build", str(g))
+    assert out["ok"] is None and out["stage"] == "ci" and out["engine_id"] == "unity6"
+    code, out = xbox("engines")
+    assert "unity6" in json.dumps(out)
+    (g / "Assets").rename(g / "NotAssets")
+    code, out = xbox("test", str(g))
+    assert not out.get("ok") and "Assets" in json.dumps(out)
+
+
+# ── the runner: a CI browser build is unpacked with the same rules ─────────────────────────────────────────────────
+def test_runner_accepts_only_flat_ci_browser_builds(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location("agent_runner_unity", ROOT / "agent" / "runner.py")
+    runner = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(runner)
+    monkeypatch.setattr(runner, "save_state", lambda t: None)
+    monkeypatch.setattr(runner, "web_runtime", lambda t, proj, wdir, out: {"ran": True, "ok": True})
+
+    def zipped(files):
+        p = tmp_path / f"w{len(os.listdir(tmp_path))}.zip"
+        with zipfile.ZipFile(p, "w") as z:
+            for n, b in files.items():
+                z.writestr(n, b)
+        return str(p)
+    t = {}
+    good = zipped({"index.html": "<html>", "nova-live.js": "//", "G.loader.js": "1", "G.wasm": "1", "G.data": "1"})
+    r = runner.ci_web(t, good, str(tmp_path / "web"), str(tmp_path))
+    assert r["ok"] and r["files"] == 5 and t["xbox_web"] == os.path.realpath(good) and r["runtime"]["ok"]
+    for bad in ({"index.html": "x", "Build/G.wasm": "1"}, {"index.html": "x", "evil.sh": "1"}, {"G.wasm": "1"}):
+        t = {}
+        r = runner.ci_web(t, zipped(bad), str(tmp_path / "web2"), str(tmp_path))
+        assert not r["ok"] and "xbox_web" not in t
+
+
+# ── the controller drives GitHub Actions (mocked GitHub, mocked workspace) ─────────────────────────────────────────
+def zip_bytes(files: dict) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        for n, b in files.items():
+            z.writestr(n, b)
+    return buf.getvalue()
+
+
+NUNIT = ('<test-run id="2" testcasecount="{t}" result="{r}" total="{t}" passed="{p}" failed="{f}">'
+         '<test-suite><test-case fullname="Game.Tests.PlayerBallTests.BallRolls" result="{cr}">'
+         '<failure><message>Expected 1 but was 0</message></failure></test-case></test-suite></test-run>')
+
+
+class CI:
+    """GitHub Actions as NOVA sees it through the REST API."""
+
+    def __init__(self, mode="web", jobs=None, tests_failed=0, secrets_present=(), log=""):
+        from nacl import public
+        self.key = public.PrivateKey.generate()
+        self.mode, self.secrets_present, self.log, self.put = mode, set(secrets_present), log, {}
+        self.jobs = jobs or {"licence": "success", "test": "success", "web": "success",
+                             "uwp": "success" if mode == "xbox" else "skipped"}
+        p, f = 3 - tests_failed, tests_failed
+        self.tests = zip_bytes({"editmode-results.xml": NUNIT.format(t=1, p=1, f=0, r="Passed", cr="Passed"),
+                                "playmode-results.xml": NUNIT.format(t=2, p=p - 1, f=f, r="Failed" if f else "Passed",
+                                                                     cr="Failed" if f else "Passed")})
+        self.web = zip_bytes({"index.html": "<html>", "nova-live.js": "//", "Kinetic.loader.js": "1", "Kinetic.wasm": "1",
+                              "Kinetic.data": "1", "nova-build.json": "{}"})
+        self.uwp = zip_bytes({"Kinetic_1.0.12.0_x64.appx": b"APPX" * 100,
+                              "nova-build.json": json.dumps({"unity": "6000.3.10f1", "name": "Kinetic",
+                                                             "identity": "Nova.Kinetic", "version": "1.0.12.0"}),
+                              "dependencies/Microsoft.VCLibs.x64.14.00.appx": b"V"})
+
+    def handle(self, req: httpx.Request):
+        p = req.url.path
+        if not p.startswith("/repos/o/r/actions/"):
+            return None
+        a = p[len("/repos/o/r/actions/"):]
+        if a == "secrets/public-key":
+            from nacl import encoding
+            return httpx.Response(200, json={"key_id": "k1", "key": self.key.public_key.encode(encoding.Base64Encoder()).decode()})
+        if a.startswith("secrets/") and req.method == "PUT":
+            self.put[a.split("/")[1]] = json.loads(req.content)
+            return httpx.Response(201)
+        if a == "secrets":
+            return httpx.Response(200, json={"secrets": [{"name": n} for n in sorted(self.secrets_present)]})
+        if a == "runs":
+            return httpx.Response(200, json={"workflow_runs": [{"id": 77, "name": "nova-unity", "status": "completed",
+                                                                "conclusion": "success" if all(v != "failure" for v in self.jobs.values()) else "failure",
+                                                                "path": ".github/workflows/nova-unity.yml@nova-ci/x",
+                                                                "html_url": "https://github.com/o/r/actions/runs/77"}]})
+        if a == "runs/77/jobs":
+            return httpx.Response(200, json={"jobs": [{"id": i, "name": n, "conclusion": c,
+                                                       "steps": [{"name": "Unity tests", "conclusion": c}]}
+                                                      for i, (n, c) in enumerate(self.jobs.items(), 1)]})
+        if a.startswith("jobs/") and a.endswith("/logs"):
+            return httpx.Response(200, text=self.log)
+        if a == "runs/77/artifacts":
+            arts = []
+            if self.jobs.get("test") == "success" or self.jobs.get("test") == "failure":
+                arts.append(("nova-tests", 1, self.tests))
+            if self.jobs.get("web") == "success":
+                arts.append(("nova-web", 2, self.web))
+            if self.jobs.get("uwp") == "success":
+                arts.append(("nova-uwp", 3, self.uwp))
+            return httpx.Response(200, json={"artifacts": [
+                {"name": n, "id": i, "size_in_bytes": len(b), "expired": False,
+                 "archive_download_url": f"https://api.github.com/repos/o/r/actions/artifacts/{i}/zip"} for n, i, b in arts]})
+        m = re.fullmatch(r"artifacts/(\d)/zip", a)
+        if m:
+            return httpx.Response(200, content={"1": self.tests, "2": self.web, "3": self.uwp}[m.group(1)])
+        return httpx.Response(404)
+
+
+@pytest.fixture
+def unity_rig(agents, monkeypatch):
+    """An AgentManager whose GitHub also answers the Actions API and whose workspace accepts CI builds."""
+    uploads: dict = {}
+    real_runner = test_agent.FakeRunner.handler
+
+    def runner_handler(self, req):
+        p = req.url.path
+        if req.method == "PUT" and p.endswith(("/xbox-web", "/xbox-package")):
+            body = req.content
+            uploads[p.rsplit("/", 1)[1]] = body
+            if p.endswith("/xbox-web"):
+                return httpx.Response(200, json={"ok": True, "ran": True, "files": 6, "bytes": len(body),
+                                                 "runtime": {"ran": True, "ok": True, "verdict": "healthy", "seconds": 60,
+                                                             "errors": {"total": 0}, "phases": [{"name": "gameplay"}]}})
+            return httpx.Response(200, json={"ok": True, "bytes": len(body)})
+        return real_runner(self, req)
+    monkeypatch.setattr(test_agent.FakeRunner, "handler", runner_handler)
+    monkeypatch.setattr(UnityCI, "POLL_S", 0.0)
+
+    def build(ci: CI):
+        real_gh = test_agent.FakeGitHub.handler
+        monkeypatch.setattr(test_agent.FakeGitHub, "handler", lambda self, req: ci.handle(req) or real_gh(self, req))
+        ctrl, router, mgr, runner, gh, admin = agents()
+        mgr.set_github_token("github_pat_" + "a" * 30)
+        task = {"id": 5, "repo": "o/r", "base": "main", "state": "done"}
+        monkeypatch.setattr(mgr, "task", lambda tid: dict(task) if tid == 5 else None)
+        return ctrl, mgr, gh, admin
+    build.uploads = uploads
+    return build
+
+
+def static_ok():
+    return {"ran": True, "engine": "unity6", "route": "ci", "unity_version": "6000.3.10f1", "name": "Kinetic", "identity": "Nova.Kinetic",
+            "unity_check": {"ran": True, "ok": True, "scripts": 9, "syntax": "tree-sitter-c-sharp", "problems": []}}
+
+
+def statuses(xf):
+    return {c["id"]: c["status"] for c in qa._xbox_checks(xf)}
+
+
+@pytest.mark.asyncio
+async def test_without_a_licence_nothing_is_built_and_the_gate_says_unavailable(unity_rig):
+    ctrl, mgr, gh, admin = unity_rig(CI())
+    xf = await mgr.unity.facts(5, static_ok(), "web")
+    assert xf["ci"]["ran"] is False and xf["ci"]["licence"] == "missing"
+    assert "Settings → Xbox console" in xf["ci"]["reason"]
+    assert not [c for c in gh.calls if c[1].endswith("/git/commits")]           # nothing was pushed, no minutes used
+    st = statuses(xf)
+    assert st["unity_check"] == "passed" and st["unity_ci"] == "unavailable" and "unity_web_build" not in st
+    assert xf["build"]["ok"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_failed_static_check_spends_no_ci_minutes(unity_rig):
+    ctrl, mgr, gh, admin = unity_rig(CI(secrets_present=SECRETS))
+    bad = static_ok()
+    bad["unity_check"] = {"ran": True, "ok": False, "problems": ["Assets/Game/A.cs: UnityEditor in a player script"]}
+    xf = await mgr.unity.facts(5, bad, "web")
+    assert xf["ci"]["ran"] is False and not [c for c in gh.calls if "/actions/" in c[1]]
+    assert statuses(xf)["unity_check"] == "failed"
+    ctrl.settings.update({"agent_unity_ci": False})
+    xf = await mgr.unity.facts(5, static_ok(), "web")
+    assert xf["ci"]["ran"] is False and "switched off" in xf["ci"]["reason"]
+
+
+@pytest.mark.asyncio
+async def test_verification_run_collects_tests_and_the_browser_build(unity_rig):
+    ci = CI(secrets_present=SECRETS)
+    ctrl, mgr, gh, admin = unity_rig(ci)
+    xf = await mgr.unity.facts(5, static_ok(), "web")
+    c = xf["ci"]
+    assert c["ran"] and c["branch"] == "nova-ci/web/task-5" and c["commit"] == "commit1" and c["run_id"] == 77
+    assert not ci.put                                                             # secrets already there: none written
+    assert xf["tests"]["ok"] and xf["tests"]["passed"] == 3 and xf["tests"]["modes"] == ["editmode", "playmode"]
+    assert xf["web"]["ok"] and xf["web"]["source"]["commit"] == "commit1"
+    assert zipfile.ZipFile(io.BytesIO(unity_rig.uploads["xbox-web"])).namelist()[0] == "index.html"
+    assert xf["build"]["ok"] is None and xf["build"]["stage"] == "ci_web"
+    st = statuses(xf)
+    assert st["xbox_tests"] == st["unity_web_build"] == st["web_runtime_health"] == "passed"
+    assert "xbox_build" not in st                                                 # a browser build is not a package
+    files = [c for c in gh.calls if c[1].endswith("/git/blobs")]
+    assert files                                                                  # the task's files were pushed
+
+
+@pytest.mark.asyncio
+async def test_compiler_errors_and_failing_tests_go_back_to_the_agent(unity_rig):
+    log = ("2026-12-06T10:00:00.1234567Z Assets/Game/PlayerBall.cs(12,9): error CS0246: The type or namespace name "
+           "'Rigidbod' could not be found\n2026-12-06T10:00:01Z Scripts have compiler errors.\nnoise line\n")
+    ctrl, mgr, gh, admin = unity_rig(CI(secrets_present=SECRETS, log=log,
+                                        jobs={"licence": "success", "test": "failure", "web": "skipped", "uwp": "skipped"}))
+    xf = await mgr.unity.facts(5, static_ok(), "web")
+    errs = xf["ci"]["errors"]
+    assert any("error CS0246" in e and "PlayerBall.cs(12,9)" in e for e in errs) and not any("noise" in e for e in errs)
+    assert all(not e.startswith("2026-") for e in errs)
+    st = statuses(xf)
+    assert st["unity_web_build"] == "failed"
+    ctrl, mgr, gh, admin = unity_rig(CI(secrets_present=SECRETS, tests_failed=1,
+                                        jobs={"licence": "success", "test": "failure", "web": "skipped", "uwp": "skipped"}))
+    xf = await mgr.unity.facts(5, static_ok(), "web")
+    assert xf["tests"]["failed"] == 1 and "Expected 1 but was 0" in xf["tests"]["failures"][0]
+    assert statuses(xf)["xbox_tests"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_xbox_build_hands_the_unsigned_package_to_the_workspace(unity_rig):
+    ctrl, mgr, gh, admin = unity_rig(CI(mode="xbox", secrets_present=SECRETS))
+    xf = await mgr.unity.facts(5, static_ok(), "xbox")
+    b = xf["build"]
+    assert xf["ci"]["branch"] == "nova-ci/xbox/task-5"
+    assert b["ok"] is True and b["stage"] == "package" and b["version"] == "1.0.12.0" and b["engine_id"] == "unity6"
+    assert b["package_sha256"] == hashlib.sha256(b"APPX" * 100).hexdigest() and xf["package"] == "Kinetic_1.0.12.0_x64.appx"
+    assert b["dependencies"] == ["dependencies/Microsoft.VCLibs.x64.14.00.appx"]
+    assert unity_rig.uploads["xbox-package"] == b"APPX" * 100
+    assert statuses(xf)["xbox_build"] == "passed"
+    assert reg.engine_of({"build": b}) == "unity6"
+
+
+@pytest.mark.asyncio
+async def test_licence_is_write_only_and_becomes_sealed_repository_secrets(unity_rig):
+    from nacl import public
+    ci = CI()
+    ctrl, mgr, gh, admin = unity_rig(ci)
+    r = await admin.post("/autopilot/api/xbox/unity", headers=WRITE, json={"licence": "nope", "email": "a@b.c", "password": "x"})
+    assert r.status_code == 400 and "Unity_lic.ulf" in r.json()["message"]
+    r = await admin.post("/autopilot/api/xbox/unity", headers=ADMIN,
+                         json={"licence": LICENCE, "email": "owner@example.com", "password": "pw-123"})
+    assert r.status_code in (401, 403)                                           # writes need the CSRF guard
+    r = await admin.post("/autopilot/api/xbox/unity", headers=WRITE,
+                         json={"licence": LICENCE, "email": "owner@example.com", "password": "pw-123"})
+    assert r.status_code == 200, r.text
+    st = (await admin.get("/autopilot/api/xbox/unity", headers=ADMIN)).json()
+    blob = json.dumps(st)
+    assert st["saved"] and st["email"] == "ow…@example.com"
+    assert "pw-123" not in blob and "DeveloperData" not in blob and "owner@" not in blob
+    xf = await mgr.unity.facts(5, static_ok(), "web")
+    assert xf["ci"]["secrets"]["set_by_nova"] and sorted(ci.put) == sorted(SECRETS)
+    box = public.SealedBox(ci.key)
+    opened = {k: box.decrypt(base64.b64decode(v["encrypted_value"])).decode() for k, v in ci.put.items()}
+    assert opened == {"UNITY_LICENSE": LICENCE, "UNITY_EMAIL": "owner@example.com", "UNITY_PASSWORD": "pw-123"}
+    assert all(v["key_id"] == "k1" for v in ci.put.values())
+    assert not any("pw-123" in json.dumps(e) for e in ctrl.db.events(50))
+    ci.put.clear()
+    await mgr.unity.facts(5, static_ok(), "web")
+    assert not ci.put                                                             # unchanged credentials: written once
+    assert "o/r" in (await admin.get("/autopilot/api/xbox/unity", headers=ADMIN)).json()["secrets"]
+    r = await admin.delete("/autopilot/api/xbox/unity", headers=WRITE)
+    assert r.status_code == 200 and r.json()["saved"] is False
+
+
+def test_licence_file_shape():
+    assert licence_looks_valid(LICENCE)
+    assert not licence_looks_valid("") and not licence_looks_valid("<License></License>")
+
+
+# ── xbox ingest, registry and prompt ───────────────────────────────────────────────────────────────────────────────
+def test_registry_never_claims_a_unity_build_or_hardware_result():
+    data = reg.registry()
+    u = next(e for e in data["engines"] if e["id"] == "unity6")
+    assert not u["hardware_verified"]
+    assert all(c["status"] not in ("build_verified", "hardware_verified") for c in u["capabilities"].values())
+    assert "owner" in u["licence"]
+    assert reg.choose("make me a Unity game with ragdolls") == "unity6"
+    assert reg.choose("a community website") is None
+    assert "nova-unity" in reg.prompt_summary()
+    a = (ROOT / "autopilot" / "app" / "intelligence" / "engines.json").read_bytes()
+    assert a == (ROOT / "docs" / "intelligence" / "engines.json").read_bytes()
+
+
+def test_unity_skill_is_offered_only_for_unity_work():
+    skills = json.loads((ROOT / "autopilot" / "app" / "intelligence" / "workflow.json").read_text())
+    blob = json.dumps(skills)
+    assert "nova-unity-game" in blob
+    assert (ROOT / "agent" / "skills" / "nova-unity-game" / "SKILL.md").is_file()
+    assert len((ROOT / "agent" / "skills" / "nova-unity-game" / "SKILL.md").read_text()) < 9000

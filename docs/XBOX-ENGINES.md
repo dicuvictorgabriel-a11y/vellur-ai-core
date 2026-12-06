@@ -5,6 +5,9 @@ cannot load meshes, textures or audio. Phase II fixes that at the platform level
 with **Godot Engine 3.6 (MIT)**, from Linux, with the same signing, relay deployment and delivery states as before. The
 lightweight kit stays as a separate engine for small games.
 
+> **2026-12-06:** a third engine, **Unity 6.3 LTS** (`unity6`), builds through the game repository's GitHub Actions
+> (proprietary licence, accepted by the owner only). See [UNITY.md](UNITY.md). No Unity build has run yet.
+
 Status words in this document follow the registry: *build-verified* = proven by NOVA's automated build or headless
 tests on Linux; *hardware-verified* = a launched build confirmed by the owner on the Xbox. **Nothing in Phase II is
 hardware-verified yet.** A package, a signature or a Linux render never proves that the game runs on the console.
