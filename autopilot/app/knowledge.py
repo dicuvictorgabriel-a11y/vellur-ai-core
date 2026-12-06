@@ -38,6 +38,9 @@ class KnowledgeError(Exception):
         self.code, self.message, self.status = code, message, status
 
 
+GAME_LESSONS = "release:gamecraft-lesson:"   # gamecraft.SOURCE (kept here to avoid an import cycle)
+
+
 class Knowledge:
     def __init__(self, db):
         self.db = db
@@ -169,14 +172,18 @@ class Knowledge:
 
     def for_task(self, prompt: str, project: str, limit: int = 6, budget: int = 6000) -> tuple[str, list[int]]:
         """The records an agent should read before working: locked/decided ones for this project first, then the best
-        full-text matches for the request. Returns (prompt block, ids)."""
+        full-text matches for the request. Returns (prompt block, ids). Shipped game-development lessons
+        (gamecraft.SOURCE) are left out: they have their own path into game requests (gamecraft.lessons_for), and a
+        single common word ("second") must not pull them into an unrelated chat."""
         picked: dict[int, dict] = {}
         for r in self.db.all("SELECT * FROM knowledge WHERE (project=? OR project='') AND (locked=1 OR status='decided') "
                              "ORDER BY updated DESC LIMIT ?", (project, limit)):
             picked[r["id"]] = r
-        for r in self.search(prompt, project=project, limit=limit, any_term=True):
+        for r in self.search(prompt, project=project, limit=limit + 20, any_term=True):
             if len(picked) >= limit:
                 break
+            if (r.get("source") or "").startswith(GAME_LESSONS):
+                continue
             picked.setdefault(r["id"], r)
         if not picked:
             return "", []

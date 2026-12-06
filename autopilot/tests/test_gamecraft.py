@@ -219,3 +219,15 @@ def test_evaluation_scores_only_what_nova_verified():
     ev = gamecraft.evaluate(FakeAgent(grey, [], delivery="failed"), 7)
     assert ev["score"] == 100 - 30 - 15 - 5 - 5 - 5 and not ev["earned"]["visual"]
     assert gamecraft.evaluate(FakeAgent([], []), 8) == {"error": "not_found"}
+
+
+def test_game_lessons_stay_out_of_generic_task_and_chat_knowledge(rig):
+    """Game lessons reach game requests through gamecraft.lessons_for only (2026-12-06: the word "Second" in a chat
+    pulled a CHAOS lesson into the chat's knowledge block)."""
+    from app.knowledge import GAME_LESSONS
+    k = Knowledge(rig().db)
+    gamecraft.seed(k)
+    assert GAME_LESSONS == gamecraft.SOURCE
+    block, ids = k.for_task("Second ragdoll joint warning per second", "")
+    assert block == "" and ids == []
+    assert any("parameter 2" in r["title"] for r in gamecraft.lessons_for(k, "ragdoll joint warning deprecated", limit=12))

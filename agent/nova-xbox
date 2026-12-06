@@ -12,6 +12,10 @@ works and by NOVA's runner for the trusted verification after the run.
                                                            input through the game's own handlers, player/enemy states
   nova-xbox web [DIR] [--out D]                            the same game for the browser (godot3, Live Game Studio):
                                                            official Godot web template + NOVA's live bridge
+  nova-xbox api check [DIR]                                Godot 3.6 API check of the game's GDScript (Godot 4 names,
+                                                           unknown classes/methods) with the Godot 3.6 replacement
+  nova-xbox api show CLASS[.MEMBER] | api find WORD        signatures from the pinned engine's own ClassDB
+  nova-xbox api index [--verify]                           regenerate (or compare) the index with `godot --doctool`
 
 Two engines (nova-xbox.json "engine"; docs/XBOX-ENGINES.md):
   "kit" (default)  NOVA's lightweight Direct3D 11 kit (agent/xbox/kit): C++ games compiled with llvm-mingw. Small and
@@ -525,8 +529,74 @@ capabilities/privateNetworkClientServer=false
 """
 
 
+def godot_api():
+    """agent/xbox/engines/godot3/api/godot_api.py (docs/GODOT-API.md), loaded from the shared xbox folder."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("nova_godot_api", SHARE / "engines" / "godot3" / "api" / "godot_api.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def godot_scripts(d: Path) -> list:
+    return sorted(str(f) for f in d.rglob("*.gd") if not ({".import", ".git", ".nova", "node_modules"} & set(f.parts)))
+
+
+def api_check(d: Path) -> dict:
+    return godot_api().check(godot_scripts(d), root=str(d))
+
+
+def cmd_api(a) -> int:
+    g = godot_api()
+    if a.action == "check":
+        d = Path(a.arg or ".").resolve()
+        r = g.check(godot_scripts(d), root=str(d))
+        if not a.json:
+            for p in r["problems"]:
+                print(f"{p['file']}:{p['line']}: {p['severity']}: {p['found']} → use {p['use']}")
+            print(f"{r['files']} scripts, {r['errors']} errors, {r['warnings']} warnings (Godot 3.6-stable ClassDB)")
+            return 0 if r["ok"] else 1
+        return out(r, True, 0 if r["ok"] else 1)
+    if a.action == "show":
+        if not a.arg:
+            return out({"ok": False, "error": "usage: nova-xbox api show CLASS[.MEMBER]"}, a.json, 2)
+        text = g.show(a.arg)
+        return out({"ok": "not a Godot 3.6 class" not in text, "text": text}, a.json, 0) if a.json else (print(text) or 0)
+    if a.action == "find":
+        hits = g.find(a.arg) if a.arg else []
+        return out({"ok": True, "hits": hits}, a.json, 0) if a.json else (print("\n".join(hits) or "no match") or 0)
+    # index: the pinned engine's ClassDB → compact JSON (deterministic; CI compares it with the committed file)
+    eng = godot_engine()
+    if not eng["editor"]:
+        return out({"ok": None, "ran": False, "detail": "Godot 3.6 is not installed"}, a.json, 2)
+    with tempfile.TemporaryDirectory() as td:
+        (Path(td) / "p").mkdir()
+        (Path(td) / "p" / "project.godot").write_text("config_version=4\n")
+        (Path(td) / "doc").mkdir()
+        code, log = run([str(GODOT_HOME / "godot"), "--no-window", "--path", str(Path(td) / "p"), "--doctool",
+                         str(Path(td) / "doc")], timeout=300, env=godot_env(Path(td) / "home"))
+        api = g.index(str(Path(td) / "doc"))
+        if not api:
+            return out({"ok": False, "error": "godot --doctool wrote no classes", "log": log[-3000:]}, a.json, 1)
+        if a.verify:
+            same = api == g.load()
+            return out({"ok": same, "classes": len(api), "detail": "the committed index matches the engine" if same
+                        else "the committed index differs from the engine: run `nova-xbox api index`"}, a.json, 0 if same else 1)
+        g.write_index(api)
+    return out({"ok": True, "classes": len(api), "file": str(g.INDEX)}, a.json, 0)
+
+
 def godot_test(a, d: Path, p: dict) -> int:
     t0 = time.time()
+    # Before importing anything: code Godot 3.6 cannot run, with the Godot 3.6 replacement (docs/GODOT-API.md).
+    try:
+        api = api_check(d)
+    except (OSError, ValueError) as e:
+        api = {"ok": True, "unavailable": f"{type(e).__name__}: {e}"}
+    if not api.get("ok"):
+        lines = [f"{x['file']}:{x['line']}: {x['found']} → use {x['use']}" for x in api["problems"] if x["severity"] == "error"]
+        return out({"ok": False, "ran": False, "engine": "godot3", "stage": "api", "api": api,
+                    "log": "Godot 3.6 API check failed (nova-xbox api check):\n" + "\n".join(lines[:60])}, a.json, 1)
     tests = p["godot"].get("tests")
     if not tests:
         return out({"ok": None, "ran": False, "engine": "godot3", "detail": "the project declares no headless tests "
@@ -1146,11 +1216,13 @@ def main(argv=None) -> int:
     s = sub.add_parser("playtest"); s.add_argument("dir", nargs="?", default="."); s.add_argument("--scenario")
     s.add_argument("--out"); s.add_argument("--resolution", default="960x540")
     s = sub.add_parser("web"); s.add_argument("dir", nargs="?", default="."); s.add_argument("--out")
+    s = sub.add_parser("api"); s.add_argument("action", choices=["check", "show", "find", "index"])
+    s.add_argument("arg", nargs="?", default=""); s.add_argument("--verify", action="store_true")
     for sp in sub.choices.values():
         sp.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     a = ap.parse_args(argv)
     return {"init": cmd_init, "test": cmd_test, "build": cmd_build, "audit": cmd_audit, "doctor": cmd_doctor,
-            "engines": cmd_engines, "playtest": cmd_playtest, "web": cmd_web}[a.cmd](a)
+            "engines": cmd_engines, "playtest": cmd_playtest, "web": cmd_web, "api": cmd_api}[a.cmd](a)
 
 
 if __name__ == "__main__":

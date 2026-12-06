@@ -100,7 +100,12 @@ def prompt_section(text: str, knowledge=None) -> str:
              "`nova-assets import PACK FILE… --to game/assets/…` (writes assets.lock.json + CREDITS.md; NOVA checks them). "
              "CC0 first; never copy assets from elsewhere without a recorded licence.",
              "- Verify like NOVA does: `nova-xbox test`, then `nova-xbox playtest` with your own playtest/*.json "
-             "scenarios (the game played with a virtual controller), then `nova-xbox build`."]
+             "scenarios (the game played with a virtual controller), then `nova-xbox build`.",
+             "- Godot 3.6, not 4: `nova-xbox api show Class[.method]` and `nova-xbox api find WORD` give exact signatures "
+             "from the pinned engine's ClassDB; `nova-xbox api check` flags Godot 4 names with the 3.6 replacement "
+             "(`nova-xbox test` runs it first).",
+             "- Running is not healthy: NOVA plays the browser build for a while (nova-webcheck) and recurring errors "
+             "fail delivery; fix causes, never filter output."]
     from . import workflow
     if "nova-game-feel" in workflow.contextual_skills(text, "xbox_game"):
         lines.append("- Game feel & runtime integrity: load the `nova-game-feel` skill (lib/fps_motor.gd, lib/audio.gd, "
