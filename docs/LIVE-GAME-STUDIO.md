@@ -77,6 +77,19 @@ Limits of A, said plainly:
 - The web template has no threads.
 - Very large games take long to download (NEXUS: 34 MB, about 9 MB of it the engine).
 - iOS Safari supports WebGL 2 and the Gamepad API, but it was not tested here.
+- 2026-12-06, owner on an iPhone: in Live Game neither the touch controller nor a physical Xbox controller moved the
+  game (the same game opened top-level worked). Probable cause: the frame's `allow="gamepad"` means the frame's src
+  origin, which never matches the sandbox's opaque origin, so the frame was denied the Gamepad API; `getGamepads()`
+  then threw and the engine saw no pads, the virtual one included. Fixes: `allow="gamepad *; autoplay *; fullscreen *"`;
+  nova-live.js treats a denied API as "no physical pads" (new builds); the page also reads physical controllers itself
+  and forwards them like the touch controller; a toolbar chip shows whether the game itself recorded the input.
+  Reproduced and verified with a denied frame in Chromium (`e2e/live-input.spec.ts`). Real Safari is still untested.
+- Same day, CHAOS build #72 on the iPhone: the Live Game error counter grew by ~16-17 per second on the main menu. The
+  counter counts uncaught exceptions in the frame. With the Gamepad API denied, nova-live.js sampled `getGamepads()`
+  every 50 ms for the controller history and each call threw `Uncaught SecurityError`, i.e. up to 20 per second.
+  Reproduced in Chromium with the previous nova-live.js (0 -> 84 errors in 4 s, all "Uncaught SecurityError"); with the
+  fix the count stays 0 (regression check in `e2e/live-input.spec.ts`). This matches the recording, but the iPhone's
+  own messages were not seen; the game's own console errors are counted separately (Live Game health).
 
 ## 3. Measurements (this sandbox, 2026-12-06)
 

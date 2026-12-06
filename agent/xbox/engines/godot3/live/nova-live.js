@@ -127,7 +127,10 @@
     buttons: Array.apply(null, Array(17)).map(function () { return { pressed: false, touched: false, value: 0 }; }),
     vibrationActuator: null,
   };
-  var realGet = navigator.getGamepads ? navigator.getGamepads.bind(navigator) : function () { return []; };
+  // A browser that denies the frame the Gamepad API throws here (Safari on iPhone, 2026-12-06); the engine then caught it
+  // and saw no pads at all, so the virtual controller did nothing either. Denied means "no physical pads", never an error.
+  var nativeGet = navigator.getGamepads ? navigator.getGamepads.bind(navigator) : function () { return []; };
+  var realGet = function () { try { return nativeGet() || []; } catch (e) { return []; } };
   // Godot 3.6 feeds standard buttons 6/7 (LT/RT, 0..1) to the engine as full-range axes (-1..1); nova_live.gd maps
   // them as axes and this view rescales them, so the game reads 0 at rest and the true analog value when pressed
   // (physical and virtual pads alike). Everything else is passed through unchanged.
