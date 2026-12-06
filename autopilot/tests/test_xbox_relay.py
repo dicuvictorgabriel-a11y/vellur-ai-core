@@ -288,3 +288,28 @@ def test_relay_refuses_a_certificate_the_owner_did_not_approve_or_another_device
     portal.machine = "XBOX"
     assert relay.trust_certificate(cfg, real)["ok"] and relay.load_config()["console"]["pin_sha256"] == real
     assert relay.trust_certificate(cfg, real)["detail"] == "the console's certificate is already trusted"
+
+
+async def test_capability_probe_is_read_only_and_reports_what_the_console_answers(agents, relay, portal, tmp_path):
+    ctrl, router, mgr, runner, gh, admin = agents(quality=True, workflow=True)
+    await admin.post("/autopilot/api/xbox/console", headers=WRITE, json={"host": "192.168.1.134"})
+    code = (await admin.post("/autopilot/api/xbox/pairing", headers=WRITE)).json()["code"]
+    token = (await admin.post("/autopilot/api/xbox/relay/pair", json={"code": code})).json()["token"]
+    cfg = config(relay, portal, token)
+    nova = relay.Nova("https://ai.example", token, opener=AsgiOpener(admin, asyncio.get_running_loop()))
+    await asyncio.to_thread(relay.cycle, nova, cfg)
+    portal.requests.clear()
+    j = (await admin.post("/autopilot/api/xbox/probe", headers=WRITE)).json()
+    assert j["action"] == "probe" and j["status"] == "queued"
+    _, res = await asyncio.to_thread(relay.cycle, nova, cfg)
+    assert res[0]["ok"] and "endpoints answered" in res[0]["detail"]
+    assert {m for m, _ in portal.requests} == {"GET"}                      # nothing started, injected or changed
+    job = (await admin.get("/autopilot/api/xbox", headers=ADMIN)).json()
+    rows = ctrl.db.all("SELECT result FROM xbox_jobs WHERE action='probe'")
+    pr = json.loads(rows[0]["result"])["probe"]
+    eps = {e["path"]: e for e in pr["endpoints"]}
+    assert eps["/ext/xbox/info"]["ok"] and eps["/ext/xbox/info"]["facts"]["ConsoleType"] == "Xbox Series X"
+    assert "Secret" not in eps["/ext/xbox/info"]["facts"]                   # only whitelisted facts are kept
+    assert eps["/ext/remoteinput/controllers"]["ok"] is False and eps["/ext/remoteinput/controllers"]["status"] == 404
+    assert pr["screenshot_fps"] > 0 and len(pr["screenshots"]) == 5
+    assert job["state"] == "online"

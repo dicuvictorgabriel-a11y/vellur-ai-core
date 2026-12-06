@@ -39,8 +39,9 @@ STAGE_LABELS = {"implementation": "Implementation complete", "native_build": "Na
                 "package_validated": "Package validated", "ready": "Ready for deployment", "deployed": "Deployed",
                 "launched": "Launched", "hardware_verified": "Hardware verified", "owner_accepted": "Owner accepted"}
 OWNER_STAGES = ("hardware_verified", "owner_accepted")
-ACTIONS = ("deploy", "launch", "stop", "screenshot", "diagnose")
+ACTIONS = ("deploy", "launch", "stop", "screenshot", "diagnose", "probe")
 RELAY_ACTIONS = ACTIONS + ("install_cert", "trust_certificate")
+PROBE_RELAY_VERSION = (1, 2, 0)  # first relay with the read-only capability probe (docs/LIVE-GAME-STUDIO.md)
 TRUST_RELAY_VERSION = (1, 1, 0)  # first relay that can trust the console's new certificate when the owner approves it
 JOB_CLAIM_TTL = 15 * 60          # a claimed job without a result expires (no automatic retry)
 JOB_QUEUE_TTL = 24 * 3600        # a queued job nobody picked up expires (console or relay offline)
@@ -340,6 +341,11 @@ class Xbox:
                 raise XboxError("not_deployed", "deploy this build first", 409)
         if not self.console()["host"]:
             raise XboxError("no_console", "set the console address in Settings → Xbox console first", 409)
+        if action == "probe":
+            relays = [self._relay_public(r) for r in self.db.all("SELECT * FROM xbox_relays WHERE revoked=0 ORDER BY id")]
+            if relays and max(_version((r.get("info") or {}).get("version")) for r in relays) < PROBE_RELAY_VERSION:
+                raise XboxError("relay_update", "the home relay is too old for the capability probe: run xbox-relay.ps1 "
+                                                "from a new relay kit once on the PC (it keeps the pairing)", 409)
         dup = self.db.one("SELECT id FROM xbox_jobs WHERE status IN ('queued','claimed') AND action=? AND build_id IS ?",
                           (action, bid))
         if dup:
@@ -387,7 +393,7 @@ class Xbox:
         return {"id": j["id"], "build_id": j["build_id"], "action": j["action"], "status": j["status"],
                 "created": j["created"], "claimed": j["claimed"], "finished": j["finished"],
                 "ok": res.get("ok"), "detail": str(res.get("detail") or "")[:600], "log": str(res.get("log") or "")[-3000:],
-                "screenshot": bool(res.get("screenshot"))}
+                "screenshot": bool(res.get("screenshot")), "probe": res.get("probe")}
 
     def screenshot(self, jid: int) -> bytes:
         p = self.root / "shots" / f"{int(jid)}.png"
@@ -482,6 +488,8 @@ class Xbox:
         ok = body.get("ok") is True
         res = {"ok": ok, "detail": str(body.get("detail") or "")[:1000], "log": _redact(str(body.get("log") or ""))[-6000:],
                "package_full_name": str(body.get("package_full_name") or "")[:200], "running": body.get("running")}
+        if j["action"] == "probe" and isinstance(body.get("probe"), dict):
+            res["probe"] = _probe_clean(body["probe"])
         shot = body.get("screenshot")
         if isinstance(shot, str) and shot:
             try:
@@ -511,6 +519,25 @@ class Xbox:
         self.db.event("info" if ok else "warning", "xbox", f"relay job {jid} {j['action']}: {'ok' if ok else 'failed'}",
                       detail=res["detail"][:200])
         return self._job_public(self.db.one("SELECT * FROM xbox_jobs WHERE id=?", (jid,)))
+
+
+def _probe_clean(pr: dict) -> dict:
+    """Keep only the probe's shape (paths, status, timings, whitelisted facts); never free text beyond short errors."""
+    eps = []
+    for e in (pr.get("endpoints") or [])[:20]:
+        if not isinstance(e, dict):
+            continue
+        facts = e.get("facts") if isinstance(e.get("facts"), dict) else None
+        eps.append({"path": str(e.get("path") or "")[:80], "ok": e.get("ok") is True,
+                    "status": e.get("status") if isinstance(e.get("status"), int) else None,
+                    "ms": int(e.get("ms") or 0), "bytes": int(e.get("bytes") or 0),
+                    "facts": {str(k)[:40]: (v if isinstance(v, (int, float, bool)) or v is None else str(v)[:120])
+                              for k, v in list(facts.items())[:10]} if facts else None,
+                    "error": _redact(str(e.get("error") or ""))[:160]})
+    shots = [{"ms": int(s.get("ms") or 0), "bytes": int(s.get("bytes") or 0)} if "ms" in s else
+             {"error": _redact(str(s.get("error") or ""))[:160]} for s in (pr.get("screenshots") or [])[:10] if isinstance(s, dict)]
+    fps = pr.get("screenshot_fps")
+    return {"endpoints": eps, "screenshots": shots, "screenshot_fps": float(fps) if isinstance(fps, (int, float)) else 0.0}
 
 
 def _sha256_file(p: Path) -> str:
@@ -683,6 +710,14 @@ def register(app: FastAPI, ctrl, agent, admin, admin_write) -> Xbox:
     async def xbox_action(bid: int, body: ActionBody):
         try:
             return svc.queue(bid, body.action)
+        except XboxError as e:
+            return err(e)
+
+    @app.post("/autopilot/api/xbox/probe", dependencies=[Depends(admin_write)])
+    async def xbox_probe():
+        """Read-only capability probe of the console through the home relay (docs/LIVE-GAME-STUDIO.md)."""
+        try:
+            return svc.queue(None, "probe")
         except XboxError as e:
             return err(e)
 
