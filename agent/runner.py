@@ -1438,13 +1438,28 @@ def _s(v, n):
     return redact(str(v if v is not None else ""))[:n]
 
 
+def _as_list(value, where, problems):
+    """A JSON list from the agent's evidence.json. A single object or string becomes a one-item list; anything else is
+    flagged. Agents write {"evidence": {...}} or "findings": {...} at times: the check reports it instead of crashing
+    the whole verification (owner report 2026-12-06: "unhashable type: 'slice'")."""
+    if value is None:
+        return []
+    if isinstance(value, list):
+        return value
+    if isinstance(value, (dict, str)):
+        problems.append(f"{where} should be a JSON list; NOVA read the single {type(value).__name__} as one item")
+        return [value]
+    problems.append(f"{where} should be a JSON list, not {type(value).__name__}")
+    return []
+
+
 def validate_evidence(data):
     """Normalise an evidence.json written by the agent. Unknown kinds are kept but flagged; nothing is invented."""
     problems = []
     if not isinstance(data, dict):
         return None, ["evidence.json must be an object"]
     findings = []
-    for i, f in enumerate((data.get("findings") or [])[:200]):
+    for i, f in enumerate(_as_list(data.get("findings"), "findings", problems)[:200]):
         if not isinstance(f, dict):
             problems.append(f"finding {i + 1} is not an object")
             continue
@@ -1453,7 +1468,7 @@ def validate_evidence(data):
             problems.append(f"finding {i + 1}: kind '{kind or '—'}' is not one of {', '.join(EVIDENCE_KINDS)}")
             kind = "assumption"
         refs = []
-        for r in (f.get("evidence") or [])[:20]:
+        for r in _as_list(f.get("evidence"), f"finding {i + 1}: evidence", [])[:20]:
             if isinstance(r, dict):
                 refs.append({"tool": _s(r.get("tool"), 80), "ref": _s(r.get("ref"), 400), "excerpt": _s(r.get("excerpt"), 1200)})
             elif isinstance(r, str):
@@ -1463,10 +1478,10 @@ def validate_evidence(data):
         findings.append({"id": _s(f.get("id") or f"F{i + 1}", 20), "kind": kind, "title": _s(f.get("title"), 200),
                          "detail": _s(f.get("detail"), 4000), "evidence": refs})
     target = data.get("target") if isinstance(data.get("target"), dict) else {}
-    lists = {k: [_s(x, 1000) for x in (data.get(k) or [])[:50] if isinstance(x, (str, int, float))]
+    lists = {k: [_s(x, 1000) for x in _as_list(data.get(k), k, problems)[:50] if isinstance(x, (str, int, float))]
              for k in ("limitations", "recommendations", "unknowns")}
     tests = [{"command": _s(x.get("command"), 300), "status": _s(x.get("status"), 40)}
-             for x in (data.get("tests") or [])[:50] if isinstance(x, dict)]
+             for x in _as_list(data.get("tests"), "tests", problems)[:50] if isinstance(x, dict)]
     return {"question": _s(data.get("question"), 1000), "summary": _s(data.get("summary"), 4000),
             "target": {"kind": _s(target.get("kind"), 60), "ref": _s(target.get("ref"), 400)},
             "findings": findings, "tests": tests, **lists}, problems
@@ -2151,7 +2166,10 @@ def read_evidence(t):
             except ValueError as e:
                 out["problems"].append(f"evidence.json is not valid JSON: {str(e)[:120]}")
                 continue
-            out["evidence"], problems = validate_evidence(data)
+            try:
+                out["evidence"], problems = validate_evidence(data)
+            except Exception as e:  # noqa: BLE001 — the agent's file must never break NOVA's whole verification
+                out["evidence"], problems = None, [f"evidence.json could not be read: {e.__class__.__name__}: {str(e)[:160]}"]
             out["problems"] += problems
         elif name.lower().endswith(".md") and size <= MAX_EVIDENCE_DOC:
             with open(p, encoding="utf-8", errors="replace") as f:
