@@ -569,3 +569,10 @@ def test_unity_games_are_not_asked_for_a_preview_page():
     assert "browser" not in ids and ids["unity_web_build"] == "passed" and ids["web_runtime_health"] == "passed"
     godot = dict(facts, xbox={"ran": True, "engine": "godot3"})
     assert "browser" in {c["id"] for c in qa.judge({"criteria": [], "needs": {}}, {}, godot, "done", xbox=True)["checks"]}
+
+
+def test_a_verification_that_could_not_run_says_why():
+    """Owner report 2026-12-06: Activity showed "NOVA verification: unverified — " with nothing after the dash."""
+    v = {"delivery": "unverified", "checks": [], "criteria": [],
+         "blockers": ["the verification could not run: agent workspace unreachable (ConnectTimeout)"]}
+    assert "agent workspace unreachable" in qa.summary(v)

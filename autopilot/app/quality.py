@@ -731,6 +731,8 @@ def summary(verdict: dict) -> str:
     bad_checks = [c for c in verdict["checks"] if c["mandatory"] and c["status"] in ("failed", "missing", "unavailable")]
     bad_crit = [c for c in verdict["criteria"] if c["level"] == "mandatory" and c["status"] in ("failed", "missing")]
     parts = [f"{c['label']}: {c['status']}" for c in bad_checks[:4]] + [f"{c['id']} {c['status']}" for c in bad_crit[:6]]
+    if not parts:   # nothing was judged (the verification itself could not run): say why instead of an empty line
+        parts = [str(b)[:300] for b in (verdict.get("blockers") or [])[:2]]
     return "; ".join(parts)
 
 
