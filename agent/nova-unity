@@ -134,7 +134,7 @@ def workflow(project: str) -> str:
     """The project's GitHub Actions workflow (game-ci, pinned by commit). `check` compares the file with this text."""
     p = pins()
     a = {k: f"{v['uses']}@{v['sha']} # {v['tag']}" for k, v in p["actions"].items()}
-    img = p["images"]["registry_version"]
+    im = p["images"]        # exact images: both actions turn containerRegistryImageVersion into a Number ("3.2.2" → NaN)
     lin, win = p["runners"]["linux"], p["runners"]["windows"]
     proj = project
     pre = "" if proj == "." else proj + "/"
@@ -203,7 +203,7 @@ jobs:
           projectPath: {proj}
           testMode: all
           artifactsPath: test-results
-          containerRegistryImageVersion: {img}
+          customImage: {im['test']}
           customParameters: -accept-apiupdate
       - uses: {a['upload']}
         if: always()
@@ -234,7 +234,7 @@ jobs:
           buildsPath: build
           buildMethod: Nova.EditorTools.NovaBuild.BuildWeb
           versioning: None
-          containerRegistryImageVersion: {img}
+          customImage: {im['webgl']}
           customParameters: -accept-apiupdate -novaBuildNumber ${{{{ github.run_number }}}}
       - name: Flat files for NOVA Live Game
         run: |
@@ -275,7 +275,7 @@ jobs:
           buildsPath: build
           buildMethod: Nova.EditorTools.NovaBuild.BuildUWP
           versioning: None
-          containerRegistryImageVersion: {img}
+          customImage: {im['uwp']}
           customParameters: -accept-apiupdate -novaBuildNumber ${{{{ github.run_number }}}}
       - uses: {a['msbuild']}
       - name: Package with msbuild (unsigned; NOVA signs it with its certificate)

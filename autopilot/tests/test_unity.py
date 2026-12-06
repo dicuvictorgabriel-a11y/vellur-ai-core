@@ -172,6 +172,13 @@ def test_workflow_is_generated_pinned_and_lints(tmp_path):
     # owner report 2026-12-06: the cache keys came out as `${ hashFiles(...) }`, which GitHub leaves unevaluated
     assert wf.count("-${{ hashFiles('game/Packages/manifest.json'") == 3, re.findall(r"key: .*", wf)
     assert not re.search(r"\$\{ ", wf), "a GitHub expression with single braces"
+    # owner report 2026-12-06: game-ci turns containerRegistryImageVersion into a Number, so "3.2.2" pulled
+    # `…-linux-il2cpp-NaN`; the exact pinned images go in customImage instead
+    images = pins["images"]
+    assert "containerRegistryImageVersion" not in wf
+    assert re.findall(r"customImage: (\S+)", wf) == [images["test"], images["webgl"], images["uwp"]]
+    assert all(images[k].startswith("unityci/editor:") and images[k].endswith("-" + images["registry_version"])
+               and pins["editor"]["version"] in images[k] for k in ("test", "webgl", "uwp"))
     lint = shutil.which("actionlint") or str(Path(env()["NOVA_UNITY_PYTHON"]).parent / "actionlint")
     if not os.path.isfile(lint):
         if REQUIRED:

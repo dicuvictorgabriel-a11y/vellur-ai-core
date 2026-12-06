@@ -21,12 +21,15 @@ about the console.
 | What | Pin |
 |---|---|
 | Editor | Unity 6.3 LTS **6000.3.10f1** (revision e35f0c77bd8e) |
-| CI images | `unityci/editor:ubuntu-6000.3.10f1-webgl-3.2.2`, `unityci/editor:windows-6000.3.10f1-universal-windows-platform-3.2.2` |
+| CI images (`customImage`) | tests `unityci/editor:ubuntu-6000.3.10f1-linux-il2cpp-3.2.2`, WebGL `unityci/editor:ubuntu-6000.3.10f1-webgl-3.2.2`, UWP `unityci/editor:windows-6000.3.10f1-universal-windows-platform-3.2.2` |
 | Actions (by commit SHA) | game-ci/unity-test-runner v4.3.2, game-ci/unity-builder v5.0.1, actions/checkout v7.0.1, actions/cache v6.1.0, actions/upload-artifact v7.0.2, microsoft/setup-msbuild v3.0.0 |
 | Runners | `ubuntu-24.04` (tests + WebGL), `windows-2022` (UWP + msbuild) |
 | Core packages | test-framework 1.6.0, ugui 2.0.0 (includes TextMeshPro), inputsystem 1.20.2 |
 | Catalog | cinemachine 3.1.8, animation.rigging 1.4.1, timeline 1.8.13, cloud.gltfast 6.21.0, ai.navigation 2.0.17, probuilder 6.1.4, mathematics 1.3.3, splines 2.9.2, URP 17.3.0, IDE packages |
 | Agent image | tree-sitter 0.27.0 + tree-sitter-c-sharp 0.24.0 in `/opt/nova-unity` (C# syntax check) |
+
+The images are passed whole as `customImage`. Both actions convert `containerRegistryImageVersion` with `Number()`, so
+"3.2.2" became `NaN` and the first real run (owner report 2026-12-06) asked Docker for `…-linux-il2cpp-NaN` (exit 125).
 
 The two game-ci versions are the last Docker-based releases. Newer ones download a game-ci CLI at run time
 ("latest" by default), so nothing would be pinned. Change a pin only together with this page and
@@ -146,7 +149,7 @@ The browser build is never evidence about the console.
 
 - **Not yet run:**
   - The C# kit, NovaBuild and the starter have passed a syntax check only. They have not been compiled by Unity.
-  - The game-ci images for 6000.3.10f1 must exist with tag 3.2.2. If they do not, update `images.registry_version`.
+  - The three game-ci images for 6000.3.10f1 with tag 3.2.2 exist on Docker Hub (checked 2026-12-06).
 - **Licence:** Personal licence activation in CI depends on Unity's licensing servers. game-ci documents the
   `.ulf` + e-mail/password route.
 - **GitHub machines:** the Windows UWP image is large. Pull time and runner disk space can push a run past the time
