@@ -880,6 +880,11 @@ class AgentManager:
             if xbox and (facts.get("xbox") or {}).get("engine") == "unity6":
                 self._ev(tid, run, "status", text="NOVA is compiling, testing and building the Unity game on GitHub Actions")
                 facts["xbox"] = await self.unity.facts(tid, facts["xbox"], "web")
+                ci = facts["xbox"].get("ci") or {}
+                if not ci.get("ran") or ci.get("timed_out"):   # the reason belongs in Activity, not only in the card
+                    self._ev(tid, run, "notice", text=f"Unity build could not run: {ci.get('reason', '?')}"[:600])
+                elif ci.get("url"):
+                    self._ev(tid, run, "notice", text=f"Unity GitHub Actions run: {ci.get('conclusion')} — {ci['url']}")
             verdict = qa.judge(q["checklist"], claims, facts, report.get("claim", ""), tools, design=design,
                                operability=operability, xbox=xbox)
             passed = {c["id"] for c in verdict["checks"] if c["status"] == "passed"}

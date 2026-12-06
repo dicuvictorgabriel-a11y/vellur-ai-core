@@ -315,3 +315,30 @@ async def test_analysis_request_ticket_carries_tools(agents):
         "description": "Another analysis", "type": "analysis", "analysis_target": "x", "analysis_authorized": True})
     assert r.status_code == 403
     assert not ctrl.db.one("SELECT 1 FROM tickets WHERE title='Another analysis'")   # refused before anything is stored
+
+
+def test_missing_evidence_json_names_the_exact_file(runner_mod, tmp_path):
+    """Owner report 2026-12-06: the check said only "missing or invalid"; the agent guessed a wrong folder."""
+    d = tmp_path / "t"
+    (d / "repo").mkdir(parents=True)
+    assert "does not exist" in runner_mod.read_evidence({"dir": str(d)})["problems"][0]
+    (d / "repo" / ".nova" / "evidence").mkdir(parents=True)
+    (d / "repo" / ".nova" / "evidence" / "c2-transition-evidence.json").write_text("{}")
+    out = runner_mod.read_evidence({"dir": str(d)})
+    assert out["evidence"] is None
+    assert ".nova/evidence/evidence.json is missing (found: c2-transition-evidence.json)" in out["problems"][0]
+
+
+def test_evidence_with_objects_instead_of_lists_is_read_not_fatal(runner_mod):
+    """Owner report 2026-12-06: verification failed with "unhashable type: 'slice'" (an object where a list belongs)."""
+    ev, problems = runner_mod.validate_evidence({
+        "question": "q", "summary": "s", "target": {"kind": "repository", "ref": "x"},
+        "findings": [{"kind": "observed", "title": "t", "evidence": {"tool": "rea", "ref": "ev_1", "excerpt": "e"}},
+                     {"kind": "observed", "title": "u", "evidence": "ev_2"}],
+        "tests": {"command": "nova-unity check", "status": "ok"}, "limitations": "static only"})
+    assert [f["evidence"][0]["ref"] for f in ev["findings"]] == ["ev_1", "ev_2"]
+    assert ev["tests"] == [{"command": "nova-unity check", "status": "ok"}] and ev["limitations"] == ["static only"]
+    assert any("tests should be a JSON list" in p for p in problems)
+    ev, problems = runner_mod.validate_evidence({"findings": {"a": 1}, "unknowns": 5})
+    assert ev["findings"] and any("findings should be a JSON list" in p for p in problems)
+    assert any("unknowns should be a JSON list, not int" in p for p in problems)
