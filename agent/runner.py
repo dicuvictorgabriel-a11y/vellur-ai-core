@@ -1575,12 +1575,20 @@ def browser_fingerprint(repo, spec):
     return h.hexdigest()[:24]
 
 
+def _cite_path(value):
+    """Normalise a cited path: drop backticks, a leading "./" or "/", keep dot-folders such as ".nova/"."""
+    path = str(value or "").strip().strip("`").strip()
+    while path.startswith(("./", "/")):
+        path = path[2:] if path.startswith("./") else path[1:]
+    return path
+
+
 def check_cites(repo, cites):
     """Do the files (and the text) the agent cited for each acceptance criterion exist in the workspace?"""
     real = os.path.realpath(repo)
     out = []
     for c in (cites or [])[:120]:
-        path = str(c.get("path") or "").strip().strip("`").lstrip("./") if isinstance(c, dict) else ""
+        path = _cite_path(c.get("path")) if isinstance(c, dict) else ""
         quote = str(c.get("quote") or "").strip().strip("`")[:200] if isinstance(c, dict) else ""
         row = {"id": str(c.get("id") or "")[:10] if isinstance(c, dict) else "", "path": path[:300], "quote": quote,
                "exists": False, "found": None}

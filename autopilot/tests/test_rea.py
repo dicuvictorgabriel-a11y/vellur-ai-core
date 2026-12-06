@@ -342,3 +342,22 @@ def test_evidence_with_objects_instead_of_lists_is_read_not_fatal(runner_mod):
     ev, problems = runner_mod.validate_evidence({"findings": {"a": 1}, "unknowns": 5})
     assert ev["findings"] and any("findings should be a JSON list" in p for p in problems)
     assert any("unknowns should be a JSON list, not int" in p for p in problems)
+
+
+def test_cites_keep_dot_folders(runner_mod, tmp_path):
+    """Owner report 2026-12-06: cites of `.nova/evidence/...` were read as `nova/evidence/...` and judged missing."""
+    repo = tmp_path / "repo"
+    (repo / ".nova" / "evidence").mkdir(parents=True)
+    (repo / ".nova" / "evidence" / "check.log").write_text("nova-unity check: ok\n")
+    (repo / "src").mkdir()
+    (repo / "src" / "a.cs").write_text("class Ball {}\n")
+    rows = runner_mod.check_cites(str(repo), [
+        {"id": "R1", "path": ".nova/evidence/check.log", "quote": "check: ok"},
+        {"id": "R2", "path": "`./.nova/evidence/check.log`", "quote": "ok"},
+        {"id": "R3", "path": "./src/a.cs", "quote": "class Ball"},
+        {"id": "R4", "path": "/src/a.cs", "quote": "Ball"},
+        {"id": "R5", "path": "../outside.txt", "quote": "x"},
+    ])
+    assert [(r["exists"], r["found"]) for r in rows] == [(True, True), (True, True), (True, True), (True, True),
+                                                       (False, None)]
+    assert rows[0]["path"] == ".nova/evidence/check.log"
