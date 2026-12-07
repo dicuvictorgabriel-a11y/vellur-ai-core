@@ -177,6 +177,24 @@ def test_check_reports_the_mistakes_models_make_in_unity_6(tmp_path):
     assert "Shadow.cs" in text and "CurrentScreen" in text      # a member hiding UnityEngine.Screen
 
 
+def test_check_reports_members_declared_twice(tmp_path):
+    """Task 56 failed to compile on two `Props` members in one class (CS0102); overloads and #if branches stay legal."""
+    if not has_parser():
+        assert not REQUIRED
+        pytest.skip("tree-sitter-c-sharp is not installed here")
+    g = game(tmp_path)
+    (g / "Assets" / "Game" / "World.cs").write_text(
+        "using UnityEngine;\nnamespace Game { public class World : MonoBehaviour {\n"
+        "  public const string Props = \"Models/Props/\";\n  static Transform Props;\n"
+        "  void Spawn() {}\n  void Spawn(int n) {}\n  class Inner { int Props; }\n} }\n")
+    (g / "Assets" / "Game" / "Branches.cs").write_text(
+        "namespace Game { public class Branches {\n#if UNITY_EDITOR\n  int x;\n#else\n  int x;\n#endif\n} }\n")
+    code, out = cli("check", str(g))
+    text = problems(out)
+    assert code == 1 and "World.cs:4" in text and "'Props' is declared twice" in text and "CS0102" in text
+    assert "Spawn" not in text and "Branches.cs" not in text
+
+
 def test_check_enforces_pins_packages_and_the_kit(tmp_path):
     g = game(tmp_path)
     pv = g / "ProjectSettings" / "ProjectVersion.txt"
