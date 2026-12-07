@@ -106,6 +106,15 @@ sunt refuzate). Pentru schimbări cu AI: când agentul termină, scrii numărul 
 on my PC**. Erorile de compilare apar imediat și le trimiți agentului cu **Send these errors to the agent**, fără niciun
 build pe GitHub.
 
+**Live Director (de pe iPhone, ca un regizor):** în Game Studio, panoul **Live Director** de sus. **Capture** → Unity
+pornește jocul câteva secunde și îți arată imaginea reală din **Game** și **Scene**. **Record** → un clip scurt (5–20 s).
+**Play / Stop** pornesc și opresc jocul în Unity. Sub imagine ai cronologia; **Before / after** compară cu captura
+anterioară. Atingi imaginea ca să arăți un loc, scrii ce vrei schimbat și apeși **Send to the agent**: dacă agentul
+lucrează, o citește din mers sau o primește la final, cu imaginea atașată. În **Director settings** poți porni
+(opțional): capturi automate după fiecare rundă a agentului și permisiunea ca agentul să-și vadă singur rezultatul.
+Tot acolo alegi scena de joc (implicit prima scenă din Build Profiles). Ai nevoie de kitul nou al releului (versiunea
+1.4.0): descarcă-l din nou și rulează `xbox-relay.ps1` o dată.
+
 NOVA poate face pe PC doar acțiunile de mai sus, în folderul ales. Nu poate rula alte comenzi, nu vede alte fișiere și
 nu primește parolele tale. Dezactivare: `... unity-setup --off`.
 

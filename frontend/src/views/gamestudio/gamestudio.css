@@ -75,3 +75,39 @@
 .gs-diag { margin: 4px 0; padding-left: 1.2rem; font-size: 0.85em; }
 .gs-log { max-height: 10rem; overflow: auto; white-space: pre-wrap; font-size: 0.8em; background: var(--cds-layer-02); padding: 6px; border-radius: 6px; }
 .gs-shot { max-width: 100%; border-radius: 6px; margin-top: 4px; }
+
+/* Live Director (Director.tsx): phone first, one column; the capture is the main thing on the screen. */
+.gs-dir { padding: 12px 16px; margin-bottom: 12px; display: grid; gap: 10px; }
+.gs-dir-head { align-items: center; gap: 8px; }
+.gs-dir-stage { display: grid; gap: 6px; }
+.gs-dir-views { justify-self: start; flex-wrap: wrap; }
+.gs-dir-frame { position: relative; border-radius: 8px; overflow: hidden; background: var(--cds-layer-02); cursor: crosshair; touch-action: manipulation; }
+.gs-dir-frame.is-compare { cursor: default; }
+.gs-dir-frame img { display: block; width: 100%; height: auto; user-select: none; -webkit-user-select: none; }
+.gs-dir-frame .gs-dir-before { position: absolute; inset: 0; height: 100%; object-fit: cover; }
+.gs-dir-split { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--nova-accent, var(--cds-interactive)); transform: translateX(-1px); pointer-events: none; }
+.gs-dir-pin { position: absolute; width: 22px; height: 22px; margin: -11px 0 0 -11px; border-radius: 50%; border: 3px solid var(--nova-accent, var(--cds-interactive));
+  box-shadow: 0 0 0 2px var(--cds-background); pointer-events: none; }
+.gs-dir-empty { padding: 32px 16px; text-align: center; border-radius: 8px; background: var(--cds-layer-02); color: var(--n-ink-3); }
+.gs-dir-range { display: grid; grid-template-columns: auto 1fr auto; gap: 8px; align-items: center; font-size: 0.8125rem; }
+.gs-dir-range input { width: 100%; }
+.gs-dir-video { width: 100%; border-radius: 8px; background: var(--cds-layer-02); }
+.gs-dir-caption { margin: 0; font-size: 0.8125rem; }
+.gs-dir-controls { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.gs-dir-controls .n-btn { min-height: 44px; justify-content: center; }
+.gs-dir-note { display: grid; gap: 6px; }
+.gs-dir-note textarea { width: 100%; resize: vertical; min-height: 3.2rem; }
+.gs-dir-timeline { list-style: none; margin: 0; padding: 0 0 4px; display: flex; gap: 8px; overflow-x: auto; scroll-snap-type: x proximity; }
+.gs-dir-timeline li { flex: 0 0 auto; scroll-snap-align: start; }
+.gs-dir-card { display: grid; gap: 2px; width: 132px; padding: 4px; text-align: left; border-radius: 8px; border: 1px solid var(--cds-border-subtle);
+  background: var(--cds-layer-01); color: inherit; font: inherit; font-size: 0.75rem; cursor: pointer; }
+.gs-dir-card.is-on { border-color: var(--nova-accent, var(--cds-interactive)); box-shadow: 0 0 0 1px var(--nova-accent, var(--cds-interactive)); }
+.gs-dir-card img, .gs-dir-card-blank { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 6px; background: var(--cds-layer-02); }
+.gs-dir-card-blank { display: grid; place-items: center; color: var(--n-ink-3); }
+.gs-dir-settings { display: grid; gap: 8px; font-size: 0.875rem; }
+.gs-dir-settings summary { cursor: pointer; }
+.gs-dir-settings label { display: block; margin: 6px 0; }
+@media (max-width: 600px) {
+  .gs-dir { padding: 10px; }
+  .gs-dir-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

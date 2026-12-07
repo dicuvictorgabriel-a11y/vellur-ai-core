@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""nova-director — look at the REAL game in the owner's Unity Editor and read the owner's directions (Live Director).
+
+usage:
+  nova-director capture [--wait SECONDS]   compile your current change on the owner's PC, play it, capture the Game
+                                           and Scene views; prints compile errors and saves PNGs in .nova/director/
+  nova-director notes                      the owner's new directions (with the capture each one is pinned on)
+
+Only for Game Studio projects where the owner switched on "Let the agent capture" (Game Studio → Live Director).
+NOVA pushes your current change set (protected paths refused) to the owner's development host; nothing else on their
+PC is reachable. At most a few captures per hour: batch your changes first. Open the PNGs to compare the rendered game
+with what you intended. A capture is a look at the game, never proof that the work is finished.
+"""
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+
+def fail(message, code=1):
+    print(f"error: {message}", file=sys.stderr)
+    return code
+
+
+def base():
+    img = os.environ.get("VELLUR_IMAGE_URL", "http://autopilot:8080/autopilot/api/agent/images")
+    return img.rsplit("/images", 1)[0] + "/director"
+
+
+def request(path, payload=None, raw=False):
+    headers = {"Content-Type": "application/json", "X-Runner-Secret": os.environ.get("VELLUR_RUNNER_SECRET", "")}
+    data = json.dumps(payload).encode() if payload is not None else None
+    req = urllib.request.Request(base() + path, data=data, headers=headers, method="POST" if data else "GET")
+    try:
+        with urllib.request.urlopen(req, timeout=120) as r:
+            body = r.read()
+            return r.status, body if raw else json.loads(body or b"{}")
+    except urllib.error.HTTPError as e:
+        body = e.read()
+        try:
+            return e.code, json.loads(body or b"{}")
+        except ValueError:
+            return e.code, {"message": body[:300].decode("utf-8", "replace")}
+    except (urllib.error.URLError, TimeoutError) as e:
+        raise SystemExit(fail(f"NOVA is unreachable ({e.__class__.__name__})"))
+
+
+def save_capture(task, jid, view, out):
+    code, data = request(f"/jobs/{jid}/capture/{view}?task_id={task}", raw=True)
+    if code != 200 or data[:8] != b"\x89PNG\r\n\x1a\n":
+        return None
+    out.mkdir(parents=True, exist_ok=True)
+    p = out / f"job{jid}-{view}.png"
+    p.write_bytes(data)
+    return p
+
+
+def capture(task, wait):
+    code, job = request("/capture", {"task_id": int(task)})
+    if code != 200:
+        return fail(job.get("message") or f"capture refused ({code})")
+    jid = job["id"]
+    print(f"capture job {jid}: waiting for the owner's PC (compile, Play Mode, capture)…", flush=True)
+    deadline = time.time() + wait
+    while time.time() < deadline:
+        code, job = request(f"/jobs/{jid}?task_id={task}")
+        if code == 200 and job.get("status") in ("done", "failed", "expired"):
+            break
+        time.sleep(5)
+    else:
+        print(f"still waiting after {wait} s (PC busy or Unity compiling). Run `nova-director capture` again later.")
+        return 3
+    print(job.get("detail") or job.get("status"))
+    msgs = (job.get("unity") or {}).get("messages") or []
+    for m in msgs:
+        if m.get("severity") == "error":
+            print(f"  error {m.get('file') or '?'}:{m.get('line') or '?'} {m.get('message')}")
+    saved = [p for p in (save_capture(task, jid, v, Path(".nova/director")) for v in job.get("captures") or []) if p]
+    for p in saved:
+        print(f"saved {p}  (open it to look at the real {p.stem.split('-')[-1]} view)")
+    if not saved and job.get("ok"):
+        print("compiled, but no capture came back (the Unity windows may be closed on the PC)")
+    return 0 if job.get("ok") else 2
+
+
+def notes(task):
+    code, res = request(f"/notes?task_id={task}")
+    if code != 200:
+        return fail(res.get("message") or f"notes unavailable ({code})")
+    items = res.get("notes") or []
+    if not items:
+        print("no new notes from the owner")
+        return 0
+    out = Path(".nova/director")
+    for n in items:
+        where = ""
+        if n.get("job_id"):
+            p = save_capture(task, n["job_id"], n.get("view") or "game", out)
+            where = f" (pinned on {p or 'capture ' + str(n['job_id'])}"
+            if n.get("x") is not None:
+                where += f" at {round(n['x'] * 100)}% from the left, {round(n['y'] * 100)}% from the top"
+            where += ")"
+        print(f"- {n['text']}{where}")
+    return 0
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__.strip())
+        return 0
+    task = os.environ.get("VELLUR_TASK_ID", "")
+    if not task or not os.environ.get("VELLUR_RUNNER_SECRET"):
+        return fail("Live Director is only available inside a NOVA agent task")
+    if argv[0] == "capture":
+        wait = 900
+        if "--wait" in argv:
+            try:
+                wait = max(30, min(3600, int(argv[argv.index("--wait") + 1])))
+            except (IndexError, ValueError):
+                return fail("--wait needs a number of seconds", 2)
+        return capture(task, wait)
+    if argv[0] == "notes":
+        return notes(task)
+    return fail(f"unknown command {argv[0]} (capture | notes)", 2)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

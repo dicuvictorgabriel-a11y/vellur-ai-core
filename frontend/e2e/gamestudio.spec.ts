@@ -134,3 +134,31 @@ test("game studio: native editing explains clearly when no PC is connected", asy
   await host.getByTestId("gs-host-authorize").click();
   await expect(host.getByTestId("gs-host-reason")).toContainText("relay is too old");
 });
+
+test("game studio: Live Director on a phone shows real-capture timeline, before/after and a pinned note", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/#/gamestudio");
+  await page.getByTestId("gs-projects").getByRole("button", { name: /Boat Attack \(demo\)/ }).click();
+  const dir = page.getByTestId("gs-director");
+  await expect(dir.getByTestId("gs-dir-state")).toHaveText("PC not ready");
+  await expect(dir.getByTestId("gs-dir-capture")).toBeDisabled();                 // fails closed without a ready PC
+  await expect(dir.getByTestId("gs-dir-timeline").getByRole("button")).toHaveCount(2);
+  const img = dir.getByTestId("gs-dir-frame").locator("img").first();
+  await expect(img).toHaveJSProperty("complete", true);
+  expect(await img.evaluate((i: HTMLImageElement) => i.naturalWidth)).toBe(320);   // a real PNG served by NOVA
+  await dir.getByTestId("gs-dir-view-scene").click();
+  await expect(img).toHaveAttribute("src", /capture\/scene$/);
+  await dir.getByTestId("gs-dir-view-game").click();
+  await dir.getByTestId("gs-dir-compare").click();
+  await expect(dir.getByTestId("gs-dir-before")).toBeVisible();
+  await dir.getByRole("slider", { name: "Before / after divider" }).fill("20");
+  await expect(dir.getByTestId("gs-dir-before")).toHaveAttribute("style", /inset\(0px 80% 0px 0px\)|inset\(0 80% 0 0\)/);
+  await dir.getByTestId("gs-dir-compare").click();
+  await dir.getByTestId("gs-dir-frame").click({ position: { x: 100, y: 60 } });
+  await expect(dir.getByTestId("gs-dir-pin")).toBeVisible();
+  await dir.getByTestId("gs-dir-text").fill("make the water brighter");
+  await expect(dir.getByTestId("gs-dir-send")).toHaveText("No agent task yet");     // no request for this game yet
+  await expect(dir.getByTestId("gs-dir-send")).toBeDisabled();
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  expect(overflow).toBeLessThanOrEqual(0);
+});

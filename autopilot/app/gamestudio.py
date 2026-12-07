@@ -724,7 +724,8 @@ class GameStudio:
                 f"{len(st['objects'])} objects changed, {len(st['spawned'])} created, {len(st['deleted'])} removed), applied "
                 "at runtime in every build. Keep object names and hierarchy stable: the saved edits find objects by scene "
                 "path (or a NovaId component). To make a new value editable in Game Studio, add [NovaTunable] to the field "
-                f"or list it in {DEFS_PATH}.")
+                f"or list it in {DEFS_PATH}."
+                + (self.director.prompt_note(pid) if getattr(self, "director", None) else ""))
 
     async def request(self, pid: int, description: str, model: str = "") -> dict:
         if not self.tickets:

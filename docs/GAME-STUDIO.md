@@ -44,6 +44,47 @@ owner ◀── Moonlight (phone/tablet/PC) ◀── Sunshine on the PC (home n
   `autopilot/tests/test_unity_host.py` (relay module with real git processes and a fake `uloop`). Nothing here has run on
   the owner's PC yet.
 
+## Live Director (2026-12-07)
+
+The owner supervises an agent's game from a phone like a director, without operating Unity: real captures of the Unity
+**Game** and **Scene** views from the Editor on their own PC, short Play Mode recordings, a visual timeline with
+before/after comparison, and notes pinned on a capture that go to the agent working on that game. Panel *Live Director*
+at the top of a Game Studio project (`views/gamestudio/Director.tsx`), controller `app/director.py`, relay module
+`nova_unity_host.py` (relay 1.4.0).
+
+* **Reuse first.** Everything goes through the native development host above and Unity CLI Loop, which already has the
+  tools: `uloop screenshot --window-name Game --capture-mode rendering` (Play Mode, no Editor chrome) and
+  `--window-name Scene`, `uloop record-video --action start|stop` (MP4 on Windows), `uloop control-play-mode`,
+  `uloop launch [-r]`. CoplayDev/unity-mcp was evaluated and not added: it overlaps uloop and needs a local MCP bridge
+  with listening ports in the Editor; uloop uses a named pipe and is already installed. No remote desktop, no continuous
+  capture, no model looking at images unless the agent opens them itself.
+* **Correct project and scene.** The relay keeps the checkout per repository (unchanged). The playable scene is the one
+  chosen in Director settings, else the first *enabled* scene of `ProjectSettings/EditorBuildSettings.asset`. Before Unity
+  starts, the relay writes it to `Library/LastSceneManagerSetup.txt` (Unity's own untracked "reopen the last scenes"
+  file); *Reopen Unity on this scene* restarts the Editor (`launch -r`, Unity asks to save unsaved scene changes).
+* **Capture** (`unity_capture`): Play, wait 3 s, capture the chosen views, Stop. **Record** (`unity_record`): Play,
+  record 5–20 s, Stop; up to 10 MB. **Play / Stop** are the host's existing actions. Results: PNGs (≤ 4 MiB, checked by
+  signature) in `data/xbox/shots/<job>-<view>.png`, videos (MP4/WebM signature) in `data/xbox/videos/`; the newest 600
+  captures and 30 videos are kept. Served only to the owner (`/autopilot/api/xbox/jobs/{id}/capture/{view}`, `/video`).
+* **Automatic updates** (owner switch, off by default): when an agent run of a task linked to the project ends `done`,
+  NOVA pushes the task's checked change set to `nova-dev/task-<id>` (no Actions run) and the relay compiles it and, only
+  if it compiles, captures it in Play Mode (`unity_try` with `capture`). Once per run; runs that ended before the switch
+  are ignored. Checked on each relay poll (only while the PC is on) and when the panel is open.
+* **Notes to the agent**: tap the capture to pin a point, write what to change. If the task's run has ended the note is
+  sent at once as a follow-up in the same session with the capture attached; while it runs, the note waits: the agent
+  reads it with `nova-director notes`, and whatever is still waiting when the run ends is sent as one follow-up.
+* **The agent looks at the real result** (owner switch "Let the agent capture", off by default): the prompt of a linked
+  task explains `nova-director capture` (agent image): NOVA pushes the current change set, the relay compiles, plays and
+  captures, and the command prints compile errors and saves the PNGs in `.nova/director/` for the agent to open
+  (runner secret; at most 6 per task and hour). A capture is a look at the game, never acceptance evidence.
+* Security: unchanged trust boundary. Only fixed actions; scene names validated (`Assets/...unity`, no `..`); media are
+  checked and size-capped; the PC is reached only through the outbound relay; nothing is exposed publicly; protected
+  paths are refused before any push. Agent code reaches the PC only with one of the owner's switches or button presses.
+* Tests: `autopilot/tests/test_director.py`, `test_unity_host.py` (capture/record/scene with real git and a fake
+  `uloop`), `frontend/e2e/gamestudio.spec.ts` (phone viewport, simulated captures drawn by `dev/preview_server.py`).
+  **Not verified on a real PC yet**: uloop's capture and recording output paths, Unity honouring
+  `LastSceneManagerSetup.txt` on 6000.3, recording sizes and timings — the owner's first run decides.
+
 ## How it fits together
 
 ```

@@ -11,6 +11,10 @@ Trust policy (fails closed):
 * Paths never leave the chosen folder. Git uses the owner's own credentials on this PC; NOVA never sends any.
 * Agent changes arrive only as a commit NOVA pushed to `nova-dev/...` after the owner approved them in NOVA; the job
   carries that commit's sha and the checkout must be clean, so the owner's own unsaved edits are never overwritten.
+
+Live Director (docs/GAME-STUDIO.md, "Live Director"): captures of the real Game and Scene views (`uloop screenshot`),
+short Play Mode recordings (`uloop record-video`), and the playable scene opened automatically: before Unity starts,
+the scene is written to Library/LastSceneManagerSetup.txt (Unity's own "reopen the last scenes" file, untracked).
 """
 from __future__ import annotations
 
@@ -25,12 +29,35 @@ import time
 from pathlib import Path
 
 ACTIONS = ("unity_status", "unity_checkout", "unity_open", "unity_compile", "unity_logs", "unity_tests",
-           "unity_play", "unity_stop", "unity_screenshot", "unity_try", "unity_back", "unity_checkpoint")
+           "unity_play", "unity_stop", "unity_screenshot", "unity_try", "unity_back", "unity_checkpoint",
+           "unity_capture", "unity_record", "unity_scene")
 REPO_RE = re.compile(r"^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}$")
 BRANCH_RE = re.compile(r"^(?!.*\.\.)(?!/)[A-Za-z0-9._/-]{1,120}(?<!/)$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+SCENE_RE = re.compile(r"^Assets/(?!.*\.\.)[A-Za-z0-9 _./()+-]{1,200}\.unity$")
+VIEWS = {"game": "Game", "scene": "Scene"}
+MAX_PNG = 4 * 1024 * 1024           # NOVA keeps captures up to 4 MiB
+MAX_VIDEO = 10 * 1024 * 1024        # and recordings up to 10 MiB
 MAX_TEXT = 6000
 TIMEOUTS = {"git": 900, "launch": 1800, "compile": 900, "tests": 1800, "short": 120}
+
+
+def build_scenes(d: Path) -> list:
+    """Enabled scenes of File → Build Profiles (ProjectSettings/EditorBuildSettings.asset), in build order."""
+    try:
+        text = (d / "ProjectSettings" / "EditorBuildSettings.asset").read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return []
+    out = []
+    for en, path in re.findall(r"enabled:\s*(\d)\s*\n\s*path:\s*([^\n]+?)\s*\n", text + "\n"):
+        if en == "1" and SCENE_RE.match(path) and path not in out:
+            out.append(path)
+    return out[:30]
+
+
+def has_library(d: Path) -> bool:
+    """Unity imported the project here before (its asset databases exist), so opening it is warm."""
+    return any((d / "Library" / x).exists() for x in ("ArtifactDB", "SourceAssetDB", "PackageCache"))
 
 
 class HostError(Exception):
@@ -48,6 +75,7 @@ class UnityHost:
     def __init__(self, cfg: dict, run=None):
         self.cfg = cfg.get("unity_host") or {}
         self._run = run or subprocess.run
+        self._sleep = time.sleep
 
     # ── configuration and status ──────────────────────────────────────────────────────────────────────────────────
     @property
@@ -88,7 +116,7 @@ class UnityHost:
             except HostError:
                 continue
             info = {"present": (d / "ProjectSettings" / "ProjectVersion.txt").is_file(),
-                    "library": (d / "Library").is_dir()}
+                    "library": has_library(d), "scenes": build_scenes(d)[:20]}
             if info["present"] and out["uloop"]:
                 st = self._uloop(d, ["status"], TIMEOUTS["short"])
                 info["editor"] = (st.get("json") or {}).get("State") or ("Ready" if st["code"] == 0 else "NotRunning")
@@ -174,14 +202,50 @@ class UnityHost:
         if not (d / "ProjectSettings" / "ProjectVersion.txt").is_file():
             raise HostError("the project is not on this PC yet: use Get project first")
 
+    def scene_for(self, d: Path, p: dict) -> str:
+        """The scene to play: the one the owner chose in NOVA when it exists here, else the first enabled build scene."""
+        want = str(p.get("scene") or "")
+        if want and SCENE_RE.match(want) and (d / want).is_file():
+            return want
+        return next((s for s in build_scenes(d) if (d / s).is_file()), "")
+
+    @staticmethod
+    def _remember_scene(d: Path, scene: str) -> None:
+        """Unity reopens the scenes listed in this file when the project opens (it rewrites it when it closes)."""
+        (d / "Library").mkdir(exist_ok=True)
+        (d / "Library" / "LastSceneManagerSetup.txt").write_text(
+            f"sceneSetups:\n- path: {scene}\n  isLoaded: 1\n  isActive: 1\n  isSubScene: 0\n", encoding="utf-8")
+
+    def _editor_running(self, d: Path) -> bool:
+        st = self._uloop(d, ["status"], TIMEOUTS["short"])
+        state = (st.get("json") or {}).get("State") or ("Ready" if st["code"] == 0 else "NotRunning")
+        return state not in ("NotRunning", "ServerUnavailable", "Unreachable")
+
     def _open(self, d: Path, p: dict, branch: str) -> dict:
         self._need(d)
-        warm = (d / "Library").is_dir()
+        warm = has_library(d)
+        scene = self.scene_for(d, p)
+        running = self._editor_running(d)
+        if scene and not running:
+            self._remember_scene(d, scene)
         r = self._uloop(d, ["launch"], TIMEOUTS["launch"])
         ok = r["code"] == 0
-        return {"ok": ok, "detail": (f"Unity Editor ready ({'warm' if warm else 'cold'} cache, {r['seconds']:.0f} s)" if ok
+        where = f"; scene {scene}" if scene and not running else ("; already open (use Load playable scene to switch)" if running else "")
+        return {"ok": ok, "detail": (f"Unity Editor ready ({'warm' if warm else 'cold'} cache, {r['seconds']:.0f} s){where}" if ok
                                      else "Unity did not open: " + (r["err"] or r["out"]).strip()[-400:]),
-                "unity": {"seconds": r["seconds"], "cache": "warm" if warm else "cold"}}
+                "unity": {"seconds": r["seconds"], "cache": "warm" if warm else "cold", "scene": scene}}
+
+    def _scene(self, d: Path, p: dict, branch: str) -> dict:
+        """Restart the Editor on the playable scene (Unity asks to save unsaved scene changes before it closes)."""
+        self._need(d)
+        scene = self.scene_for(d, p)
+        if not scene:
+            return {"ok": False, "detail": "no playable scene: add one to File → Build Profiles or choose one in NOVA"}
+        self._remember_scene(d, scene)
+        r = self._uloop(d, ["launch", "-r"], TIMEOUTS["launch"])
+        ok = r["code"] == 0
+        return {"ok": ok, "detail": f"Unity reopened on {scene} ({r['seconds']:.0f} s)" if ok else
+                "Unity did not reopen: " + (r["err"] or r["out"]).strip()[-400:], "unity": {"seconds": r["seconds"], "scene": scene}}
 
     def _compile(self, d: Path, p: dict, branch: str) -> dict:
         self._need(d)
@@ -227,18 +291,114 @@ class UnityHost:
         r = self._uloop(d, ["control-play-mode", "--action", "Stop"], TIMEOUTS["short"])
         return {"ok": r["code"] == 0, "detail": "Play Mode stopped" if r["code"] == 0 else (r["err"] or r["out"]).strip()[-300:]}
 
+    @staticmethod
+    def _output_files(d: Path, r: dict, suffixes: tuple) -> list:
+        """Files a uloop command says it wrote, confined to the checkout."""
+        j = r.get("json") if isinstance(r.get("json"), dict) else {}
+        named = []
+        for k, v in j.items():
+            if isinstance(v, str):
+                named.append(v)
+            elif isinstance(v, list):
+                named += [x for x in v if isinstance(x, str)]
+        named += re.findall(r"[^\s\"']+(?:" + "|".join(re.escape(s) for s in suffixes) + ")", r.get("out") or "")
+        out = []
+        for s in named:
+            if not s.lower().endswith(suffixes):
+                continue
+            f = Path(s).resolve() if Path(s).is_absolute() else (d / s).resolve()
+            if d in f.parents and f.is_file() and f not in out:
+                out.append(f)
+        return out
+
+    def _shot(self, d: Path, view: str, playing: bool) -> dict:
+        """One capture of the real Game or Scene view. The Game view is captured from its rendering in Play Mode
+        (no Editor chrome), otherwise as the window."""
+        tries = ([["--capture-mode", "rendering"]] if view == "game" and playing else []) + [[]]
+        why = ""
+        for extra in tries:
+            r = self._uloop(d, ["screenshot", "--window-name", VIEWS[view], *extra], TIMEOUTS["short"])
+            for f in self._output_files(d, r, (".png",)):
+                data = f.read_bytes()
+                if data[:8] == b"\x89PNG\r\n\x1a\n" and len(data) <= MAX_PNG:
+                    return {"view": view, "png": base64.b64encode(data).decode()}
+                why = "the capture is larger than 4 MB" if len(data) > MAX_PNG else "not a PNG"
+            why = why or (r["err"] or r["out"]).strip()[-200:] or "no file"
+        return {"view": view, "error": f"{VIEWS[view]} view: {why}"[:300]}
+
+    def _shots(self, d: Path, views: list, playing: bool) -> dict:
+        caps = [self._shot(d, v, playing) for v in views]
+        good = [c for c in caps if c.get("png")]
+        res = {"captures": good, "unity": {"views": [c["view"] for c in good]}}
+        game = next((c for c in good if c["view"] == "game"), None)
+        if game:
+            res["screenshot"] = game["png"]          # older NOVA versions show this one
+        res["errors"] = [c["error"] for c in caps if c.get("error")]
+        return res
+
     def _screenshot(self, d: Path, p: dict, branch: str) -> dict:
         self._need(d)
-        r = self._uloop(d, ["screenshot", "--window-name", "Game", "--capture-mode", "rendering"], TIMEOUTS["short"])
-        j = r.get("json") if isinstance(r.get("json"), dict) else {}
-        paths = [str(x) for x in (j.get("ScreenshotPaths") or j.get("Paths") or [j.get("ScreenshotPath") or j.get("Path") or ""]) if x]
-        if not paths:
-            paths = re.findall(r"[^\s\"']+\.png", r["out"])
-        for s in paths:
-            f = (d / s).resolve() if not Path(s).is_absolute() else Path(s).resolve()
-            if d in f.parents and f.is_file() and f.stat().st_size <= 6_000_000:
-                return {"ok": True, "detail": "Game view", "screenshot": base64.b64encode(f.read_bytes()).decode()}
-        return {"ok": False, "detail": "no screenshot: " + (r["err"] or r["out"]).strip()[-300:]}
+        res = self._shots(d, ["game"], True)
+        errs = res.pop("errors")
+        return {"ok": bool(res["captures"]), "detail": "Game view" if res["captures"] else "no screenshot: " + "; ".join(errs), **res}
+
+    def _views(self, p: dict) -> list:
+        vs = [v for v in (p.get("views") or ["game", "scene"]) if v in VIEWS]
+        return list(dict.fromkeys(vs)) or ["game"]
+
+    def _capture(self, d: Path, p: dict, branch: str) -> dict:
+        """Capture the views; with play=True enter Play Mode first, let the game run `settle` seconds, then stop again."""
+        self._need(d)
+        started = False
+        if p.get("play"):
+            r = self._uloop(d, ["control-play-mode", "--action", "Play"], TIMEOUTS["short"])
+            started = r["code"] == 0
+            if not started:
+                return {"ok": False, "detail": "Play Mode did not start: " + (r["err"] or r["out"]).strip()[-300:]}
+            self._sleep(max(0.0, min(20.0, float(p.get("settle") or 3))))
+        try:
+            res = self._shots(d, self._views(p), started or bool(p.get("playing")))
+        finally:
+            if started:
+                self._uloop(d, ["control-play-mode", "--action", "Stop"], TIMEOUTS["short"])
+        errs = res.pop("errors")
+        n = len(res["captures"])
+        detail = (f"captured {', '.join(res['unity']['views'])}" + (" in Play Mode" if started else "")) if n else "no capture"
+        if errs:
+            detail += " (" + "; ".join(errs) + ")"
+        return {"ok": n > 0, "detail": detail[:600], **res}
+
+    def _record(self, d: Path, p: dict, branch: str) -> dict:
+        """A short Play Mode recording of the Game view (uloop record-video: MP4 on Windows)."""
+        self._need(d)
+        secs = max(2.0, min(20.0, float(p.get("seconds") or 8)))
+        t0 = time.time()
+        r = self._uloop(d, ["control-play-mode", "--action", "Play"], TIMEOUTS["short"])
+        if r["code"] != 0:
+            return {"ok": False, "detail": "Play Mode did not start: " + (r["err"] or r["out"]).strip()[-300:]}
+        try:
+            self._sleep(1.5)
+            r = self._uloop(d, ["record-video", "--action", "start"], TIMEOUTS["short"])
+            if r["code"] != 0:
+                return {"ok": False, "detail": "recording did not start: " + (r["err"] or r["out"]).strip()[-300:]}
+            self._sleep(secs)
+            r = self._uloop(d, ["record-video", "--action", "stop"], TIMEOUTS["launch"])
+        finally:
+            self._uloop(d, ["control-play-mode", "--action", "Stop"], TIMEOUTS["short"])
+        files = self._output_files(d, r, (".mp4", ".webm"))
+        vids = d / ".uloop" / "outputs" / "Videos"
+        if not files and vids.is_dir():
+            files = sorted((f for f in vids.iterdir() if f.suffix.lower() in (".mp4", ".webm") and f.stat().st_mtime >= t0 - 2),
+                           key=lambda f: f.stat().st_mtime, reverse=True)
+        if not files:
+            return {"ok": False, "detail": "no recording: " + (r["err"] or r["out"]).strip()[-300:]}
+        f = files[0]
+        size = f.stat().st_size
+        if size > MAX_VIDEO:
+            return {"ok": False, "detail": f"the recording is {size / 1048576:.1f} MB; NOVA keeps up to 10 MB: record fewer seconds"}
+        mime = "video/webm" if f.suffix.lower() == ".webm" else "video/mp4"
+        return {"ok": True, "detail": f"recorded {secs:.0f} s of Play Mode ({size / 1048576:.1f} MB)",
+                "video": {"mime": mime, "data": base64.b64encode(f.read_bytes()).decode()}, "unity": {"seconds": round(secs, 1)}}
 
     def _try(self, d: Path, p: dict, branch: str) -> dict:
         """Check out a change NOVA pushed after the owner approved it (detached, the branch itself is untouched), then
@@ -261,6 +421,11 @@ class UnityHost:
         res = self._compile_result(self._uloop(d, ["compile"], TIMEOUTS["compile"]))
         res["unity"].update(sync_seconds=synced, sha=sha)
         res["detail"] = f"change {sha[:10]} on this PC: " + res["detail"]
+        if res["ok"] and p.get("capture"):          # Live Director: what the change looks like, straight after compiling
+            cap = self._capture(d, {"views": p.get("views"), "play": True, "settle": p.get("settle")}, branch)
+            res.update({k: cap[k] for k in ("captures", "screenshot") if k in cap})
+            res["unity"]["views"] = (cap.get("unity") or {}).get("views", [])
+            res["detail"] += "; " + cap["detail"]
         return res
 
     def _back(self, d: Path, p: dict, branch: str) -> dict:

@@ -398,6 +398,10 @@ what works and what is broken, and the acceptance checklist. Precision Studio wa
   compile/tests/infrastructure; infrastructure is re-run once, then a blocker (never a correction).
 - Tests: `autopilot/tests/test_gamestudio.py`, `frontend/e2e/gamestudio.spec.ts` (against `dev/studio-demo`, a stub, not
   Unity), the Unity starter's `StudioTests` in GitHub Actions.
+- Live Director (`app/director.py`, `Director.tsx`, relay 1.4.0): Game/Scene captures, short recordings, timeline,
+  notes pinned on captures to the agent, `agent/nova-director` (capture | notes). Built on the native host and uloop
+  only (screenshot, record-video, control-play-mode); never add remote desktop, continuous capture, unity-mcp or model
+  image analysis. Automatic and agent captures are owner switches (off by default); notes never bypass `agent.message`.
 - Native-first (2026-12-07): the primary editing route is the real Unity Editor on the owner's PC (`app/devhost.py` +
   relay module `static/xbox-relay/nova_unity_host.py`, Unity CLI Loop, Sunshine/Moonlight); WebGL is an optional export.
   Fixed actions only, fail closed (owner authorisation + `unity-setup` + non-admin), agent changes only as approved

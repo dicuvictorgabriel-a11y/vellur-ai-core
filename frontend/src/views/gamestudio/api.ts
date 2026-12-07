@@ -127,6 +127,13 @@ export const studioApi = {
   hostAction: (id: number, name: HostActionName) => request<HostJob>(`${P}/${id}/host/${name}`, { method: "POST" }),
   hostTry: (id: number, taskId: number) => request<HostJob>(`${P}/${id}/host/try`, json({ task_id: taskId })),
   hostSend: (id: number, jid: number) => request<{ sent: number; task_id: number }>(`${P}/${id}/host/jobs/${jid}/send`, { method: "POST" }),
+  director: (id: number) => request<DirectorView>(`${P}/${id}/director`),
+  directorSettings: (id: number, data: Partial<DirectorSettings>) => request<DirectorSettings>(`${P}/${id}/director`, json(data, "PUT")),
+  directorCapture: (id: number, play = true) => request<HostJob>(`${P}/${id}/director/capture`, json({ play })),
+  directorRecord: (id: number) => request<HostJob>(`${P}/${id}/director/record`, { method: "POST" }),
+  directorScene: (id: number) => request<HostJob>(`${P}/${id}/director/scene`, { method: "POST" }),
+  directorNote: (id: number, body: { text: string; task_id?: number; job_id?: number; view?: View; x?: number; y?: number }) =>
+    request<{ note: DirectorNote; sent: number; waiting: boolean }>(`${P}/${id}/director/notes`, json(body)),
   library: () => request<Library>("studio/library"),
   addAsset: (id: number, item: string) => request<{ asset: string; commit: string; files: string[]; bytes?: number }>(`${P}/${id}/library`, json({ id: item })),
   liveLink: (buildId: number) => request<{ url: string }>(`xbox/builds/${buildId}/live-link`, { method: "POST", body: "{}" }),
@@ -161,10 +168,28 @@ export interface HostJob {
   id: number; action: string; status: string; created: number; finished: number | null; ok: boolean | null; detail: string; log: string;
   screenshot: boolean; unity?: { seconds?: number; sync_seconds?: number; cache?: string; sha?: string; head?: string; changed?: string[];
     protected?: string[]; messages?: HostMessage[] } | null;
-  params?: { project_id?: number; task_id?: number; sha?: string };
+  params?: { project_id?: number; task_id?: number; sha?: string; by?: string };
+  captures?: View[]; video?: string | null;
 }
 export interface ProjectHost {
   status: HostStatus; repo: string; branch: string; checkout: { present?: boolean; library?: boolean; editor?: string };
   jobs: HostJob[];
   metrics: { open: { seconds: number; cache?: string }[]; compile: { seconds: number }[]; try: { seconds: number }[]; ci_runs_avoided: number };
 }
+
+/** Live Director (app/director.py): real captures from the owner's Unity Editor, timeline, notes to the agent. */
+export type View = "game" | "scene";
+export interface DirectorSettings { auto: boolean; agent: boolean; scene: string; views: View[]; record_seconds: number }
+export interface TimelineEntry {
+  job: number; action: string; status: string; ok: boolean | null; label: string; detail: string; created: number; finished: number | null;
+  captures: View[]; video: string | null; task_id?: number; sha?: string; errors: number;
+}
+export interface DirectorNote { id: number; task_id: number; job_id: number | null; view: View | null; x: number | null; y: number | null;
+  text: string; status: "pending" | "read" | "sent"; created: number; delivered: number | null }
+export interface DirectorTask { id: number; title: string; state: string; running: boolean }
+export interface DirectorView {
+  settings: DirectorSettings; host: HostStatus; checkout: { present?: boolean; editor?: string }; scenes: string[];
+  tasks: DirectorTask[]; timeline: TimelineEntry[]; notes: DirectorNote[];
+}
+export const captureUrl = (job: number, view: View) => `/autopilot/api/xbox/jobs/${job}/capture/${view}`;
+export const videoUrl = (job: number) => `/autopilot/api/xbox/jobs/${job}/video`;

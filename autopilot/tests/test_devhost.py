@@ -42,7 +42,7 @@ async def test_host_fails_closed_until_authorised_and_the_pc_reports_ready(studi
     assert (await client.get(U + "/host", headers=ADMIN)).json()["state"] == "no_uloop"
     await client.post("/autopilot/api/xbox/relay/poll", headers=relay, json=READY)
     ph = (await client.get(f"{U}/projects/{pid}/host", headers=ADMIN)).json()
-    assert ph["status"]["state"] == "ready" and ph["checkout"] == {"present": True, "library": True, "editor": "Ready"}
+    assert ph["status"]["state"] == "ready" and ph["checkout"] == {"present": True, "library": True, "editor": "Ready", "scenes": []}
     assert (await client.put(U + "/host", headers=WRITE, json={"on": False})).json()["state"] == "off"
 
 

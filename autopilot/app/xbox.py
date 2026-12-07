@@ -53,6 +53,9 @@ PAIRING_TTL = 15 * 60
 POLL_INTERVAL = 10
 MAX_PACKAGE = 512 * 1024 * 1024
 MAX_SHOT = 4 * 1024 * 1024
+MAX_VIDEO = 10 * 1024 * 1024          # Live Director recordings (docs/GAME-STUDIO.md)
+KEEP_SHOTS, KEEP_VIDEOS = 600, 30      # newest media kept on the server (small VPS disk)
+VIDEO_MIME = {"video/mp4": ".mp4", "video/webm": ".webm"}
 KEEP_BUILDS = 30                 # per identity; older packages are deleted (records stay)
 # Live Game Studio (docs/LIVE-GAME-STUDIO.md): the browser build of the same Godot project, served only to the owner.
 MAX_WEB_ZIP = 256 * 1024 * 1024
@@ -87,6 +90,7 @@ LIVE_HEADERS = {"Content-Security-Policy": "sandbox allow-scripts allow-pointer-
                 "Cache-Control": "private, max-age=3600"}
 HOST_RE = re.compile(r"^(?:\d{1,3}\.){3}\d{1,3}$|^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$")
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
+SCENE_RE = re.compile(r"^Assets/(?!.*\.\.)[A-Za-z0-9 _./()+-]{1,200}\.unity$")
 RELAY_KIT = Path(__file__).resolve().parent / "static" / "xbox-relay"
 SIGNER = Path(__file__).resolve().parent / "xbox_sign.py"
 SIGN_TIMEOUT = 600
@@ -129,6 +133,8 @@ class Xbox:
     def __init__(self, ctrl, agent):
         self.ctrl, self.agent, self.db = ctrl, agent, ctrl.db
         self.root = Path(ctrl.env.data_dir) / "xbox"
+        self.poll_hooks: list = []
+        self._hook_tasks: set = set()
         self.db._c.executescript(SCHEMA)   # additive tables, same pattern as tickets/selfdev
         if "params" not in {c["name"] for c in self.db.all("PRAGMA table_info(xbox_jobs)")}:
             self.db._c.execute("ALTER TABLE xbox_jobs ADD COLUMN params TEXT NOT NULL DEFAULT '{}'")
@@ -555,13 +561,38 @@ class Xbox:
                 "created": j["created"], "claimed": j["claimed"], "finished": j["finished"],
                 "ok": res.get("ok"), "detail": str(res.get("detail") or "")[:600], "log": str(res.get("log") or "")[-3000:],
                 "screenshot": bool(res.get("screenshot")), "probe": res.get("probe"), "unity": res.get("unity"),
-                "params": {k: v for k, v in _loads(j.get("params"), {}).items() if k in ("project_id", "task_id", "sha")}}
+                "captures": res.get("captures") or (["game"] if res.get("screenshot") and j["action"].startswith("unity_") else []),
+                "video": res.get("video") or None,
+                "params": {k: v for k, v in _loads(j.get("params"), {}).items() if k in ("project_id", "task_id", "sha", "by")}}
 
     def screenshot(self, jid: int) -> bytes:
         p = self.root / "shots" / f"{int(jid)}.png"
         if not p.is_file():
             raise XboxError("not_found", "no screenshot for this job", 404)
         return p.read_bytes()
+
+    def capture_path(self, jid: int, view: str) -> Path:
+        """A Live Director capture (game|scene) of a Unity host job; a job from relay 1.3 only has the Game view."""
+        if view not in ("game", "scene"):
+            raise XboxError("not_found", "unknown view", 404)
+        for name in (f"{int(jid)}-{view}.png",) + ((f"{int(jid)}.png",) if view == "game" else ()):
+            p = self.root / "shots" / name
+            if p.is_file():
+                return p
+        raise XboxError("not_found", "no capture of that view for this job", 404)
+
+    def video_path(self, jid: int) -> tuple[Path, str]:
+        for mime, ext in VIDEO_MIME.items():
+            p = self.root / "videos" / f"{int(jid)}{ext}"
+            if p.is_file():
+                return p, mime
+        raise XboxError("not_found", "no recording for this job", 404)
+
+    def _keep(self, sub: str, n: int) -> None:
+        d = self.root / sub
+        files = sorted((f for f in d.iterdir() if f.is_file()), key=lambda f: f.stat().st_mtime, reverse=True) if d.is_dir() else []
+        for f in files[n:]:
+            f.unlink(missing_ok=True)
 
     # ── relay (authenticated by its own token; no cookie, so no CSRF surface) ─────────────────────────────────────
     def pairing_code(self) -> dict:
@@ -595,6 +626,37 @@ class Xbox:
     def revoke(self, rid: int) -> None:
         self.db.x("UPDATE xbox_relays SET revoked=1 WHERE id=?", (rid,))
         self.db.x("UPDATE xbox_jobs SET status='queued', claimed=NULL, relay_id=NULL WHERE status='claimed' AND relay_id=?", (rid,))
+
+    def _unity_media(self, jid: int, body: dict, res: dict) -> None:
+        """Live Director captures (Game/Scene PNGs) and a short recording (MP4/WebM), checked by their signatures."""
+        views = []
+        for c in (body.get("captures") or [])[:2] if isinstance(body.get("captures"), list) else []:
+            if not isinstance(c, dict) or c.get("view") not in ("game", "scene") or c["view"] in views:
+                continue
+            try:
+                png = base64.b64decode(str(c.get("png") or ""), validate=True)
+            except (ValueError, TypeError):
+                continue
+            if png[:8] == b"\x89PNG\r\n\x1a\n" and len(png) <= MAX_SHOT:
+                (self.root / "shots").mkdir(parents=True, exist_ok=True)
+                (self.root / "shots" / f"{jid}-{c['view']}.png").write_bytes(png)
+                views.append(c["view"])
+        if views:
+            res["captures"] = views
+            res["screenshot"] = res.get("screenshot") or "game" in views
+        v = body.get("video")
+        if isinstance(v, dict) and v.get("mime") in VIDEO_MIME:
+            try:
+                data = base64.b64decode(str(v.get("data") or ""), validate=True)
+            except (ValueError, TypeError):
+                data = b""
+            sig = data[4:8] == b"ftyp" if v["mime"] == "video/mp4" else data[:4] == b"\x1a\x45\xdf\xa3"
+            if data and sig and len(data) <= MAX_VIDEO:
+                (self.root / "videos").mkdir(parents=True, exist_ok=True)
+                (self.root / "videos" / f"{jid}{VIDEO_MIME[v['mime']]}").write_bytes(data)
+                res["video"] = v["mime"]
+        self._keep("shots", KEEP_SHOTS)
+        self._keep("videos", KEEP_VIDEOS)
 
     def _relay_public(self, r: dict) -> dict:
         info = _loads(r.get("info"), {})
@@ -669,6 +731,8 @@ class Xbox:
                     res["screenshot"] = True
             except (ValueError, TypeError):
                 pass
+        if j["action"].startswith("unity_"):
+            self._unity_media(jid, body, res)
         self.db.x("UPDATE xbox_jobs SET status=?, finished=?, result=? WHERE id=?",
                   ("done" if ok else "failed", time.time(), json.dumps(res), jid))
         bid = j["build_id"]
@@ -698,7 +762,9 @@ def _unity_clean(u) -> dict:
     for repo, info in list((u.get("projects") or {}).items())[:20] if isinstance(u.get("projects"), dict) else []:
         if isinstance(info, dict) and re.match(r"^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}$", str(repo)):
             projects[str(repo)] = {"present": info.get("present") is True, "library": info.get("library") is True,
-                                   "editor": str(info.get("editor") or "")[:30]}
+                                   "editor": str(info.get("editor") or "")[:30],
+                                   "scenes": [s for s in (info.get("scenes") or [])[:20] if isinstance(s, str) and SCENE_RE.match(s)]
+                                   if isinstance(info.get("scenes"), list) else []}
     return {"enabled": u.get("enabled") is True, "missing": u.get("missing") is True,
             "refusal": _redact(str(u.get("refusal") or ""))[:300], "uloop": str(u.get("uloop") or "")[:40],
             "root": str(u.get("root") or "")[:60], "projects": projects}
@@ -712,6 +778,10 @@ def _unity_result_clean(u: dict) -> dict:
     for k in ("cache", "head", "sha"):
         if isinstance(u.get(k), str):
             out[k] = u[k][:60]
+    if isinstance(u.get("scene"), str) and SCENE_RE.match(u["scene"]):
+        out["scene"] = u["scene"]
+    if isinstance(u.get("views"), list):
+        out["views"] = [v for v in u["views"][:2] if v in ("game", "scene")]
     for k in ("changed", "protected"):
         if isinstance(u.get(k), list):
             out[k] = [str(x)[:200] for x in u[k][:100]]
@@ -998,6 +1068,23 @@ def register(app: FastAPI, ctrl, agent, admin, admin_write) -> Xbox:
         except XboxError as e:
             return err(e)
 
+    @app.get("/autopilot/api/xbox/jobs/{jid}/capture/{view}", dependencies=[Depends(admin)])
+    async def job_capture(jid: int, view: str):
+        try:
+            return FileResponse(svc.capture_path(jid, view), media_type="image/png",
+                                headers={"Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"})
+        except XboxError as e:
+            return err(e)
+
+    @app.get("/autopilot/api/xbox/jobs/{jid}/video", dependencies=[Depends(admin)])
+    async def job_video(jid: int):
+        try:
+            p, mime = svc.video_path(jid)
+            return FileResponse(p, media_type=mime, headers={"Cache-Control": "private, max-age=86400",
+                                                             "X-Content-Type-Options": "nosniff"})
+        except XboxError as e:
+            return err(e)
+
     @app.get("/autopilot/api/xbox/jobs/{jid}/screenshot", dependencies=[Depends(admin)])
     async def xbox_shot(jid: int):
         try:
@@ -1018,7 +1105,12 @@ def register(app: FastAPI, ctrl, agent, admin, admin_write) -> Xbox:
         try:
             relay = svc.relay_auth(request)
             body = await request.json() if int(request.headers.get("content-length") or 0) <= 64_000 else {}
-            return svc.poll(relay, body if isinstance(body, dict) else {})
+            reply = svc.poll(relay, body if isinstance(body, dict) else {})
+            for hook in svc.poll_hooks:          # Live Director: automatic captures while the PC is on (app/director.py)
+                t = asyncio.create_task(hook())
+                svc._hook_tasks.add(t)
+                t.add_done_callback(svc._hook_tasks.discard)
+            return reply
         except XboxError as e:
             return err(e)
         except ValueError:
@@ -1049,7 +1141,7 @@ def register(app: FastAPI, ctrl, agent, admin, admin_write) -> Xbox:
     async def relay_result(jid: int, request: Request):
         try:
             relay = svc.relay_auth(request)
-            if int(request.headers.get("content-length") or 0) > 8 * 1024 * 1024:
+            if int(request.headers.get("content-length") or 0) > 24 * 1024 * 1024:   # a Director recording: 10 MB base64
                 raise XboxError("too_large", "result too large")
             body = await request.json()
             return svc.result(relay, jid, body if isinstance(body, dict) else {})
