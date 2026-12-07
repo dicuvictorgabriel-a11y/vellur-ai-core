@@ -163,6 +163,9 @@ def test_check_reports_the_mistakes_models_make_in_unity_6(tmp_path):
         "}\n")
     (g / "Assets" / "Game" / "Godotish.cs").write_text("extends Node\nfunc _ready():\n\tpass\n")
     (g / "Assets" / "Game" / "Dup.cs").write_text("using UnityEngine;\nnamespace Game { public class PlayerBall : MonoBehaviour {} }\n")
+    (g / "Assets" / "Game" / "Shadow.cs").write_text(  # task 55: a member named Screen broke Screen.width (CS1061)
+        "using UnityEngine;\npublic class Shadow : MonoBehaviour {\n  public int Screen { get; private set; }\n"
+        "  void OnGUI() { GUI.Label(new Rect(0, 0, UnityEngine.Screen.width, 20), \"x\"); }\n}\n")
     code, out = cli("check", str(g))
     text = problems(out)
     assert code == 1 and not out["ok"]
@@ -171,6 +174,7 @@ def test_check_reports_the_mistakes_models_make_in_unity_6(tmp_path):
     assert "LoadLevel" in text and "sleepVelocity" in text
     assert "Godotish.cs" in text                                # GDScript is not C#
     assert "PlayerBall" in text and "also defined" in text      # duplicate type in one assembly
+    assert "Shadow.cs" in text and "CurrentScreen" in text      # a member hiding UnityEngine.Screen
 
 
 def test_check_enforces_pins_packages_and_the_kit(tmp_path):

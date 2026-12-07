@@ -11,6 +11,7 @@
   {"level": "warning", "pattern": "\\.velocity\\s*([-+*/]?=|;|\\)|,|\\.|\\*)", "message": "if this is a Rigidbody: velocity is obsolete in Unity 6 — use linearVelocity (CharacterController.velocity and particle velocities are unchanged)"},
   {"level": "warning", "pattern": "\\.drag\\s*([-+*/]?=|;|\\)|,)", "message": "if this is a Rigidbody: drag is obsolete in Unity 6 — use linearDamping"},
   {"level": "warning", "pattern": "\\.angularDrag\\b", "message": "Rigidbody.angularDrag is obsolete in Unity 6: use angularDamping"},
+  {"level": "error", "pattern": "\\b(public|private|protected|internal|static|readonly)\\b[^;=(]*\\s(Screen|Time|Input|Physics|Cursor|Application|Camera|Random|Debug|Resources|Mathf|Gizmos)\\s*(\\{|;|=>|=[^=>])", "message": "a member named like a UnityEngine class (Screen, Time, Input, Camera …) hides it inside this class: Screen.width then means your member and fails with CS1061 (seen in a real NOVA task). Rename the member, e.g. CurrentScreen"},
   {"level": "warning", "pattern": "\\bFindObjectOfType\\s*[<(]", "message": "FindObjectOfType is obsolete: use FindFirstObjectByType or FindAnyObjectByType (faster)"},
   {"level": "warning", "pattern": "\\bFindObjectsOfType\\s*[<(]", "message": "FindObjectsOfType is obsolete: use FindObjectsByType(FindObjectsSortMode.None)"},
   {"level": "warning", "pattern": "\\bPhysics\\.autoSimulation\\b", "message": "Physics.autoSimulation is obsolete: use Physics.simulationMode"},
