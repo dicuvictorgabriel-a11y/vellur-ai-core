@@ -545,22 +545,61 @@ def strip_comments(code: str) -> str:
     return re.sub(r"(?<!:)//[^\n]*", "", code)
 
 
+# Run by `syntax` with the tree-sitter interpreter: at most 3 syntax errors per file, then (only for files that parse)
+# members declared twice in one type, a compile error the models make (task 56: two `Props` in PlaygroundWorld,
+# CS0102). Method overloads are legal; files with #else/#elif are skipped (both branches are parsed).
+SYNTAX_SCRIPT = r"""
+import sys, json, tree_sitter as t, tree_sitter_c_sharp as c
+p = t.Parser(t.Language(c.language()))
+TYPES = {'class_declaration', 'struct_declaration', 'record_declaration', 'interface_declaration'}
+def names(m):
+    if m.type in ('field_declaration', 'event_field_declaration'):
+        for v in m.children:
+            if v.type == 'variable_declaration':
+                for d in v.children:
+                    if d.type == 'variable_declarator':
+                        i = d.child_by_field_name('name') or next((k for k in d.children if k.type == 'identifier'), None)
+                        if i: yield i, 'f'
+    elif m.type in TYPES | {'enum_declaration', 'property_declaration', 'event_declaration', 'delegate_declaration',
+                            'method_declaration'}:
+        i = m.child_by_field_name('name')
+        if i: yield i, ('m' if m.type == 'method_declaration' else 'f')
+r = {}
+for f in sys.argv[1:]:
+    src = open(f, 'rb').read()
+    root = p.parse(src).root_node
+    e = []
+    def w(n):
+        if len(e) >= 3: return
+        if n.type == 'ERROR' or n.is_missing:
+            e.append([n.start_point[0] + 1, n.start_point[1] + 1, ('missing ' + n.type) if n.is_missing else 'syntax error'])
+        else:
+            for k in n.children: w(k)
+    w(root)
+    if not e and b'#else' not in src and b'#elif' not in src:
+        def d(n):
+            if n.type in TYPES and n.child_by_field_name('body') is not None:
+                seen = {}
+                for m in n.child_by_field_name('body').children:
+                    for i, k in names(m):
+                        s = i.text.decode()
+                        if s in seen and not (k == 'm' and seen[s][1] == 'm'):
+                            e.append([i.start_point[0] + 1, i.start_point[1] + 1, "'%s' is declared twice in this type "
+                                      "(also line %d): compile error CS0102; rename one" % (s, seen[s][0])])
+                        else:
+                            seen.setdefault(s, (i.start_point[0] + 1, k))
+            for k in n.children: d(k)
+        d(root)
+    if e: r[f] = e
+print(json.dumps(r))
+"""
+
+
 def syntax(files: list[Path]) -> tuple[str, dict]:
     """C# syntax errors per file with tree-sitter-c-sharp (MIT; pinned in the agent image). ("", {}) when unavailable."""
     if not files:
         return "tree-sitter", {}
-    script = ("import sys,json,tree_sitter as t,tree_sitter_c_sharp as c\n"
-              "p=t.Parser(t.Language(c.language()));r={}\n"
-              "for f in sys.argv[1:]:\n"
-              " e=[]\n"
-              " def w(n):\n"
-              "  if len(e)>=3: return\n"
-              "  if n.type=='ERROR' or n.is_missing: e.append([n.start_point[0]+1,n.start_point[1]+1,('missing '+n.type) if n.is_missing else 'syntax error'])\n"
-              "  else:\n"
-              "   for k in n.children: w(k)\n"
-              " w(p.parse(open(f,'rb').read()).root_node)\n"
-              " if e: r[f]=e\n"
-              "print(json.dumps(r))\n")
+    script = SYNTAX_SCRIPT
     for py in PYTHONS:
         if not py or not os.path.isfile(py):
             continue
