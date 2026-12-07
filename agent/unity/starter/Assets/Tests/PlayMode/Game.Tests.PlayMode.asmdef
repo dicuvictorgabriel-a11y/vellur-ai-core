@@ -1,7 +1,7 @@
 {
     "name": "Game.Tests.PlayMode",
     "rootNamespace": "Game.Tests",
-    "references": ["Game", "Nova.Runtime", "UnityEngine.TestRunner"],
+    "references": ["Game", "Nova.Runtime", "Nova.Studio", "com.orkunmanap.runtime-transform-handles", "UnityEngine.TestRunner"],
     "includePlatforms": [],
     "excludePlatforms": [],
     "allowUnsafeCode": false,

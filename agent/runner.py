@@ -22,6 +22,7 @@ import shutil
 import signal
 import subprocess
 import tarfile
+import tempfile
 import threading
 import time
 import zipfile
@@ -1939,6 +1940,99 @@ def xbox_facts(t, repo, env, spec):
 UNITY_TOOL = os.environ.get("NOVA_UNITY", "nova-unity")
 
 
+ADOPT_INPUTS = ("ProjectSettings/ProjectVersion.txt", "Packages/manifest.json", ".gitignore")
+
+
+def unity_adopt_overlay(req):
+    """NOVA Game Studio import (docs/GAME-STUDIO.md): `nova-unity adopt` on a skeleton of an existing Unity project (its
+    ProjectVersion, package manifest and .gitignore), so a repository too large for a workspace is adopted without
+    downloading it. Returns the files adopt writes (kit, workflow, nova-xbox.json, updated manifest/version/.gitignore);
+    every other file of the project stays exactly as it is. Deterministic, no model call."""
+    tool = shutil.which(UNITY_TOOL) or (UNITY_TOOL if os.path.isfile(UNITY_TOOL) else "")
+    if not tool:
+        return 503, {"ok": False, "error": "nova-unity is not installed in this agent image"}
+    name = str(req.get("name") or "Game")
+    files = req.get("files") if isinstance(req.get("files"), dict) else {}
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9]{0,30}", name) or set(files) - set(ADOPT_INPUTS) \
+            or "ProjectSettings/ProjectVersion.txt" not in files or not all(isinstance(v, str) for v in files.values()):
+        return 400, {"ok": False, "error": "a name and the project's ProjectVersion.txt (plus optionally its manifest.json "
+                                           "and .gitignore) are required"}
+    with tempfile.TemporaryDirectory(prefix="nova-adopt-") as d:
+        os.makedirs(os.path.join(d, "Assets"))
+        for rel, text in files.items():
+            os.makedirs(os.path.dirname(os.path.join(d, rel)) or d, exist_ok=True)
+            with open(os.path.join(d, rel), "w", encoding="utf-8", newline="") as f:
+                f.write(text)
+        subprocess.run(["git", "init", "-q", d], capture_output=True, timeout=30)
+        cmd = [tool, "--json", "adopt", d, "--name", name] + (["--upgrade-editor"] if req.get("upgrade_editor") else [])
+        try:
+            p = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+            res = json.loads(p.stdout[p.stdout.index("{"):])
+        except (subprocess.TimeoutExpired, ValueError) as e:
+            return 500, {"ok": False, "error": f"nova-unity adopt did not finish: {e}"}
+        if not res.get("ok"):
+            return 422, {"ok": False, "error": res.get("error") or "nova-unity adopt failed"}
+        out = []
+        for rel in sorted(set(res.get("written") or [])):
+            full = os.path.realpath(os.path.join(d, rel))
+            if not full.startswith(os.path.realpath(d) + os.sep) or not os.path.isfile(full):
+                continue
+            with open(full, "rb") as f:
+                raw = f.read()
+            out.append({"path": rel, "content_b64": base64.b64encode(raw).decode(), "size": len(raw)})
+        return 200, {"ok": True, "files": out, "editor": res.get("editor"), "upgraded_from": res.get("upgraded_from", ""),
+                     "added_packages": res.get("added_packages") or [], "note": res.get("note", "")}
+
+
+ASSETS_TOOL = os.environ.get("NOVA_ASSETS", "nova-assets")
+MAX_LIBRARY_IMPORT = 48 * 1024 * 1024     # one asset (the controller holds it while committing: 512 MB container)
+
+
+def library_import(req):
+    """NOVA Game Studio Asset Library (docs/GAME-STUDIO.md): `nova-assets import` of one curated asset into a scratch
+    project that holds only the game's assets.lock.json and CREDITS.md, so the download, hash and licence checks, the
+    ledger and the credits are nova-assets' own. Returns the files to commit (the asset, the updated ledger and credits)
+    and the model file Unity instantiates. Nothing is executed from the download."""
+    tool = shutil.which(ASSETS_TOOL) or (ASSETS_TOOL if os.path.isfile(ASSETS_TOOL) else "")
+    if not tool:
+        return 503, {"ok": False, "error": "nova-assets is not installed in this agent image"}
+    aid, to = str(req.get("id") or ""), str(req.get("to") or "")
+    members = [str(m) for m in (req.get("members") or [])][:20]
+    if not re.fullmatch(r"[A-Za-z0-9:@_.-]{1,120}", aid) or not re.fullmatch(r"Assets/Resources/NovaLibrary/[A-Za-z0-9_-]{1,60}", to) \
+            or any(len(m) > 300 or ".." in m.split("/") for m in members):
+        return 400, {"ok": False, "error": "an asset id and a NovaLibrary destination are required"}
+    with tempfile.TemporaryDirectory(prefix="nova-library-") as d:
+        for name in ("assets.lock.json", "CREDITS.md"):
+            text = req.get("ledger" if name == "assets.lock.json" else "credits") or ""
+            if text:
+                with open(os.path.join(d, name), "w", encoding="utf-8") as f:
+                    f.write(str(text)[:4_000_000])
+        cmd = [tool, "--json", "import", aid, *members, "--to", to, "--project", d]
+        if req.get("as"):
+            cmd += ["--as", str(req["as"])[:100]]
+        try:
+            p = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+            res = json.loads(p.stdout[p.stdout.index("{"):])
+        except (subprocess.TimeoutExpired, ValueError) as e:
+            return 500, {"ok": False, "error": f"nova-assets import did not finish: {e}"}
+        if not res.get("ok"):
+            return 422, {"ok": False, "error": res.get("error") or "nova-assets refused the asset"}
+        imported = list(res.get("imported") or [])
+        out, total = [], 0
+        for rel in imported + ["assets.lock.json", "CREDITS.md"]:
+            full = os.path.realpath(os.path.join(d, rel))
+            if not full.startswith(os.path.realpath(d) + os.sep) or not os.path.isfile(full):
+                continue
+            total += os.path.getsize(full)
+            if total > MAX_LIBRARY_IMPORT:
+                return 413, {"ok": False, "error": "the asset is larger than 48 MB: choose a smaller variant"}
+            with open(full, "rb") as f:
+                out.append({"path": rel, "content_b64": base64.b64encode(f.read()).decode()})
+        model = next((r for r in imported if r.lower().endswith((".fbx", ".obj"))), "") or \
+            next((r for r in imported if r.lower().endswith((".glb", ".gltf"))), "")
+        return 200, {"ok": True, "files": out, "model": model, "bytes": total, "imported": imported}
+
+
 def unity_check(proj, env):
     """`nova-unity check`: pins, packages, NOVA's kit and workflow, assembly references, Unity 6 API rules, editor-only
     code in player scripts, C# syntax. Static facts only; never a compile."""
@@ -1976,6 +2070,20 @@ def web_build(t, call, proj, outdir):
     return facts
 
 
+WEB_TOP_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$")
+# Unity StreamingAssets (Addressables of imported projects): the one subfolder a browser build may have. The same rules
+# as the controller (autopilot/app/xbox.py web_type): safe segments, at most 8 deep, known data types.
+WEB_SUB_NAME = re.compile(r"^StreamingAssets(?:/[A-Za-z0-9][A-Za-z0-9._-]{0,120}){1,8}$")
+WEB_STREAM_FILES = (".json", ".bin", ".hash", ".bundle", ".bytes", ".txt", ".png", ".jpg", ".ogg", ".mp3", ".wav", ".mp4",
+                    ".webm")
+
+
+def web_member_ok(name):
+    if WEB_TOP_NAME.match(name):
+        return name.endswith(WEB_BUILD_FILES + (".data",))
+    return bool(WEB_SUB_NAME.match(name)) and name.lower().endswith(WEB_STREAM_FILES)
+
+
 def ci_web(t, zpath, wdir, proj):
     """A browser build from CI (flat files, like `nova-xbox web`): unpacked with the same file rules as the controller,
     then played by nova-webcheck. The zip becomes the task's browser build (GET xbox-web) for Live Game."""
@@ -1984,21 +2092,24 @@ def ci_web(t, zpath, wdir, proj):
     try:
         with zipfile.ZipFile(zpath) as z:
             members = [m for m in z.infolist() if not m.is_dir()]
-            names = {m.filename for m in members}
-            bad = [m.filename for m in members if not re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$", m.filename)
-                   or not m.filename.endswith(WEB_BUILD_FILES + (".data",))]
-            if bad or len(members) > 64 or "index.html" not in names or sum(m.file_size for m in members) > 400 * 1024 * 1024:
+            top = [m for m in members if "/" not in m.filename]
+            names = {m.filename for m in top}
+            bad = [m.filename for m in members if not web_member_ok(m.filename)]
+            if (bad or len(top) > 64 or len(members) > 4096 or "index.html" not in names
+                    or sum(m.file_size for m in members) > 400 * 1024 * 1024):
                 return {"ok": False, "ran": True, "error": "unexpected browser build: " + (", ".join(bad[:5]) or
                                                                                           "no index.html or too many files")}
             for m in members:
-                with open(os.path.join(wdir, m.filename), "wb") as f:
-                    f.write(z.read(m))
+                target = os.path.join(wdir, m.filename)
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                with z.open(m) as src, open(target, "wb") as f:
+                    shutil.copyfileobj(src, f, 1024 * 1024)
     except (zipfile.BadZipFile, OSError) as e:
         return {"ok": False, "ran": True, "error": f"unreadable browser build: {e}"}
     t["xbox_web"] = os.path.realpath(zpath)
     save_state(t)
-    files = sorted(os.listdir(wdir))
-    return {"ok": True, "ran": True, "files": len(files), "bytes": sum(os.path.getsize(os.path.join(wdir, n)) for n in files),
+    files = [os.path.join(r, n) for r, _, ns in os.walk(wdir) for n in ns]
+    return {"ok": True, "ran": True, "files": len(files), "bytes": sum(os.path.getsize(p) for p in files),
             "runtime": web_runtime(t, proj, wdir, os.path.join(os.path.dirname(wdir), "webcheck"))}
 
 
@@ -2249,6 +2360,14 @@ class H(BaseHTTPRequestHandler):
             if any(x["state"] in ("created", "running") for x in tasks.values()):
                 return self.send(409, {"error": "an agent task is running; check again when it ends"})
             return self.send(200, rea_doctor())
+        if parts == ["tools", "unity", "adopt"] and method == "POST":
+            code, res = unity_adopt_overlay(json.loads(self.body(1_000_000) or b"{}"))
+            return self.send(code, res)
+        if parts == ["tools", "assets", "import"] and method == "POST":
+            if any(x["state"] in ("created", "running") for x in tasks.values()):
+                return self.send(409, {"error": "an agent task is running; add the asset when it ends"})
+            code, res = library_import(json.loads(self.body(10_000_000) or b"{}"))
+            return self.send(code, res)
         if not parts or parts[0] != "tasks":
             return self.send(404, {"error": "not found"})
         if method == "POST" and len(parts) == 1:

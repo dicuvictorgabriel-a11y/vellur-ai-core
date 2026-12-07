@@ -94,7 +94,7 @@
     try { window.parent.postMessage(msg, "*"); } catch (e) { /* a Blob or value that cannot be cloned */ }
   }
   var COMMANDS = ["setPad", "padOff", "setVolume", "resumeAudio", "screenshot", "startBuffer", "stopBuffer", "clip",
-    "bufferInfo", "startRecording", "stopRecording", "recording", "evidence"];
+    "bufferInfo", "startRecording", "stopRecording", "recording", "evidence", "studio"];
   window.addEventListener("message", function (e) {
     var m = e.data;
     if (e.source !== window.parent || !m || m.nova !== "live" || COMMANDS.indexOf(m.cmd) < 0) return;
@@ -107,6 +107,31 @@
       function (err) { post({ id: m.id, ok: false, error: String((err && err.message) || err).slice(0, 300) }); });
   });
   window.addEventListener("load", function () { post({ event: "ready" }); });
+
+  /* ── NOVA Game Studio (docs/GAME-STUDIO.md): commands for the Unity edit tools, answers and scene events ───── */
+  // Unity games only: the page's command goes to the hidden NovaStudioBridge object; its answer comes back through
+  // NovaStudio.jslib with the same request id. Edits made in the scene (handle drags, taps) arrive as events.
+  var studioWaiting = {}, studioSeq = 0;
+  live.studio = function (cmd, args) {
+    if (ENGINE !== "unity") return Promise.reject(new Error("Game Studio edits Unity games"));
+    if (!window.unityInstance) return Promise.reject(new Error("the game is still loading"));
+    var rid = ++studioSeq;
+    return new Promise(function (resolve, reject) {
+      var timer = setTimeout(function () { delete studioWaiting[rid]; reject(new Error("the game did not answer (" + cmd + ")")); }, 15000);
+      studioWaiting[rid] = [resolve, reject, timer];
+      try {
+        window.unityInstance.SendMessage("NovaStudioBridge", "Command", JSON.stringify({ rid: rid, cmd: String(cmd), args: args || [] }));
+      } catch (e) { clearTimeout(timer); delete studioWaiting[rid]; reject(e); }
+    });
+  };
+  live.studioReply = function (m) {
+    var w = m && studioWaiting[m.rid];
+    if (!w) return;
+    delete studioWaiting[m.rid];
+    clearTimeout(w[2]);
+    if (m.ok) w[0](m.result); else w[1](new Error(String(m.error || "Game Studio command failed").slice(0, 300)));
+  };
+  live.studioEvent = function (data) { post({ event: "studio", data: data }); };
 
   /* ── WebGL: keep the drawing buffer so a screenshot reads the frame on screen ────────────────────────────── */
   var getContext = HTMLCanvasElement.prototype.getContext;

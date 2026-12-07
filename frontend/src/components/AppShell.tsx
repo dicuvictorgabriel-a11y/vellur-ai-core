@@ -47,6 +47,7 @@ export const ADMIN: NavItem[] = [
   { id: "infra", label: "System & versions", icon: <Meter />, hint: "Install updates, GPU and controller, activity log" },
   { id: "tools", label: "Agent tools", icon: <Tools />, hint: "REA application analysis" },
   { id: "xbox", label: "Xbox console", icon: <GameConsole />, hint: "Native Xbox games: console, home relay, signing" },
+  { id: "gamestudio", label: "Game Studio", icon: <Cube />, hint: "Edit Unity game scenes in the browser, assets, builds" },
   { id: "library", label: "Agent memory", icon: <Book />, hint: "What the agent remembers about your projects" },
   { id: "themes", label: "Theme Studio", icon: <ColorPalette />, hint: "Colours and materials" },
 ];

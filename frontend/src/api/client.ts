@@ -82,6 +82,9 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   return body as T;
 }
 
+/** The same request helper for screens that keep their own API module (Game Studio: views/gamestudio/api.ts). */
+export const apiRequest = request;
+
 export const api = {
   me: () => request<Me>("auth/me"),
   login: (password: string) =>

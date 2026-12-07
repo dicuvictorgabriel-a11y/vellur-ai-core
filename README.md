@@ -56,6 +56,26 @@ Cerere nouă de tip **Xbox game**: NOVA scrie jocul, îl compilează nativ pentr
 și semnează. Instalarea pe consolă trece printr-un mic program („relay”) pe un PC Windows din casă, care se conectează
 doar spre NOVA; consola nu e expusă pe internet, parola Device Portal rămâne pe PC. Detalii și pașii tăi: `docs/XBOX.md`.
 
+## Game Studio (jocuri Unity, editare fără AI)
+
+Din **Setări → Game Studio** deschizi un joc Unity în browser și îl editezi direct, fără AI și fără să aștepți un build
+la fiecare modificare. Detalii tehnice: `docs/GAME-STUDIO.md`.
+
+1. **Adaugi proiectul**: *Link a repository* (un joc Unity pe care NOVA îl construiește deja) sau *Import a public
+   project* (de exemplu Boat Attack: NOVA verifică licența, face o copie **privată** în contul tău GitHub, originalul nu
+   se atinge; apeși *Finish import* când jobul GitHub a terminat).
+2. **Builds → Build for the browser** o dată (10–20 minute pe GitHub, gratuit). Apoi **Start the preview**.
+3. **Edit**: atingi un obiect în joc sau îl alegi din listă; îl muți/rotești/scalezi (butoanele Move/Rotate/Scale sau
+   câmpurile din dreapta) și schimbi valorile permise (viteză, lumină, masă etc.). **Play** ca să încerci jocul.
+4. **Undo/Redo** oricând. **Save** scrie modificările în repository; buildurile următoare (browser și Xbox) le includ.
+   Dacă altcineva a salvat între timp, alegi: versiunea de pe GitHub sau a ta.
+5. **Assets**: colecție CC0 potrivită cu Boat Attack (plante tropicale, debarcader, butoaie, nave, un om animat).
+   *Add to game* aduce doar fișierele acelui obiect; după următorul build pentru browser îl pui în scenă cu *Place*.
+6. **Settings → Protection**: bifezi ce nu are voie să schimbe nimeni (nici agenții): de exemplu fizica sau personajul.
+7. **Ask NOVA**: pentru schimbări care cer cod (comportament nou, setări noi editabile) se deschide o cerere în Service
+   Desk, verificată ca orice cerere.
+8. **Build for Xbox** când ești mulțumit; pachetul ajunge pe consolă prin relay, ca până acum.
+
 ## Domenii
 
 - `ai.vellurdigital.com` — un singur nume pentru tot: pagina (sau Open WebUI) la `/`, gateway-ul la `/v1`.

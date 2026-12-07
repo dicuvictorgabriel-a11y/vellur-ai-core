@@ -21,6 +21,7 @@ const WalletView = lazy(() => import("./views/WalletView").then((m) => ({ defaul
 const InfraView = lazy(() => import("./views/InfraView").then((m) => ({ default: m.InfraView })));
 const StudioView = lazy(() => import("./views/StudioView").then((m) => ({ default: m.StudioView })));
 const LiveView = lazy(() => import("./views/LiveView").then((m) => ({ default: m.LiveView })));
+const GameStudioView = lazy(() => import("./views/gamestudio/GameStudioView").then((m) => ({ default: m.GameStudioView })));
 
 export function App() {
   const { me, loading } = useAuth();
@@ -66,6 +67,9 @@ export function App() {
       case "live":
         // Live Game Studio: opened from a request's Xbox card (not a top-level destination).
         return <LiveView route={route} />;
+      case "gamestudio":
+        // NOVA Game Studio (docs/GAME-STUDIO.md): reached from Settings and the command palette.
+        return <GameStudioView route={route} />;
       case "library":
         return <LibraryView route={route} />;
       case "themes":

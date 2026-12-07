@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Game Studio preview stub</title>
+<!-- Preview only (dev/preview_server.py, frontend/e2e/gamestudio.spec.ts): NOT a game and not Unity. It stands in for a
+     Unity WebGL build with NOVA's kit so the Game Studio page can be exercised without Unity: window.unityInstance
+     answers the same NovaStudioBridge commands (hierarchy, inspect, set, transform, active, duplicate, spawn, delete,
+     restore, destroy, load, tool, mode) through nova-live.js, and draws the objects it holds. The real bridge is
+     agent/unity/kit/Assets/Nova/Studio/NovaStudioBridge.cs, tested by the starter's PlayMode tests in Unity CI. -->
+<script src="nova-live.js" data-engine="unity"></script>
+<style>html,body{margin:0;height:100%;background:#0b0f1a}canvas{width:100%;height:100%;display:block}</style>
+</head>
+<body>
+<canvas id="canvas" width="960" height="540"></canvas>
+<script>
+(function () {
+  var objs = {
+    "Main:/Player": { name: "Player", parent: "", active: true, kinds: ["physics", "mesh"], t: { p: [0, 1, 0], r: [0, 0, 0], s: [1, 1, 1] },
+                      props: { "PlayerBall.acceleration": { label: "Acceleration", category: "character", type: "float", min: 0, max: 60, value: 18 } } },
+    "Main:/Sun": { name: "Sun", parent: "", active: true, kinds: ["light"], t: { p: [0, 10, 0], r: [50, -30, 0], s: [1, 1, 1] },
+                   props: { "Light.intensity": { label: "Intensity", category: "visual", type: "float", min: 0, max: 8, value: 1.2 } } },
+    "Main:/Dock": { name: "Dock", parent: "", active: true, kinds: ["mesh"], t: { p: [4, 0, 2], r: [0, 0, 0], s: [1, 1, 1] }, props: {} }
+  };
+  var render = { "RenderSettings.fogDensity": { label: "Fog density", category: "visual", type: "float", min: 0, max: 0.1, value: 0.01 } };
+  var editing = false, tool = "move", selected = "";
+  window.__studioDemo = { objs: objs, render: render, get editing() { return editing; }, get tool() { return tool; } };
+  function clamp(d, v) { if (typeof v !== "number" || !isFinite(v)) throw new Error("a number is required"); return Math.max(d.min, Math.min(d.max, v)); }
+  function need(id) { if (!objs[id]) throw new Error("no object " + id); return objs[id]; }
+  function node(id) { var o = objs[id]; return { id: id, name: o.name, parent: o.parent, depth: 0, active: o.active, kinds: o.kinds, children: 0 }; }
+  function tf(o) { return JSON.parse(JSON.stringify(o.t)); }
+  function hello() { return { studio: 1, schema: 1, editing: editing, scene: "Main", selected: selected, tool: tool, categories: ["world","visual","materials","character","physics","camera","gameplay","ui"], report: {} }; }
+  function describe(map) { return Object.keys(map).map(function (k) { var d = map[k]; return { key: k, label: d.label, category: d.category, type: d.type, min: d.min, max: d.max, value: d.value }; }); }
+  function handle(cmd, a) {
+    switch (cmd) {
+      case "hello": return hello();
+      case "enable": editing = true; return hello();
+      case "disable": editing = false; return hello();
+      case "mode": editing = a[0] !== "play"; return hello();
+      case "tool": tool = a[0]; return tool;
+      case "hierarchy": return [{ id: "@render", name: "Scene lighting & environment", parent: "", depth: 0, active: true, kinds: ["environment"], children: 0 }].concat(Object.keys(objs).map(node));
+      case "inspect":
+        if (a[0] === "@render") return { id: "@render", name: "Scene lighting & environment", props: describe(render) };
+        var o = need(a[0]); return { id: a[0], name: o.name, active: o.active, transform: tf(o), world: o.t.p, components: o.kinds, created: a[0].indexOf("studio:") === 0, props: describe(o.props) };
+      case "select": selected = a[0] || ""; return a[0] ? node(a[0]) : null;
+      case "focus": need(a[0]); return true;
+      case "set":
+        var map = a[0] === "@render" ? render : need(a[0]).props, d = map[a[1]];
+        if (!d) throw new Error("no editable property " + a[1]);
+        var prev = d.value; d.value = clamp(d, a[2]); return { previous: prev, value: d.value };
+      case "transform":
+        var ob = need(a[0]), before = tf(ob);
+        ["p", "r", "s"].forEach(function (k) { if (a[1][k]) ob.t[k] = a[1][k].slice(); });
+        return { previous: before, value: tf(ob) };
+      case "active": var oa = need(a[0]), pa = oa.active; oa.active = !!a[1]; return { previous: pa, value: oa.active };
+      case "duplicate":
+        var src = need(a[0]); objs[a[1]] = JSON.parse(JSON.stringify(src)); objs[a[1]].name = src.name + " (copy)"; objs[a[1]].t.p[0] += 1; return node(a[1]);
+      case "spawn":
+        objs[a[1]] = { name: a[0], parent: "", active: true, kinds: ["mesh"], t: { p: [0, 0, 5], r: [0, 0, 0], s: [1, 1, 1] }, props: {} }; return node(a[1]);
+      case "delete": need(a[0]).active = false; if (selected === a[0]) selected = ""; return true;
+      case "restore": need(a[0]).active = true; return true;
+      case "destroy": if (a[0].indexOf("studio:") !== 0) throw new Error("only objects created in Game Studio can be destroyed"); delete objs[a[0]]; return true;
+      case "assets": return [];
+      case "load": return { revision: a[0] && a[0].revision || 0, applied: 0, missing: [], refused: [] };
+      case "report": return {};
+      case "inspector": return false;
+    }
+    throw new Error("unknown Game Studio command: " + cmd);
+  }
+  window.unityInstance = {
+    SendMessage: function (target, method, json) {
+      var m = JSON.parse(json);
+      setTimeout(function () {
+        try { window.__novaLive.studioReply({ rid: m.rid, ok: true, result: handle(m.cmd, m.args || []) }); }
+        catch (e) { window.__novaLive.studioReply({ rid: m.rid, ok: false, error: e.message }); }
+      }, 5);
+    }
+  };
+  // A tap in the scene selects the nearest object, like NovaStudioTools does in the real game.
+  var c = document.getElementById("canvas"), x = c.getContext("2d");
+  c.addEventListener("pointerdown", function (e) {
+    if (!editing) return;
+    var r = c.getBoundingClientRect(), px = (e.clientX - r.left) / r.width * 960, py = (e.clientY - r.top) / r.height * 540, best = "", bd = 1e9;
+    Object.keys(objs).forEach(function (id) { var o = objs[id]; if (!o.active) return; var sx = 480 + o.t.p[0] * 40, sy = 400 - o.t.p[2] * 30, dd = Math.hypot(sx - px, sy - py); if (dd < bd) { bd = dd; best = id; } });
+    selected = bd < 80 ? best : "";
+    window.__novaLive.studioEvent({ kind: "selected", id: selected });
+  });
+  function frame() {
+    x.fillStyle = "#0b0f1a"; x.fillRect(0, 0, 960, 540);
+    Object.keys(objs).forEach(function (id) {
+      var o = objs[id]; if (!o.active) return;
+      var sx = 480 + o.t.p[0] * 40, sy = 400 - o.t.p[2] * 30, s = 24 * o.t.s[0];
+      x.fillStyle = id === selected ? "#b9a6ff" : "#5a7"; x.fillRect(sx - s, sy - s, 2 * s, 2 * s);
+      x.fillStyle = "#fff"; x.font = "13px sans-serif"; x.fillText(o.name, sx - s, sy - s - 6);
+    });
+    x.fillStyle = "#fff"; x.font = "16px sans-serif"; x.fillText("Game Studio preview stub (not Unity) · " + (editing ? "edit · " + tool : "play"), 16, 28);
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+  setInterval(function () { if (window.__novaLive) window.__novaLive.state({ fps: 60, scene: "Main" }); }, 500);
+})();
+</script>
+</body>
+</html>

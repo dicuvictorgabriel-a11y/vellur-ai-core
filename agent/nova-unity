@@ -43,7 +43,13 @@ WORKFLOW = Path(".github") / "workflows" / "nova-unity.yml"
 KIT_FILES = ("Assets/Nova/Editor/Nova.Editor.asmdef", "Assets/Nova/Editor/NovaBuild.cs",
              "Assets/Nova/Runtime/Nova.Runtime.asmdef", "Assets/Nova/Runtime/NovaJson.cs", "Assets/Nova/Runtime/NovaLive.cs",
              "Assets/Nova/Runtime/NovaProbe.cs", "Assets/Nova/Runtime/Plugins/WebGL/NovaLive.jslib",
-             "Assets/WebGLTemplates/Nova/index.html")
+             "Assets/WebGLTemplates/Nova/index.html",
+             # NOVA Game Studio (docs/GAME-STUDIO.md): saved edits are applied in every build; the edit tools
+             # (Assets/Nova/Studio) are excluded from Universal Windows Platform builds by their asmdef
+             "Assets/Nova/Runtime/NovaMiniJson.cs", "Assets/Nova/Runtime/NovaId.cs", "Assets/Nova/Runtime/NovaProps.cs",
+             "Assets/Nova/Runtime/NovaStudioState.cs", "Assets/Nova/Editor/NovaStudioAssets.cs",
+             "Assets/Nova/Studio/Nova.Studio.asmdef", "Assets/Nova/Studio/NovaStudioBridge.cs",
+             "Assets/Nova/Studio/NovaStudioTools.cs", "Assets/Nova/Studio/Plugins/WebGL/NovaStudio.jslib")
 LIVE_DEST = "Assets/WebGLTemplates/Nova/nova-live.js"
 GITIGNORE = ["/[Ll]ibrary/", "/[Tt]emp/", "/[Oo]bj/", "/[Bb]uild/", "/[Bb]uilds/", "/[Ll]ogs/", "/[Uu]ser[Ss]ettings/",
              "/[Mm]emoryCaptures/", "/[Rr]ecordings/", "*.csproj", "*.sln", "*.suo", "*.user", "*.pidb", "*.booproj",
@@ -67,6 +73,8 @@ PACKAGE_ASSEMBLIES = {
     "UnityEditor.TestRunner": "com.unity.test-framework", "Unity.ProBuilder": "com.unity.probuilder",
     "Unity.RenderPipelines.Universal.Runtime": "com.unity.render-pipelines.universal",
     "Unity.RenderPipelines.Core.Runtime": "com.unity.render-pipelines.universal",
+    "RuntimeInspector.Runtime": "com.yasirkula.runtimeinspector",
+    "com.orkunmanap.runtime-transform-handles": "com.orkunmanap.runtime-transform-handles",
 }
 NAMESPACE_ASSEMBLY = {
     "UnityEngine.InputSystem": "Unity.InputSystem", "Unity.Cinemachine": "Unity.Cinemachine",
@@ -118,9 +126,14 @@ def project_rel(d: Path) -> str:
 
 
 # ── generated files ───────────────────────────────────────────────────────────────────────────────────────────────
+def studio_packages() -> dict:
+    """Game Studio's edit-tool packages: name → pinned git URL (unity.json "studio")."""
+    return {k: v["url"] for k, v in pins()["studio"]["packages"].items()}
+
+
 def manifest(extra: dict | None = None) -> dict:
     pk = pins()["packages"]
-    deps = {**pk["core"], **pk["default"], **(extra or {})}
+    deps = {**pk["core"], **pk["default"], **studio_packages(), **(extra or {})}
     deps.update({f"com.unity.modules.{m}": "1.0.0" for m in pk["modules"]})
     return {"dependencies": dict(sorted(deps.items()))}
 
@@ -256,10 +269,17 @@ jobs:
           cp "$src/index.html" "$src/nova-live.js" nova-web/
           if [ -f "$src/nova-build.json" ]; then cp "$src/nova-build.json" nova-web/; fi
           cp "$src"/Build/* nova-web/
-          n=$(find nova-web -type f | wc -l)
-          bad=$(find nova-web -type f ! -regex '.*/[A-Za-z0-9][A-Za-z0-9._-]*\\.\\(html\\|js\\|wasm\\|data\\|json\\|png\\)' | head -5)
-          if [ -n "$bad" ] || [ "$n" -gt 64 ]; then echo "::error title=NOVA::the browser build has unexpected files: $bad ($n files)"; exit 1; fi
-          ls -l nova-web
+          n=$(find nova-web -maxdepth 1 -type f | wc -l)
+          bad=$(find nova-web -maxdepth 1 -type f ! -regex '.*/[A-Za-z0-9][A-Za-z0-9._-]*\\.\\(html\\|js\\|wasm\\|data\\|json\\|png\\)' | head -5)
+          if [ -d "$src/StreamingAssets" ]; then
+            cp -R "$src/StreamingAssets" nova-web/StreamingAssets
+            bad="$bad$(cd nova-web && find StreamingAssets -mindepth 1 \\( -type f -o -type l \\) | grep -Ev '^StreamingAssets(/[A-Za-z0-9][A-Za-z0-9._-]{{0,120}}){{1,8}}$' | head -5 || true)"
+            bad="$bad$(cd nova-web && find StreamingAssets -type f | grep -Eiv '\\.(json|bin|hash|bundle|bytes|txt|png|jpg|ogg|mp3|wav|mp4|webm)$' | head -5 || true)"
+            bad="$bad$(find nova-web -type l | head -1)"
+          fi
+          all=$(find nova-web -type f | wc -l)
+          if [ -n "$bad" ] || [ "$n" -gt 64 ] || [ "$all" -gt 4096 ]; then echo "::error title=NOVA::the browser build has unexpected files: $bad ($n top-level, $all in all)"; exit 1; fi
+          ls -l nova-web; du -sh nova-web
       - uses: {a['upload']}
         with:
           name: nova-web
@@ -378,7 +398,7 @@ def cmd_init(a) -> int:
     nova_json(d, a.name, ident, changed)
     install_kit(d, changed)
     return out({"ok": True, "project": str(d), "engine": pins()["engine_id"], "unity": pins()["editor"]["version"],
-                "written": changed, "next": "write the game in Assets/Game (C#, world built from code), keep the tests in "
+                "written": changed, "next": "write the game in Assets/Game (C#; scenes, prefabs and assets made in the Unity Editor are welcome), keep the tests in "
                 "Assets/Tests passing, run `nova-unity check` until it reports ok"}, a.json, 0)
 
 
@@ -396,19 +416,25 @@ def cmd_adopt(a) -> int:
     m = json.loads(mf.read_text(encoding="utf-8")) if mf.is_file() else {"dependencies": {}}
     deps = m.setdefault("dependencies", {})
     p = pins()["packages"]
-    added = [k for k in {**p["default"], "com.unity.test-framework": p["core"]["com.unity.test-framework"]} if k not in deps]
+    want = {**{k: p["catalog"][k]["version"] for k in p["default"]},
+            "com.unity.test-framework": p["core"]["com.unity.test-framework"], **studio_packages()}
+    added = [k for k in want if deps.get(k) != want[k] and (k not in deps or k in studio_packages())]
     for k in added:
-        deps[k] = p["catalog"][k]["version"]
+        deps[k] = want[k]
     if added:
         write(mf, (json.dumps(m, indent=2) + "\n").encode(), changed, repo_root(d))
     install_kit(d, changed)
     version = editor_version(d)
+    upgraded_from = ""
+    if getattr(a, "upgrade_editor", False) and version != pins()["editor"]["version"]:
+        write(pv, project_version().encode(), changed, repo_root(d))
+        upgraded_from, version = version, editor_version(d)
     note = "" if version == pins()["editor"]["version"] else (
         f"the project uses Unity {version}; NOVA builds with {pins()['editor']['version']} (the CI images are pinned). Upgrade "
         "deliberately: set ProjectSettings/ProjectVersion.txt (`nova-unity check` shows the expected text), keep the API "
         "updater flag (-accept-apiupdate is in the workflow) and fix what `nova-unity check` reports")
     return out({"ok": True, "project": str(d), "written": changed, "added_packages": added, "editor": version,
-                "upgrade_needed": bool(note), "note": note}, a.json, 0)
+                "upgraded_from": upgraded_from, "upgrade_needed": bool(note), "note": note}, a.json, 0)
 
 
 def editor_version(d: Path) -> str:
@@ -534,7 +560,7 @@ def cmd_check(a) -> int:
     except (OSError, ValueError) as e:
         prob("Packages/manifest.json", f"missing or invalid ({e.__class__.__name__})")
     cat = P["packages"]["catalog"]
-    for need in list(P["packages"]["default"]) + ["com.unity.test-framework"]:
+    for need in list(P["packages"]["default"]) + ["com.unity.test-framework"] + list(studio_packages()):
         if need not in deps:
             prob("Packages/manifest.json", f"{need} is required (`nova-unity packages add . {need}`)")
     for m in ("physics", "jsonserialize", "audio", "animation", "ui"):
@@ -548,6 +574,11 @@ def cmd_check(a) -> int:
             target = (d / "Packages" / v[5:]).resolve()
             if not str(target).startswith(str(d)):
                 prob("Packages/manifest.json", f"{name} points outside the project ({v}): CI cannot see it")
+            continue
+        if studio_packages().get(name) == v:
+            continue
+        if name in studio_packages():
+            prob("Packages/manifest.json", f"{name} must be {studio_packages()[name]} (Game Studio pin): run `nova-unity adopt .`")
             continue
         if "://" in v or v.startswith("git"):
             warn("Packages/manifest.json", f"{name} comes from {v}: not pinned by NOVA; prefer a catalog package")
@@ -576,8 +607,6 @@ def cmd_check(a) -> int:
     for bad in ("Library", "Temp", "Logs", "obj"):
         if (d / bad).is_dir() and git_tracked(root, d / bad):
             prob(bad, "is committed: Unity regenerates it; remove it from git and keep it in .gitignore")
-    if (d / "Assets" / "StreamingAssets").is_dir():
-        warn("Assets/StreamingAssets", "not available in the Live Game browser build (NOVA serves flat files only)")
 
     # assemblies and scripts
     defs = asmdefs(d)
@@ -759,6 +788,9 @@ def main(argv=None) -> int:
     s = sub.add_parser("adopt")
     s.add_argument("dir")
     s.add_argument("--name")
+    s.add_argument("--upgrade-editor", action="store_true",
+                   help="also set ProjectSettings/ProjectVersion.txt to NOVA's pinned editor (Unity resolves the core "
+                        "packages, e.g. URP, for that editor on the first open)")
     s = sub.add_parser("check")
     s.add_argument("dir", nargs="?", default=".")
     s = sub.add_parser("packages")

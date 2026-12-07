@@ -60,6 +60,24 @@ WEB_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; chars
              ".pck": "application/octet-stream", ".png": "image/png", ".json": "application/json",
              ".data": "application/octet-stream"}       # .data: Unity WebGL builds (docs/UNITY.md)
 WEB_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$")
+# Unity's StreamingAssets folder (Addressables catalogs and bundles of imported projects, docs/GAME-STUDIO.md) is the
+# only subfolder a browser build may have: safe path segments (each starts with a letter or digit, so never ".."), at
+# most 8 deep, known data types only. Everything else stays flat.
+WEB_SUB = re.compile(r"^StreamingAssets(?:/[A-Za-z0-9][A-Za-z0-9._-]{0,120}){1,8}$")
+STREAM_TYPES = {".json": "application/json", ".bin": "application/octet-stream", ".hash": "text/plain; charset=utf-8",
+                ".bundle": "application/octet-stream", ".bytes": "application/octet-stream", ".txt": "text/plain; charset=utf-8",
+                ".png": "image/png", ".jpg": "image/jpeg", ".ogg": "audio/ogg", ".mp3": "audio/mpeg", ".wav": "audio/wav",
+                ".mp4": "video/mp4", ".webm": "video/webm"}
+MAX_WEB_COUNT = 4096             # files in all; the top level keeps its limit of 64
+
+
+def web_type(name: str) -> Optional[str]:
+    """The content type of an allowed browser-build file name, or None when the name is not allowed."""
+    if WEB_NAME.match(name):
+        return WEB_TYPES.get(Path(name).suffix)
+    if WEB_SUB.match(name):
+        return STREAM_TYPES.get(Path(name).suffix.lower())
+    return None
 LIVE_TTL = 12 * 3600
 # The game is code written by an agent: it is served sandboxed (an opaque origin with no access to the dashboard, its
 # cookies or its API) under a short-lived link that only a logged-in owner can mint, like agent previews.
@@ -183,8 +201,12 @@ class Xbox:
     def task_enabled(self, tid: int) -> bool:
         return bool((self.db.kv_get(f"task_xbox_{tid}", {}) or {}).get("enabled"))
 
-    async def ingest(self, tid: int, run: int, xf: Optional[dict], verdict: Optional[dict] = None) -> Optional[dict]:
-        """Record the native build from verification facts; fetch, sign and validate the package when there is one."""
+    async def ingest(self, tid: int, run: int, xf: Optional[dict], verdict: Optional[dict] = None,
+                     sources: Optional[dict] = None) -> Optional[dict]:
+        """Record the native build from verification facts; fetch, sign and validate the package when there is one.
+        `sources` ({"web": path, "package": path}) takes the files from the controller's disk instead of the agent
+        workspace: NOVA Game Studio builds a project's branch with no agent task (task id 0, docs/GAME-STUDIO.md)."""
+        sources = sources or {}
         if not xf or not xf.get("ran"):
             return None
         b = xf.get("build") or {}
@@ -205,9 +227,10 @@ class Xbox:
                                                          "build": {k: v for k, v in b.items() if k not in ("log",)},
                                                          "project": xf.get("project"), "toolchain": xf.get("toolchain"),
                                                          "ci": {k: (xf.get("ci") or {}).get(k) for k in ("url", "commit", "conclusion", "mode")}
-                                                         if xf.get("ci") else None})))
+                                                         if xf.get("ci") else None,
+                                                         **({"studio": xf["studio"]} if isinstance(xf.get("studio"), dict) else {})})))
         bid = cur.lastrowid
-        await self._ingest_web(tid, bid, xf.get("web"))
+        await self._ingest_web(tid, bid, xf.get("web"), sources.get("web"))
         if not (b.get("ok") and xf.get("package")):
             self._stage(bid, "package_validated", "failed" if compiled else "pending", "no package was produced")
             self._purge(str(b.get("identity") or ""))
@@ -216,12 +239,23 @@ class Xbox:
         d.mkdir(parents=True, exist_ok=True)
         unsigned, signed = d / "unsigned.msix", d / f"{b.get('name', 'Game')}_{b.get('version', '0')}_x64.msix"
         try:
-            r = await self.agent._runner("GET", f"/tasks/{tid}/xbox-package", timeout=300)
-            if len(r.content) > MAX_PACKAGE:
-                raise XboxError("too_large", "the package is larger than 512 MB")
-            unsigned.write_bytes(r.content)
-            digest = hashlib.sha256(r.content).hexdigest()
-            del r                                   # do not hold the download while the signer runs
+            if sources.get("package"):              # Game Studio: the CI package is already on the controller's disk
+                src = Path(sources["package"])
+                if src.stat().st_size > MAX_PACKAGE:
+                    raise XboxError("too_large", "the package is larger than 512 MB")
+                shutil.copyfile(src, unsigned)
+                h = hashlib.sha256()
+                with open(unsigned, "rb") as f:
+                    for chunk in iter(lambda: f.read(1 << 20), b""):
+                        h.update(chunk)
+                digest = h.hexdigest()
+            else:
+                r = await self.agent._runner("GET", f"/tasks/{tid}/xbox-package", timeout=300)
+                if len(r.content) > MAX_PACKAGE:
+                    raise XboxError("too_large", "the package is larger than 512 MB")
+                unsigned.write_bytes(r.content)
+                digest = hashlib.sha256(r.content).hexdigest()
+                del r                               # do not hold the download while the signer runs
             if b.get("package_sha256") and digest != b["package_sha256"]:
                 raise XboxError("mismatch", "the fetched package differs from the one NOVA built")
             res = await self._sign(unsigned, signed)
@@ -244,7 +278,7 @@ class Xbox:
         self._purge(str(b.get("identity") or ""))
         return self.build(bid)
 
-    async def _ingest_web(self, tid: int, bid: int, web: Optional[dict]) -> None:
+    async def _ingest_web(self, tid: int, bid: int, web: Optional[dict], source: Optional[str] = None) -> None:
         """Fetch the browser build (a zip of plain files) and unpack it into builds/<id>/web. Only flat, known file
         types are accepted; anything else refuses the whole build. Recorded in facts.web, never raised."""
         if not web or not web.get("ran"):
@@ -257,11 +291,16 @@ class Xbox:
         if web.get("ok"):
             d = self.root / "builds" / str(bid) / "web"
             try:
-                r = await self.agent._runner("GET", f"/tasks/{tid}/xbox-web", timeout=300)
-                if len(r.content) > MAX_WEB_ZIP:
-                    raise XboxError("too_large", "the browser build is larger than 256 MB")
-                self._unpack_web(r.content, d)
-                del r
+                if source:                           # Game Studio: the CI zip is on the controller's disk (streamed)
+                    if Path(source).stat().st_size > MAX_WEB_ZIP:
+                        raise XboxError("too_large", "the browser build is larger than 256 MB")
+                    self._unpack_web(Path(source), d)
+                else:
+                    r = await self.agent._runner("GET", f"/tasks/{tid}/xbox-web", timeout=300)
+                    if len(r.content) > MAX_WEB_ZIP:
+                        raise XboxError("too_large", "the browser build is larger than 256 MB")
+                    self._unpack_web(r.content, d)
+                    del r
                 facts["unpacked"] = True
             except XboxError as e:
                 facts.update(ok=False, error=e.message)
@@ -275,20 +314,26 @@ class Xbox:
         self.db.x("UPDATE xbox_builds SET facts=? WHERE id=?", (json.dumps(allf), bid))
 
     @staticmethod
-    def _unpack_web(data: bytes, d: Path) -> None:
+    def _unpack_web(data, d: Path) -> None:
+        """`data`: the zip's bytes, or the path of a zip file (read in chunks, never whole into memory)."""
         shutil.rmtree(d, ignore_errors=True)
-        with zipfile.ZipFile(io.BytesIO(data)) as z:
-            members = z.infolist()
-            if sum(m.file_size for m in members) > MAX_WEB_FILES or len(members) > 64:
-                raise XboxError("too_large", "the browser build unpacks to more than 400 MB or 64 files")
+        with zipfile.ZipFile(io.BytesIO(data) if isinstance(data, (bytes, bytearray)) else data) as z:
+            members = [m for m in z.infolist() if not m.is_dir()]
+            top = [m for m in members if "/" not in m.filename]
+            if sum(m.file_size for m in members) > MAX_WEB_FILES or len(top) > 64 or len(members) > MAX_WEB_COUNT:
+                raise XboxError("too_large", f"the browser build unpacks to more than 400 MB, 64 top-level files or "
+                                             f"{MAX_WEB_COUNT} files")
             for m in members:
-                if not WEB_NAME.match(m.filename) or Path(m.filename).suffix not in WEB_TYPES or m.is_dir():
-                    raise XboxError("invalid", f"unexpected file in the browser build: {m.filename[:80]!r}")
-            if "index.html" not in {m.filename for m in members}:
+                if not web_type(m.filename):
+                    raise XboxError("invalid", f"unexpected file in the browser build: {m.filename[:120]!r}")
+            if "index.html" not in {m.filename for m in top}:
                 raise XboxError("invalid", "the browser build has no index.html")
             d.mkdir(parents=True, exist_ok=True)
             for m in members:
-                (d / m.filename).write_bytes(z.read(m))
+                target = d / m.filename
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with z.open(m) as src, open(target, "wb") as out:
+                    shutil.copyfileobj(src, out, 1024 * 1024)
 
     def live_link(self, bid: int) -> str:
         if not self.build(bid)["web"]["available"]:
@@ -305,10 +350,11 @@ class Xbox:
 
     def web_file(self, bid: int, name: str) -> tuple[Path, str]:
         r = self.db.one("SELECT purged FROM xbox_builds WHERE id=?", (bid,))
+        ctype = web_type(name)
         p = self.root / "builds" / str(bid) / "web" / name
-        if not r or r["purged"] or not WEB_NAME.match(name) or Path(name).suffix not in WEB_TYPES or not p.is_file():
+        if not r or r["purged"] or not ctype or not p.is_file():
             raise XboxError("not_found", "this file of the browser build is not available", 404)
-        return p, WEB_TYPES[p.suffix]
+        return p, ctype
 
     def live(self, bid: int) -> dict:
         """What the Live Game page needs: the build, its browser files, the other playable builds of the same game
@@ -852,7 +898,7 @@ def register(app: FastAPI, ctrl, agent, admin, admin_write) -> Xbox:
         except XboxError as e:
             return err(e)
 
-    @app.get("/autopilot/live/{token}/{name}")
+    @app.get("/autopilot/live/{token}/{name:path}")
     async def xbox_live_file(token: str, name: str):
         bid = svc.live_build(token)
         if not bid:

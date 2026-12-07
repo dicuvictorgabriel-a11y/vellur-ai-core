@@ -8,6 +8,7 @@ namespace Game
     [RequireComponent(typeof(Rigidbody))]
     public sealed class PlayerBall : MonoBehaviour, INovaState
     {
+        [NovaTunable("gameplay", 0f, 60f, 0.5f, Label = "Acceleration")]
         public float acceleration = 14f;
         public int Score { get; private set; }
 

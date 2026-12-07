@@ -51,6 +51,36 @@ ERROR_LINE = re.compile(r"(error CS\d{4}:.*|\w[\w/ .-]*\.cs\(\d+,\d+\): error.*|
                         r"docker: Error response from daemon:.*|No space left on device.*|"
                         r"\[Licensing::Module\] Error: (?!Access token is unavailable).*)")
 TIMESTAMP = re.compile(r"^\d{4}-\d\d-\d\dT[\d:.]+Z\s+")
+# Failures that are not the game's fault (docs/GAME-STUDIO.md, CI efficiency): retried once automatically, never sent
+# to the agent as something to fix.
+INFRA_LINE = re.compile(r"docker: Error response from daemon|No space left on device|manifest unknown|"
+                        r"toomanyrequests|TLS handshake timeout|connection reset by peer|i/o timeout|"
+                        r"The runner has received a shutdown signal|lost communication with the server|"
+                        r"\[Licensing::Module\] Error: (?!Access token is unavailable)|"
+                        r"Failed to (?:download|pull|resolve)|503 Service Unavailable|502 Bad Gateway", re.I)
+CODE_LINE = re.compile(r"error CS\d{4}|\.cs\(\d+,\d+\): error|Scripts have compiler errors")
+INFRA_STEPS = ("Set up job", "Free disk", "checkout", "Run actions/cache", "Upstream", "Initialize containers")
+MAX_INFRA_RETRIES = 1
+
+
+def classify(jobs: list, errors: list, tests: Optional[dict] = None) -> str:
+    """Why a nova-unity run failed: "compile" (the agent's C#), "tests" (a test failed), "infrastructure" (Docker,
+    disk, network, licence server, runner: not the game's fault) or "" (it did not fail / cannot tell)."""
+    failed = [j for j in jobs if j.get("conclusion") in ("failure", "timed_out", "cancelled")]
+    if not failed:
+        return ""
+    if any(CODE_LINE.search(e) for e in errors):
+        return "compile"
+    if any(INFRA_LINE.search(e) for e in errors):
+        return "infrastructure"
+    if (tests or {}).get("failed"):
+        return "tests"
+    steps = [st for j in failed for st in (j.get("failed_steps") or [])]
+    if steps and all(any(k.lower() in st.lower() for k in INFRA_STEPS) for st in steps):
+        return "infrastructure"
+    if any(j.get("conclusion") in ("timed_out", "cancelled") for j in failed) and not errors:
+        return "infrastructure"
+    return ""
 
 
 class UnityError(Exception):
@@ -172,8 +202,34 @@ class UnityCI:
                     "reason": sec.get("error") or ("the repository has no Unity licence secrets (" + ", ".join(sec["missing"])
                                                    + "): save the Unity licence in Settings → Xbox console once, or add them on GitHub")}
         files, fetch = await self.agent.task_files(tid)
+        if getattr(self.agent, "studio_guard", None):     # NOVA Game Studio: protected paths are never built or published
+            self.agent.studio_guard(tid, [f["path"] for f in files])
         msg = f"NOVA {mode} build for task {tid} (docs/UNITY.md)"
         sha = await gh._commit(repo, await gh.head_sha(repo, t["base"]), files, msg, fetch)   # files uploaded once
+        return await self.build_commit(gh, repo, branch, sha, mode, wait_s, str(tid), sec)
+
+    async def run_ref(self, repo: str, source_branch: str, mode: str, wait_s: float, key: str) -> dict:
+        """NOVA Game Studio (docs/GAME-STUDIO.md): build a project's branch as it is on GitHub, with no agent task. The
+        branch head is pointed at nova-ci/<mode>/<key>; if that commit was already built, GitHub's finished run for it is
+        reused (no minutes spent)."""
+        from .agent import GitHub
+        if not self.agent.github_token():
+            return {"ran": False, "reason": "NOVA has no GitHub token (Agent → GitHub connection)"}
+        gh = GitHub(self.agent.github_token(), self.agent.github_transport, timeout=120)
+        try:
+            sec = await self.secrets(gh, repo)
+            if sec.get("ready") is False:
+                return {"ran": False, "licence": "missing", "secrets": sec,
+                        "reason": sec.get("error") or "the repository has no Unity licence secrets: save the Unity "
+                                                      "licence in Settings → Xbox console once, or add them on GitHub"}
+            sha = await gh.head_sha(repo, source_branch)
+            return await self.build_commit(gh, repo, f"nova-ci/{mode}/{key}", sha, mode, wait_s, key, sec)
+        finally:
+            await gh.c.aclose()
+
+    async def build_commit(self, gh, repo: str, branch: str, sha: str, mode: str, wait_s: float, key: str, sec: dict) -> dict:
+        """Point the CI branch at a commit, wait for the nova-unity workflow and collect jobs, errors and artifacts into
+        data/xbox/ci/<key>/."""
         try:
             await gh._req("PATCH", f"/repos/{repo}/git/refs/heads/{branch}", json={"sha": sha, "force": True})
         except Exception:  # noqa: BLE001 — the CI branch does not exist yet
@@ -190,37 +246,63 @@ class UnityCI:
         if run.get("status") != "completed":
             facts.update(timed_out=True, reason=f"the GitHub Actions run did not finish within {int(wait_s // 60)} minutes")
             return facts
-        jobs = (await gh._req("GET", f"/repos/{repo}/actions/runs/{run['id']}/jobs?per_page=50")).json().get("jobs", [])
-        facts["jobs"] = [{"name": j.get("name"), "conclusion": j.get("conclusion"),
-                          "failed_steps": [s.get("name") for s in (j.get("steps") or []) if s.get("conclusion") == "failure"][:5]}
-                         for j in jobs]
+        retries = 0
+        while True:
+            jobs = (await gh._req("GET", f"/repos/{repo}/actions/runs/{run['id']}/jobs?per_page=50")).json().get("jobs", [])
+            facts["jobs"] = [{"name": j.get("name"), "conclusion": j.get("conclusion"),
+                              "failed_steps": [s.get("name") for s in (j.get("steps") or []) if s.get("conclusion") == "failure"][:5]}
+                             for j in jobs]
+            errors: list = []
+            for j in jobs:
+                if j.get("conclusion") == "failure" and len(errors) < 25:
+                    errors += await self._errors(gh, repo, j["id"], 25 - len(errors))
+            facts["errors"] = errors
+            facts["failure"] = classify(facts["jobs"], errors)
+            # One automatic re-run of the failed jobs for an infrastructure failure (same commit, no agent involved).
+            if facts["failure"] != "infrastructure" or retries >= MAX_INFRA_RETRIES or time.time() >= started + wait_s:
+                break
+            retries += 1
+            try:
+                await gh._req("POST", f"/repos/{repo}/actions/runs/{run['id']}/rerun-failed-jobs")
+            except Exception:  # noqa: BLE001 — a re-run GitHub refuses leaves the first result standing
+                break
+            await asyncio.sleep(self.POLL_S)
+            run = await self._wait(gh, repo, sha, started + wait_s, rerun_of=run["id"]) or run
+            facts.update(status=run.get("status"), conclusion=run.get("conclusion"), retried=retries,
+                         minutes=round((time.time() - started) / 60, 1))
+            if run.get("status") != "completed":
+                facts.update(timed_out=True, reason=f"the GitHub Actions re-run did not finish within {int(wait_s // 60)} minutes")
+                return facts
         by = {j["name"]: j for j in facts["jobs"]}
         if (by.get("licence") or {}).get("conclusion") == "success" and (by.get("test") or {}).get("conclusion") == "skipped":
             facts.update(licence="missing", reason="the workflow found no Unity licence secrets: nothing was built")
-        errors: list = []
-        for j in jobs:
-            if j.get("conclusion") == "failure" and len(errors) < 25:
-                errors += await self._errors(gh, repo, j["id"], 25 - len(errors))
-        facts["errors"] = errors
+        if facts["failure"] == "infrastructure":
+            facts.setdefault("reason", "GitHub Actions infrastructure failed (not the game's code)"
+                             + (" twice" if retries else "") + ": " + (errors[0] if errors else "see the run"))
         arts = {a["name"]: a for a in (await gh._req("GET", f"/repos/{repo}/actions/runs/{run['id']}/artifacts?per_page=50"))
                 .json().get("artifacts", []) if not a.get("expired")}
-        d = Path(self.agent.ctrl.env.data_dir) / "xbox" / "ci" / str(tid)
+        d = Path(self.agent.ctrl.env.data_dir) / "xbox" / "ci" / key
         shutil.rmtree(d, ignore_errors=True)
         d.mkdir(parents=True, exist_ok=True)
         if "nova-tests" in arts:
             facts["tests"] = await self._tests(gh, arts["nova-tests"], d)
+            if not facts.get("failure"):
+                facts["failure"] = classify(facts["jobs"], facts["errors"], facts["tests"])
         if "nova-web" in arts:
             facts["web_zip"] = str(await self._download(gh, arts["nova-web"], d / "web.zip", MAX_WEB))
         if "nova-uwp" in arts:
             facts["uwp"] = await self._package(gh, arts["nova-uwp"], d)
         return facts
 
-    async def _wait(self, gh, repo: str, sha: str, deadline: float) -> Optional[dict]:
+    async def _wait(self, gh, repo: str, sha: str, deadline: float, rerun_of: Optional[int] = None) -> Optional[dict]:
         seen: Optional[dict] = None
         first = time.time()
         while True:
-            runs = (await gh._req("GET", f"/repos/{repo}/actions/runs?head_sha={sha}&per_page=20")).json().get("workflow_runs", [])
-            mine = [r for r in runs if str(r.get("path", "")).startswith(WORKFLOW) or r.get("name") == "nova-unity"]
+            if rerun_of:     # a re-run keeps the run id; its attempt restarts as queued/in_progress
+                runs = [(await gh._req("GET", f"/repos/{repo}/actions/runs/{rerun_of}")).json()]
+            else:
+                runs = (await gh._req("GET", f"/repos/{repo}/actions/runs?head_sha={sha}&per_page=20")).json().get("workflow_runs", [])
+            mine = [r for r in runs if rerun_of or str(r.get("path", "")).startswith(WORKFLOW) or r.get("name") == "nova-unity"]
             if mine:
                 seen = mine[0]
                 if seen.get("status") == "completed":

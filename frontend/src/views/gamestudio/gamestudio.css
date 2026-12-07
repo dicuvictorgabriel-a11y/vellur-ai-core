@@ -1,0 +1,69 @@
+/* NOVA Game Studio. Tokens only (--n-*, --cds-*): docs/EXPERIENCE-3.md. */
+.gs-page { display: grid; gap: 16px; padding: 16px; }
+.gs-muted { color: var(--n-ink-2); }
+.gs-error { color: var(--cds-text-error); margin: 0; }
+.gs-projects { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
+.gs-project { display: grid; gap: 4px; width: 100%; text-align: start; padding: 14px; color: var(--n-ink); cursor: pointer; border: 0; }
+.gs-form { display: grid; gap: 10px; padding: 14px; max-width: 560px; }
+.gs-field { display: grid; gap: 4px; }
+.gs-field > span { font-size: 0.8125rem; color: var(--n-ink-2); }
+.gs-row { display: flex; align-items: center; gap: 8px; }
+.gs-wrap { flex-wrap: wrap; }
+
+.gs-work { display: grid; grid-template-rows: auto auto 1fr; gap: 10px; padding: 10px; min-height: calc(100dvh - 72px); }
+.gs-bar { display: flex; align-items: center; gap: 10px; padding: 8px 10px; }
+.gs-title { display: grid; min-width: 0; flex: 1; }
+.gs-title span { font-size: 0.8125rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gs-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.gs-notice { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; border-radius: var(--n-r-sm);
+  border: 1px solid var(--n-line-2); background: var(--n-base); }
+.gs-notice.is-bad { border-color: var(--cds-support-error); }
+.gs-notice.is-ok { border-color: var(--n-accent-line); }
+
+.gs-main { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 10px; min-height: 0; }
+.gs-stage { display: grid; grid-template-rows: auto 1fr auto; min-height: 0; padding: 8px; gap: 8px; }
+.gs-stagebar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.gs-screen { position: relative; min-height: 320px; border-radius: var(--n-r-sm); overflow: hidden; background: var(--n-bg); }
+.gs-frame { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; display: block; }
+.gs-placeholder { position: absolute; inset: 0; display: grid; place-items: center; padding: 16px; text-align: center; }
+.gs-report { margin: 0; font-size: 0.8125rem; }
+
+.gs-side { display: grid; grid-template-rows: auto 1fr; min-height: 0; overflow: hidden; }
+.gs-tabs { overflow-x: auto; }
+.gs-panel { overflow: auto; padding: 10px; min-height: 0; }
+.gs-panel h3 { font-size: 0.875rem; margin: 14px 0 6px; }
+
+.gs-scene { display: grid; gap: 10px; }
+.gs-tree ul { list-style: none; margin: 6px 0 0; padding: 0; max-height: 34vh; overflow: auto; }
+.gs-node { display: flex; justify-content: space-between; gap: 6px; width: 100%; text-align: start; border: 0; background: none; color: var(--n-ink);
+  padding-block: 5px; padding-inline-end: 8px; border-radius: var(--n-r-xs); cursor: pointer; font: inherit; }
+.gs-node:hover { background: var(--n-hover); }
+.gs-node.is-selected { background: var(--n-accent-wash); }
+.gs-node.is-off { color: var(--n-ink-3); }
+.gs-node small { font-size: 0.6875rem; }
+.gs-inspector { display: grid; gap: 8px; }
+.gs-group { border: 1px solid var(--n-line); border-radius: var(--n-r-sm); padding: 8px; margin: 0; display: grid; gap: 6px; }
+.gs-group legend { padding: 0 4px; font-size: 0.75rem; color: var(--n-ink-2); text-transform: capitalize; }
+.gs-vec { display: grid; grid-template-columns: 64px repeat(3, minmax(0, 1fr)); gap: 4px; align-items: center; font-size: 0.8125rem; }
+.gs-prop { display: grid; grid-template-columns: minmax(90px, 40%) 1fr; gap: 8px; align-items: center; font-size: 0.8125rem; }
+.gs-prop .gs-vec { grid-template-columns: repeat(auto-fit, minmax(48px, 1fr)); }
+.gs-slider { display: grid; grid-template-columns: 1fr 72px; gap: 6px; align-items: center; }
+.gs-num { min-width: 0; width: 100%; }
+
+.gs-grid { list-style: none; margin: 8px 0; padding: 0; display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
+.gs-asset { display: grid; gap: 4px; padding: 8px; align-content: start; }
+.gs-asset img, .gs-thumb { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: var(--n-r-xs); background: var(--n-bg); }
+.gs-thumb { display: grid; place-items: center; font-size: 0.75rem; color: var(--n-ink-2); text-transform: capitalize; }
+.gs-asset small { font-size: 0.6875rem; }
+.gs-list { margin: 0; padding-inline-start: 18px; display: grid; gap: 6px; font-size: 0.8125rem; }
+.gs-list li.is-off { color: var(--n-ink-3); }
+.gs-checks { list-style: none; margin: 0 0 8px; padding: 0; display: grid; gap: 4px; font-size: 0.8125rem; }
+.gs-settings { display: grid; gap: 8px; }
+
+/* Phones and narrow tablets: the game first, the panels below it. */
+@media (max-width: 900px) {
+  .gs-main { grid-template-columns: 1fr; }
+  .gs-screen { min-height: 56vw; }
+  .gs-side { max-height: none; }
+  .gs-work { padding: 6px; }
+}

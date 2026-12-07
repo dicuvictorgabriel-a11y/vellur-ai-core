@@ -41,6 +41,8 @@ export function useGameBridge(frame: React.RefObject<HTMLIFrameElement | null>, 
   const [lastStateAt, setLastStateAt] = useState(0);
   const pending = useRef(new Map<number, [(v: unknown) => void, (e: Error) => void, number]>());
   const seq = useRef(0);
+  // Game Studio (docs/GAME-STUDIO.md): edits the owner makes in the scene (a tap that selects, a handle drag).
+  const studioListeners = useRef(new Set<(data: Record<string, unknown>) => void>());
 
   useEffect(() => {
     setReady(false);
@@ -52,9 +54,12 @@ export function useGameBridge(frame: React.RefObject<HTMLIFrameElement | null>, 
       const win = frame.current?.contentWindow;
       if (!win || event.source !== win) return;
       const m = event.data as { nova?: string; id?: number; ok?: boolean; result?: unknown; error?: string; event?: string; state?: GameState;
-        text?: string; items?: { text?: string; level?: string; count?: number }[] };
+        text?: string; items?: { text?: string; level?: string; count?: number }[]; data?: unknown };
       if (!m || typeof m !== "object" || m.nova !== "live") return;
       if (m.event === "ready") setReady(true);
+      else if (m.event === "studio") {
+        if (m.data && typeof m.data === "object") studioListeners.current.forEach((fn) => fn(m.data as Record<string, unknown>));
+      }
       else if (m.event === "state" && m.state && typeof m.state === "object") {
         setReady(true);
         setLast(m.state);
@@ -107,5 +112,13 @@ export function useGameBridge(frame: React.RefObject<HTMLIFrameElement | null>, 
     frame.current?.contentWindow?.postMessage({ nova: "live", id: 0, cmd, args }, "*");
   }, [frame]);
 
-  return { ready, last, errors: diag.errors, diag, lastStateAt, call, send };
+  /** Game Studio: one command to the game's NovaStudioBridge (Unity builds with NOVA's kit). */
+  const studio = useCallback(<T,>(cmd: string, ...args: unknown[]): Promise<T> => call<T>("studio", cmd, args), [call]);
+
+  const onStudio = useCallback((fn: (data: Record<string, unknown>) => void) => {
+    studioListeners.current.add(fn);
+    return () => { studioListeners.current.delete(fn); };
+  }, []);
+
+  return { ready, last, errors: diag.errors, diag, lastStateAt, call, send, studio, onStudio };
 }

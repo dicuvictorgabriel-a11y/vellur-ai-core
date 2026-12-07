@@ -293,6 +293,28 @@ def seed_demo_xbox(db, data_dir: str) -> None:
               "os_version": "10.0.26100.9662", "machine_name": "XBOX", "checked_at": now}})))
 
 
+def seed_demo_studio(db, data_dir: str) -> int:
+    """A Game Studio project whose preview build is dev/studio-demo (a stub answering the NovaStudioBridge commands in
+    place of a Unity WebGL build). No GitHub in the preview: saving, builds and the Asset Library answer with errors."""
+    now = time.time()
+    web = json.dumps({"web": {"ok": True, "engine_version": "6000.3.10f1", "version": "1.0.0", "unpacked": True,
+                              "source": {"commit": "5" * 40, "dirty": False}, "note": "preview stub standing in for a Unity WebGL build"},
+                      "studio": {"project": 1}})
+    wid = db.x("INSERT INTO xbox_builds(task_id,run,created,identity,name,version,stages,facts,package,sha256,size) "
+               "VALUES(?,?,?,?,?,?,?,?,?,?,?)", (0, 0, now, "Nova.StudioDemo", "StudioDemo", "1.0.0.0", "{}", web, "", "0" * 64, 0)).lastrowid
+    wdir = Path(data_dir) / "xbox" / "builds" / str(wid) / "web"
+    wdir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(Path(ROOT) / "dev" / "studio-demo" / "index.html", wdir / "index.html")
+    shutil.copy2(Path(ROOT) / "agent" / "xbox" / "engines" / "godot3" / "live" / "nova-live.js", wdir / "nova-live.js")
+    state = {"schema": 1, "revision": 3, "objects": {}, "spawned": [], "deleted": []}
+    pid = db.x("INSERT INTO gs_projects(name,repo,branch,origin,state,base_revision,remote_sha,build_id,created,updated) "
+               "VALUES(?,?,?,?,?,?,?,?,?,?)", ("Boat Attack (demo)", "demo/boat-attack-studio", "nova-studio",
+                                              json.dumps({"kind": "link", "status": "ready"}), json.dumps(state), 3, "", wid, now, now)).lastrowid
+    db.x("INSERT INTO gs_checkpoints(project_id,revision,message,commit_sha,blob_sha,state,created) VALUES(?,?,?,?,?,?,?)",
+         (pid, 3, "loaded from GitHub", "6" * 40, "", json.dumps(state), now))
+    return pid
+
+
 def seed_long_task(db, n: int) -> int:
     """A finished task with `n` realistic events (long text, tool inputs and outputs at the controller's clip sizes), to
     measure how the task page behaves after hours of work. Only with PREVIEW_LONG_TASK=<n>; never in the default preview."""
@@ -338,6 +360,7 @@ async def main() -> None:
     admin_app = build_admin(ctrl, router=router, agent=manager)
     seed_demo_image(admin_app, ctrl.db, cid, tid)
     seed_demo_xbox(ctrl.db, ctrl.env.data_dir)
+    seed_demo_studio(ctrl.db, ctrl.env.data_dir)
     if os.environ.get("PREVIEW_LONG_TASK"):
         print("long task:", seed_long_task(ctrl.db, int(os.environ["PREVIEW_LONG_TASK"])), flush=True)
     app =admin_app if real_auth else AsOwner(admin_app)
