@@ -72,7 +72,9 @@ jobs:
           sudo apt-get install -y --no-install-recommends xvfb xauth libgl1 libglx-mesa0 libgl1-mesa-dri ffmpeg >/dev/null
           python3 agent/xbox/engines/godot3/fetch.py "$RUNNER_TEMP/godot" && "$RUNNER_TEMP/godot/godot" --version
       - name: Controller, agent and dashboard tests
-        run: cd autopilot && python -m pytest -q
+        # In parallel on every CPU of the runner (pytest-xdist; the whole suite is isolated per test: tmp_path, no
+        # fixed ports). Serial it took ~14 min, dominated by a few real Godot/Chromium playtests.
+        run: cd autopilot && python -m pytest -q -n auto --dist worksteal
         env:
           NOVA_XBOX_TOOLCHAIN: ${{ runner.temp }}/llvm-mingw
           NOVA_XBOX_REQUIRED: "1"
