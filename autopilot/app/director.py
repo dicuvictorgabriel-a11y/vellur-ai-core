@@ -32,6 +32,7 @@ from pydantic import BaseModel
 from .gamestudio import StudioError, _loads
 
 FINAL = ("done", "failed", "cancelled", "timeout", "over_budget")
+PLAYTEST_PER_HOUR = 12       # agent playtests (compile + tests + metrics on the owner's PC) per task and hour
 AGENT_PER_HOUR = 6           # agent-requested compile + capture cycles per task and hour
 TICK_S = 15
 SCHEMA = """
@@ -180,6 +181,23 @@ class Director:
         return self.host._queue(pid, "unity_scene", {"repo": r["repo"], "branch": r["branch"], "scene": self.settings(pid)["scene"]})
 
     # ── timeline ──────────────────────────────────────────────────────────────────────────────────────────────────
+    def playtests(self, pid: int) -> list:
+        """Recent playtests in the owner's Editor: the agent's own and NOVA's verification ones."""
+        out = []
+        for j in self.db.all("SELECT * FROM xbox_jobs WHERE action='unity_playtest' ORDER BY id DESC LIMIT 200"):
+            params = _loads(j["params"], {})
+            if params.get("project_id") != pid:
+                continue
+            pub = self.host._job(j["id"])
+            tests = (pub.get("unity") or {}).get("tests") or {}
+            out.append({"job": j["id"], "status": j["status"], "ok": pub["ok"], "detail": pub["detail"],
+                        "task_id": params.get("task_id"), "by": params.get("by") or "", "created": j["created"],
+                        "shots": pub.get("shots") or [], "metrics": len(pub.get("metrics") or {}),
+                        "failed": sum(len(t.get("Failed") or []) for t in tests.values())})
+            if len(out) >= 8:
+                break
+        return out
+
     def timeline(self, pid: int) -> list:
         out = []
         for j in self.db.all("SELECT * FROM xbox_jobs WHERE action IN ('unity_capture','unity_record','unity_try','unity_screenshot') "
@@ -211,18 +229,19 @@ class Director:
         here = p.get("checkout") or {}
         return {"settings": self.settings(pid), "host": p["status"], "checkout": here, "scenes": here.get("scenes") or [],
                 "tasks": self.tasks(pid), "timeline": self.timeline(pid), "notes": self.notes(pid),
+                "playtests": self.playtests(pid),
                 "live": (self.db.kv_get(f"studio_live_log_{pid}", []) or [])[:20],
                 "control": next(({k: j[k] for k in ("id", "action", "status", "ok", "detail", "created")} for j in p.get("jobs") or []
                                  if j["action"] in ("unity_start", "unity_close", "unity_play", "unity_stop", "unity_open")), None)}
 
     # ── live values while the owner plays ─────────────────────────────────────────────────────────────────────────
-    async def _wait_job(self, jid: int, timeout: float) -> dict:
+    async def _wait_job(self, jid: int, timeout: float, interval: float = 0.25) -> dict:
         end = time.time() + timeout
         while time.time() < end:
             j = self.db.one("SELECT status FROM xbox_jobs WHERE id=?", (jid,))
             if j and j["status"] in ("done", "failed", "expired"):
                 break
-            await asyncio.sleep(0.25)
+            await asyncio.sleep(interval)
         return self.host._job(jid)
 
     async def _live(self, pid: int, cmds: list, timeout: float = 25) -> dict:
@@ -478,7 +497,13 @@ class Director:
                 "compiles your current change on that PC and saves real Game and Scene view captures in .nova/director/ "
                 "for you to open and compare with what you intended. Run `nova-director notes` between steps to read the "
                 f"owner's directions and follow them. At most {AGENT_PER_HOUR} captures per hour; compile errors come back "
-                "in the command's output. A capture is a look at the game, never proof that it is finished.")
+                "in the command's output. A capture is a look at the game, never proof that it is finished.\n"
+                "You can also TEST in that real Editor: `nova-director playtest` compiles your change there, runs your "
+                "EditMode/PlayMode tests (NovaBot drives a virtual Xbox controller; NovaPlaytest.Capture takes named "
+                "captures; NovaMetrics measures frame time, physics stability and your own game metrics) and prints "
+                "failures, Console errors and every nova-game.json target. Use the `nova-unity-playtest` skill. Iterate "
+                f"until the targets hold (at most {PLAYTEST_PER_HOUR} playtests per hour). NOVA's verification runs the "
+                "same playtest itself and judges only its own result.")
 
     # ── the agent's side (runner secret; `nova-director` in the agent image) ──────────────────────────────────────
     def _here(self, pid: int) -> dict:
@@ -509,6 +534,28 @@ class Director:
             raise StudioError("rate", f"at most {AGENT_PER_HOUR} captures per hour: batch your changes, then capture again", 429)
         return await self.host.try_task(pid, tid, capture=True, by="agent")
 
+    async def agent_playtest(self, tid: int, body: dict) -> dict:
+        """The agent runs its tests in the owner's real Unity Editor (owner switch "Let the agent capture and test")."""
+        pid = self._agent_project(tid)
+        st = self.host._need_ready()
+        self._need_relay(st, (1, 6, 0), "Agent playtests")
+        if self._playing(pid):
+            raise StudioError("playing", "the owner is playing the game in Unity right now; playtest again in a few minutes", 409)
+        hour = [j for j in self.db.all("SELECT params FROM xbox_jobs WHERE action='unity_playtest' AND created>?", (time.time() - 3600,))
+                if _loads(j["params"], {}).get("task_id") == tid and _loads(j["params"], {}).get("by") == "playtest"]
+        if len(hour) >= PLAYTEST_PER_HOUR:
+            raise StudioError("rate", f"at most {PLAYTEST_PER_HOUR} playtests per hour: batch your changes, then test again", 429)
+        pt = playtest_params(body)
+        self._fast()
+        return await self.host.try_task(pid, tid, by="playtest", playtest=pt)
+
+    def agent_shot_path(self, tid: int, jid: int, name: str):
+        self.agent_job(tid, jid)
+        try:
+            return self.studio.agent.xbox.shot_path(jid, name)
+        except Exception:  # noqa: BLE001
+            raise StudioError("not_found", "no such capture for this job", 404)
+
     def agent_job(self, tid: int, jid: int) -> dict:
         j = self.db.one("SELECT * FROM xbox_jobs WHERE id=? AND action LIKE 'unity_%'", (jid,))
         params = _loads(j["params"], {}) if j else {}
@@ -533,6 +580,26 @@ class Director:
                       (time.time(), *[n["id"] for n in rows]))
         return [{"id": n["id"], "text": n["text"], "job_id": n["job_id"], "view": n["view"], "x": n["x"], "y": n["y"],
                  "created": n["created"]} for n in rows]
+
+
+def playtest_params(body: dict) -> dict:
+    ftype = str(body.get("filter_type") or ("regex" if body.get("filter") else "all"))
+    if ftype not in ("all", "regex", "class", "exact", "assembly"):
+        raise StudioError("invalid", "filter_type must be all, regex, class, exact or assembly")
+    filt = str(body.get("filter") or "")
+    if ftype != "all" and not re.match(r"^[A-Za-z0-9_.*^$|()\[\]+?\\ -]{1,200}$", filt):
+        raise StudioError("invalid", "the test filter may contain letters, digits, spaces and regex symbols only")
+    modes = [m for m in (body.get("modes") or ["EditMode", "PlayMode"]) if m in ("EditMode", "PlayMode")] or ["PlayMode"]
+    timeout = max(60, min(1500, int(body.get("timeout") or 900)))
+    return {"filter_type": ftype, "filter": filt, "modes": modes, "timeout": timeout}
+
+
+class PlaytestBody(BaseModel):
+    task_id: int
+    filter_type: str | None = None
+    filter: str | None = None
+    modes: list[str] | None = None
+    timeout: int | None = None
 
 
 class SettingsBody(BaseModel):
@@ -637,6 +704,15 @@ def register(app, svc, host, admin, admin_write, call) -> Director:
     @app.post(A + "/capture", dependencies=[Depends(runner_only)])
     async def agent_capture(body: AgentBody):
         return await call(d.agent_capture, body.task_id)
+
+    @app.post(A + "/playtest", dependencies=[Depends(runner_only)])
+    async def agent_playtest(body: PlaytestBody):
+        return await call(d.agent_playtest, body.task_id, body.model_dump(exclude_none=True))
+
+    @app.get(A + "/jobs/{jid}/shot/{name}", dependencies=[Depends(runner_only)])
+    async def agent_job_shot(jid: int, name: str, task_id: int):
+        res = await call(d.agent_shot_path, task_id, jid, name)
+        return FileResponse(res, media_type="image/png") if not hasattr(res, "status_code") else res
 
     @app.get(A + "/jobs/{jid}", dependencies=[Depends(runner_only)])
     async def agent_job(jid: int, task_id: int):

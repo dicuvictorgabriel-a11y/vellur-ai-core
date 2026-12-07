@@ -1911,7 +1911,7 @@ def xbox_facts(t, repo, env, spec):
         # Unity (docs/UNITY.md): nothing Unity runs in this container. NOVA's static checks here; compiling, Unity's tests
         # and the browser / Xbox builds run in the project's GitHub Actions workflow, which the controller starts.
         res.update(engine="unity6", route="ci", unity_check=unity_check(proj, benv),
-                   assets=asset_facts(proj, benv), audio=audio_facts(proj, benv))
+                   assets=asset_facts(proj, benv), audio=audio_facts(proj, benv), game_targets=game_targets(proj))
         return res
     if doc.get("engine") == "godot3":
         res["toolchain"]["godot3"] = (doc.get("godot3") or {}).get("editor")
@@ -2031,6 +2031,18 @@ def library_import(req):
         model = next((r for r in imported if r.lower().endswith((".fbx", ".obj"))), "") or \
             next((r for r in imported if r.lower().endswith((".glb", ".gltf"))), "")
         return 200, {"ok": True, "files": out, "model": model, "bytes": total, "imported": imported}
+
+
+def game_targets(proj):
+    """The project's nova-game.json (measurable targets for NOVA's playtest on the owner's PC), as text (≤ 64 KB)."""
+    p = os.path.join(proj, "nova-game.json")
+    try:
+        if os.path.isfile(p) and os.path.getsize(p) <= 65536:
+            with open(p, encoding="utf-8") as f:
+                return f.read()
+    except OSError:
+        pass
+    return ""
 
 
 def unity_check(proj, env):

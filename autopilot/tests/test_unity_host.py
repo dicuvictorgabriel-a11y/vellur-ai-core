@@ -48,7 +48,20 @@ if a[0] == "record-video":
         p.write_bytes(b"\0\0\0\x18ftypmp42" + b"\0" * int(os.environ.get("ULOOP_VIDEO_BYTES", "64")))
         print(json.dumps({"OutputPath": str(p.resolve())}))
     sys.exit(0)
-if a[0] in ("launch", "control-play-mode", "get-logs", "run-tests"): print(json.dumps({"ok": True})); sys.exit(0)
+if a[0] == "run-tests" and os.environ.get("ULOOP_PLAYTEST"):
+    mode = a[a.index("--test-mode") + 1]
+    out = pathlib.Path("Library/NovaPlaytest"); (out / "shots").mkdir(parents=True, exist_ok=True)
+    if mode == "PlayMode":     # what the NOVA kit writes while the PlayMode tests run
+        (out / "metrics.json").write_text(json.dumps({"version": 1, "metrics": {"frame_ms.p95": 14.2, "physics.nan": 0,
+                                                       "combat.hitstop_ms.p50": 80, "shot.arena.black": 0.1}}))
+        (out / "shots" / "arena.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"arena")
+        (out / "shots" / "Bad Name.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    fail = os.environ.get("ULOOP_PLAYTEST") == "fail" and mode == "PlayMode"
+    print(json.dumps({"Success": not fail, "Status": "Failed" if fail else "Passed", "TestCount": 3, "PassedCount": 2 if fail else 3,
+                      "FailedCount": 1 if fail else 0, "FailedTests": [{"FullName": "Impact.Tests.Combat.HitStop", "Message": "Expected 80 but was 0",
+                      "File": "Assets/Tests/PlayMode/CombatTests.cs", "Line": 42}] if fail else []}))
+    sys.exit(1 if fail else 0)
+if a[0] in ("launch", "control-play-mode", "get-logs", "run-tests", "clear-console"): print(json.dumps({"ok": True})); sys.exit(0)
 print("unknown", file=sys.stderr); sys.exit(2)
 """
 
@@ -397,3 +410,36 @@ def test_start_game_opens_unity_on_the_scene_and_plays_then_close_asks_unity_to_
     assert ["control-play-mode", "--action", "Stop"] in [c["args"] for c in uloop_calls(tmp)]
     monkeypatch.setenv("UNITY_ASKS_TO_SAVE", "0")
     assert h.run("unity_close", p) == {"ok": True, "detail": "Unity closed"} and not alive.exists()
+
+
+def test_agent_playtest_runs_the_approved_commit_s_tests_and_returns_metrics_and_captures(pc, monkeypatch):
+    h, origin, work, tmp = pc
+    p = {"repo": "o/game", "branch": "main"}
+    h.run("unity_checkout", p)
+    d = h.checkout("o/game")
+    (work / "Assets" / "Scripts" / "Boat.cs").write_text("class Boat { float hitstop = 0.08f; }\n")
+    git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "agent change")
+    sha = git(work, "rev-parse", "HEAD")
+    git(work, "push", "-q", str(origin), "HEAD:refs/heads/nova-dev/task-9")
+    job = {**p, "ref": "nova-dev/task-9", "sha": sha}
+    assert "bad test filter" in h.run("unity_playtest", {**job, "filter_type": "regex", "filter": "x; rm -rf /"})["detail"]
+    old = d / "Library" / "NovaPlaytest" / "shots"
+    old.mkdir(parents=True)
+    (old / "stale.png").write_bytes(b"\x89PNG\r\n\x1a\nold")                     # never reported as this run's
+    monkeypatch.setenv("ULOOP_PLAYTEST", "ok")
+    r = h.run("unity_playtest", {**job, "filter_type": "regex", "filter": "^Impact\\.Tests\\.", "modes": ["EditMode", "PlayMode"]})
+    assert r["ok"] and git(d, "rev-parse", "HEAD") == sha and "EditMode 3/3, PlayMode 3/3" in r["detail"]
+    assert r["metrics"]["metrics"]["combat.hitstop_ms.p50"] == 80
+    assert [s["name"] for s in r["shots"]] == ["arena"]                            # bad names and stale files dropped
+    calls = [c["args"] for c in uloop_calls(tmp) if c["args"][0] == "run-tests"]
+    assert calls[-1][:3] == ["run-tests", "--test-mode", "PlayMode"] and "--filter-value" in calls[-1]
+    assert calls[-1][calls[-1].index("--filter-value") + 1] == "^Impact\\.Tests\\."
+    monkeypatch.setenv("ULOOP_PLAYTEST", "fail")
+    r = h.run("unity_playtest", {**job, "modes": ["PlayMode"]})
+    assert not r["ok"] and r["unity"]["tests"]["PlayMode"]["Failed"][0]["line"] == 42
+    (d / "Assets" / "Scripts" / "Boat.cs").write_text("BROKEN")                     # owner's unsaved edit: refused
+    assert "unsaved" in h.run("unity_playtest", job)["detail"]
+    git(d, "checkout", "--", ".")
+    (d / "Library" / "NovaLive").mkdir(parents=True, exist_ok=True)
+    (d / "Library" / "NovaLive" / "state.json").write_text("{}")                    # the owner plays: never interrupted
+    assert h.run("unity_playtest", job)["playing"]

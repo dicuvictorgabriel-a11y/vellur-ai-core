@@ -221,3 +221,21 @@ def test_design_detector_missing_is_reported_not_crashed(rn, tmp_path, monkeypat
     monkeypatch.setattr(rn.shutil, "which", lambda name: None)
     out = rn.design_facts(str(tmp_path), {}, ["index.html"])
     assert out == {"ran": False, "reason": "the design detector (impeccable) is not installed in the agent image"}
+
+
+def test_unity_game_requests_get_the_playtest_and_topic_skills_and_godot_ones_do_not():
+    from app.agent import playtest_vision_note
+    brawler = wf.classify(req("Unity 6 physics brawler: active ragdoll fighters, melee combat with hit-stop, breakable "
+                              "props and premium lighting.", "xbox"))
+    assert brawler["class"] == "xbox_game"
+    for s in ("nova-unity-game", "nova-unity-playtest", "nova-unity-ragdoll", "nova-unity-combat", "nova-unity-sandbox",
+              "nova-unity-look"):
+        assert s in brawler["skills"], s
+    assert "nova-game-feel" not in brawler["skills"]          # Godot-only library
+    godot = wf.classify(req("A first-person shooter with enemies, combat and footstep audio.", "xbox"))
+    assert "nova-game-feel" in godot["skills"]
+    assert not [s for s in godot["skills"] if s.startswith("nova-unity")]   # topic skills need Unity in the request
+    menu = wf.classify(req("A Unity 6 main menu with a settings screen.", "xbox"))
+    assert "nova-unity-playtest" in menu["skills"] and "nova-unity-ragdoll" not in menu["skills"]
+    assert "read tool" in playtest_vision_note(True) and "advisory" in playtest_vision_note(True)
+    assert "does not accept images" in playtest_vision_note(False)

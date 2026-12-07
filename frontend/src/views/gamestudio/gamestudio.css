@@ -116,3 +116,4 @@
   .gs-dir { padding: 10px; }
   .gs-dir-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+.gs-dir-shot { width: 120px; height: auto; border-radius: 6px; border: 1px solid var(--cds-border-subtle); }

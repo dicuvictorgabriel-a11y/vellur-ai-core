@@ -541,6 +541,16 @@ class GitHub:
         return r.json()["html_url"]
 
 
+
+def playtest_vision_note(vision: bool) -> str:
+    """One line telling a Unity game agent whether it can look at its own playtest captures (docs/GAME-STUDIO.md)."""
+    if vision:
+        return ("Vision: your model accepts images. After `nova-director playtest` or `nova-director capture`, open the "
+                "PNGs in .nova/playtest/ and .nova/director/ with the read tool and compare them with the request "
+                "(framing, readability, lighting, no pink/black frames). Your look is advisory, never acceptance.")
+    return ("Vision: your model does not accept images. Judge captures by their numbers (shot.*.black/white/magenta/"
+            "contrast/frozen in the playtest output) and leave the visual judgement to the owner; do not claim you saw them.")
+
 class AgentManager:
     def __init__(self, ctrl: Controller, router: Router, runner_transport=None, github_transport=None,
                  poll_seconds: float = 3.0):
@@ -861,6 +871,8 @@ class AgentManager:
             text += "\n" + engine_registry.prompt_summary(self.db)
             row = self.db.one("SELECT prompt FROM tasks WHERE id=?", (tid,)) or {}
             text += "\n" + gamecraft.prompt_section(row.get("prompt") or "", self.knowledge)   # catalog + lessons
+            if "nova-unity-playtest" in w.get("skills", []):
+                text += "\n" + playtest_vision_note(self._can_see((self.task(tid) or {}).get("model") or ""))
         return text
 
     async def _verify(self, tid: int, run: int, report: dict) -> None:

@@ -270,3 +270,117 @@ async def test_start_game_and_close_unity_are_one_button_each(studio):  # noqa: 
     assert view["control"]["ok"] is False and "did not start" in view["control"]["detail"]
     job = (await client.post(f"{U}/projects/{pid}/director/close", headers=WRITE)).json()
     assert ctrl.db.one("SELECT action FROM xbox_jobs WHERE id=?", (job["id"],))["action"] == "unity_close"
+
+
+READY16 = {**READY14, "version": "1.6.0"}
+
+
+async def test_agent_playtest_in_the_owner_s_editor_returns_tests_metrics_and_captures(studio, monkeypatch):  # noqa: F811
+    ctrl, mgr, gh, runner, client, svc = studio
+    pid = await project(client)
+    relay = await ready_host(client)
+    link_task(ctrl, pid, 61)
+
+    async def files(tid):
+        return [{"path": "Assets/Game/Combat.cs", "content_b64": "Ly8gbmV3"}], None
+    monkeypatch.setattr(mgr, "task_files", files)
+    body = {"task_id": 61, "filter": "^Impact\\.Tests\\.", "modes": ["PlayMode"]}
+    assert (await client.post("/autopilot/api/agent/director/playtest", json=body)).status_code == 401
+    assert (await client.post("/autopilot/api/agent/director/playtest", headers=RUNNER, json=body)).status_code == 403
+    await client.put(f"{U}/projects/{pid}/director", headers=WRITE, json={"agent": True})
+    r = await client.post("/autopilot/api/agent/director/playtest", headers=RUNNER, json=body)
+    assert r.status_code == 409 and "new home relay" in r.json()["message"]               # relay 1.4: too old
+    await client.post("/autopilot/api/xbox/relay/poll", headers=relay, json=READY16)
+    assert "nova-director playtest" in svc.request_prompt(pid, "make the punch feel heavier")
+    bad = await client.post("/autopilot/api/agent/director/playtest", headers=RUNNER, json={**body, "filter": "a;`rm`"})
+    assert bad.status_code == 400
+    job = (await client.post("/autopilot/api/agent/director/playtest", headers=RUNNER, json=body)).json()
+    row = json.loads(ctrl.db.one("SELECT params FROM xbox_jobs WHERE id=?", (job["id"],))["params"])
+    assert job["action"] == "unity_playtest" and row["by"] == "playtest" and row["filter_type"] == "regex"
+    assert row["modes"] == ["PlayMode"] and row["ref"] == "nova-dev/task-61"
+    polled = (await client.post("/autopilot/api/xbox/relay/poll", headers=relay, json=READY16)).json()["jobs"][0]
+    await finish_job(client, relay, polled["id"], {
+        "ok": True, "detail": "tested on this PC: PlayMode 3/3", "log": "",
+        "unity": {"tests": {"PlayMode": {"Status": "Passed", "TestCount": 3, "PassedCount": 3, "Failed": []}}},
+        "metrics": {"version": 1, "metrics": {"frame_ms.p95": 14.5, "combat.hitstop_ms.p50": 80, "bad key!": 1, "x": "text"}},
+        "shots": [{"name": "arena", "png": base64.b64encode(PNG).decode()}, {"name": "../evil", "png": base64.b64encode(PNG).decode()},
+                  {"name": "fake", "png": base64.b64encode(b"GIF89a").decode()}]})
+    st = (await client.get(f"/autopilot/api/agent/director/jobs/{job['id']}?task_id=61", headers=RUNNER)).json()
+    assert st["metrics"] == {"frame_ms.p95": 14.5, "combat.hitstop_ms.p50": 80.0} and st["shots"] == ["arena"]
+    assert st["unity"]["tests"]["PlayMode"]["PassedCount"] == 3
+    shot = await client.get(f"/autopilot/api/agent/director/jobs/{job['id']}/shot/arena?task_id=61", headers=RUNNER)
+    assert shot.status_code == 200 and shot.content == PNG
+    assert (await client.get(f"/autopilot/api/xbox/jobs/{job['id']}/shot/arena", headers=ADMIN)).content == PNG
+    assert (await client.get(f"/autopilot/api/xbox/jobs/{job['id']}/shot/..%2Fevil", headers=ADMIN)).status_code == 404
+    view = (await client.get(f"{U}/projects/{pid}/director", headers=ADMIN)).json()
+    assert view["playtests"][0]["shots"] == ["arena"] and view["playtests"][0]["by"] == "playtest"
+    for _ in range(12):
+        ctrl.db.x("INSERT INTO xbox_jobs(build_id,action,status,created,params) VALUES(NULL,'unity_playtest','done',?,?)",
+                  (time.time(), json.dumps({"project_id": pid, "task_id": 61, "by": "playtest"})))
+    assert (await client.post("/autopilot/api/agent/director/playtest", headers=RUNNER, json=body)).status_code == 429
+
+
+async def test_nova_verification_playtests_on_the_pc_and_judges_the_game_targets(studio, monkeypatch):  # noqa: F811
+    import asyncio
+    from app import quality
+    ctrl, mgr, gh, runner, client, svc = studio
+    pid = await project(client)
+    relay = await ready_host(client, READY16)
+    link_task(ctrl, pid, 62)
+
+    async def files(tid):
+        return [{"path": "Assets/Game/Combat.cs", "content_b64": "Ly8gbmV3"}], None
+    monkeypatch.setattr(mgr, "task_files", files)
+    monkeypatch.setattr(mgr.unity, "POLL_S", 0.05)
+    targets = json.dumps({"targets": {"combat.hitstop_ms.p50": {"min": 50, "max": 120}, "frame_ms.p95": {"max": 16.7},
+                                      "npc.stuck": {"max": 0}}, "playtest": {"modes": ["PlayMode"]}})
+    xf = {"unity_check": {"ran": True, "ok": True}, "game_targets": targets}
+    pc = await mgr.unity.pc_verify(62, xf)
+    assert pc == {"ran": False, "required": True, "reason": pc["reason"]} and "not allowed" in pc["reason"]
+    assert quality._pc_checks(pc)[0]["status"] == "unavailable"                      # declared targets: never a pass
+    assert quality._pc_checks({**pc, "required": False})[0]["status"] == "skipped"
+    await client.put(f"{U}/projects/{pid}/director", headers=WRITE, json={"agent": True})
+
+    async def pc_answers(metrics, ok=True, failed=()):
+        for _ in range(200):
+            jobs = (await client.post("/autopilot/api/xbox/relay/poll", headers=relay, json=READY16)).json()["jobs"]
+            if jobs:
+                await finish_job(client, relay, jobs[0]["id"], {"ok": ok, "detail": "PlayMode 2/3" if failed else "PlayMode 3/3",
+                    "unity": {"tests": {"PlayMode": {"Status": "Failed" if failed else "Passed", "TestCount": 3,
+                                                     "PassedCount": 3 - len(failed), "Failed": list(failed)}}},
+                    "metrics": {"metrics": metrics}, "log": "NullReferenceException at Combat.cs:12" if failed else ""})
+                return jobs[0]
+            await asyncio.sleep(0.02)
+    t = asyncio.create_task(pc_answers({"combat.hitstop_ms.p50": 30, "frame_ms.p95": 12.0, "physics.nan": 2}))
+    pc = await mgr.unity.pc_verify(62, xf)
+    job = await t
+    assert job["action"] == "unity_playtest" and pc["ran"] and pc["required"]
+    checks = {c["id"]: c for c in quality._pc_checks(pc)}
+    assert checks["pc_playtest"]["status"] == "passed"
+    assert checks["game_targets"]["status"] == "failed"
+    det = checks["game_targets"]["detail"]
+    assert "combat.hitstop_ms.p50 = 30" in det and "physics.nan = 2" in det and "npc.stuck" in det and "frame_ms" not in det
+    t = asyncio.create_task(pc_answers({"combat.hitstop_ms.p50": 80, "frame_ms.p95": 12.0, "npc.stuck": 0}, ok=False,
+                                       failed=[{"name": "Impact.Tests.Ragdoll.GetsUp", "message": "stuck 6 s"}]))
+    pc = await mgr.unity.pc_verify(62, xf)
+    await t
+    checks = {c["id"]: c for c in quality._pc_checks(pc)}
+    assert checks["pc_playtest"]["status"] == "failed" and "GetsUp" in checks["pc_playtest"]["detail"]
+    assert checks["game_targets"]["status"] == "passed"
+
+
+def test_the_agent_s_target_check_agrees_with_nova_s():
+    import importlib.machinery
+    import importlib.util
+    from pathlib import Path
+    from app import gametargets
+    path = Path(__file__).resolve().parents[2] / "agent" / "nova-director"
+    loader = importlib.machinery.SourceFileLoader("nova_director", str(path))
+    spec = importlib.util.spec_from_loader("nova_director", loader)
+    cli = importlib.util.module_from_spec(spec)
+    loader.exec_module(cli)
+    assert cli.DEFAULTS == gametargets.DEFAULTS
+    doc = {"targets": {"a.p95": {"max": 10}, "b": {"min": 1}, "c": {"min": 0, "max": 1}, "shot.*.black": {"max": 0.5}}}
+    t = gametargets.load(json.dumps(doc))["targets"]
+    for m in ({"a.p95": 11, "b": 0, "shot.x.black": 0.6, "physics.nan": None}, {"a.p95": 3, "b": 4, "c": 0.5}, {}):
+        assert cli.evaluate(m, t) == gametargets.evaluate(m, t)

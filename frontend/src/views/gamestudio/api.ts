@@ -195,8 +195,12 @@ export interface DirectorTask { id: number; title: string; state: string; runnin
 export interface DirectorView {
   settings: DirectorSettings; host: HostStatus; checkout: { present?: boolean; editor?: string; playing?: boolean; link?: boolean }; scenes: string[];
   tasks: DirectorTask[]; timeline: TimelineEntry[]; notes: DirectorNote[]; live: LiveEntry[];
+  playtests?: Playtest[];
   control: { id: number; action: string; status: string; ok: boolean | null; detail: string; created: number } | null;
 }
+export interface Playtest { job: number; status: string; ok: boolean | null; detail: string; task_id?: number; by: string;
+  created: number; shots: string[]; metrics: number; failed: number }
+export const shotUrl = (job: number, name: string) => `/autopilot/api/xbox/jobs/${job}/shot/${encodeURIComponent(name)}`;
 export interface LiveChange { id: string; key: string; object?: string; label?: string; before: unknown; after: unknown; ok: boolean; error: string }
 export interface LiveEntry { at: number; text: string; say: string; changes: LiveChange[]; kept: boolean; undone?: boolean }
 export const captureUrl = (job: number, view: View) => `/autopilot/api/xbox/jobs/${job}/capture/${view}`;

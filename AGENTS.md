@@ -407,6 +407,12 @@ what works and what is broken, and the acceptance checklist. Precision Studio wa
   restricted to indexed tunables, values validated/clamped; Keep → `studio.apply`, Undo → previous values.
   Owner controls: Start game (`unity_start`), Stop, Close Unity (`unity_close`: graceful taskkill of the verified
   Unity.exe pid only, never /F). Keep these three as the primary buttons; technical host actions stay folded.
+- Agent playtests (relay 1.6.0, docs/GAME-STUDIO.md "Agent playtests"): `nova-director playtest` → `unity_playtest`
+  on the approved `nova-dev/task-<id>` commit only (owner switch "Autonomous mode", 12/hour, never while playing).
+  Kit NovaMetrics/NovaPlaytest/NovaBot; targets `nova-game.json` (`app/gametargets.py`, identical copy in
+  nova-director). NOVA's gate judges only its own PC playtest (`pc_playtest`, `game_targets`); missing PC with declared
+  targets is `unverified`. Skills `nova-unity-playtest/-ragdoll/-combat/-sandbox/-look`; captures seen by a vision
+  model are advisory.
 - Native-first (2026-12-07): the primary editing route is the real Unity Editor on the owner's PC (`app/devhost.py` +
   relay module `static/xbox-relay/nova_unity_host.py`, Unity CLI Loop, Sunshine/Moonlight); WebGL is an optional export.
   Fixed actions only, fail closed (owner authorisation + `unity-setup` + non-admin), agent changes only as approved

@@ -58,6 +58,153 @@
           ]
         },
         {
+          "skill": "nova-unity-playtest",
+          "why": "a Unity game: prove changes with playtests in the owner's real Editor (NovaBot, NovaPlaytest, NovaMetrics, nova-game.json)",
+          "keywords": [
+            "unity",
+            "unity6",
+            "unity 6",
+            "nova-unity",
+            "c#",
+            "csharp"
+          ]
+        },
+        {
+          "skill": "nova-unity-ragdoll",
+          "why": "Unity physics characters: active ragdoll, balance, knockdown, get-up",
+          "requires": [
+            "unity",
+            "unity6",
+            "unity 6",
+            "nova-unity",
+            "c#",
+            "csharp"
+          ],
+          "keywords": [
+            "ragdoll",
+            "active ragdoll",
+            "physics character",
+            "physical character",
+            "physics-based character",
+            "knockdown",
+            "knock down",
+            "get up",
+            "get-up",
+            "balance",
+            "stagger",
+            "euphoria",
+            "puppet",
+            "wobbly",
+            "gang beasts",
+            "totally accurate"
+          ]
+        },
+        {
+          "skill": "nova-unity-combat",
+          "why": "Unity melee, weapons and impacts: hit-stop, impulses, rumble, camera shake",
+          "requires": [
+            "unity",
+            "unity6",
+            "unity 6",
+            "nova-unity",
+            "c#",
+            "csharp"
+          ],
+          "keywords": [
+            "combat",
+            "melee",
+            "punch",
+            "kick",
+            "fight",
+            "fighting",
+            "brawl",
+            "brawler",
+            "sword",
+            "weapon",
+            "weapons",
+            "hit",
+            "hits",
+            "hit-stop",
+            "hitstop",
+            "impact",
+            "damage",
+            "attack",
+            "beat 'em up",
+            "haptics",
+            "rumble"
+          ]
+        },
+        {
+          "skill": "nova-unity-sandbox",
+          "why": "Unity sandbox systems: grab/throw, fracture, NPCs and navigation, spawn menu, slow motion",
+          "requires": [
+            "unity",
+            "unity6",
+            "unity 6",
+            "nova-unity",
+            "c#",
+            "csharp"
+          ],
+          "keywords": [
+            "sandbox",
+            "grab",
+            "throw",
+            "pick up",
+            "carry",
+            "fracture",
+            "destruction",
+            "destructible",
+            "breakable",
+            "break",
+            "shatter",
+            "npc",
+            "npcs",
+            "enemy",
+            "enemies",
+            "ai",
+            "navmesh",
+            "spawn",
+            "spawn menu",
+            "slow motion",
+            "slow-mo",
+            "slowmo",
+            "bullet time"
+          ]
+        },
+        {
+          "skill": "nova-unity-look",
+          "why": "Unity visuals and sound on a TV: lighting, materials, post-processing, camera, audio mix",
+          "requires": [
+            "unity",
+            "unity6",
+            "unity 6",
+            "nova-unity",
+            "c#",
+            "csharp"
+          ],
+          "keywords": [
+            "premium",
+            "aaa",
+            "beautiful",
+            "realistic",
+            "graphics",
+            "visual",
+            "visuals",
+            "lighting",
+            "shadows",
+            "post-processing",
+            "post processing",
+            "bloom",
+            "urp",
+            "cinematic",
+            "art direction",
+            "polish",
+            "look",
+            "atmosphere",
+            "camera"
+          ]
+        },
+        {
           "skill": "nova-game-feel",
           "why": "movement, cameras, combat, vehicles or sound: runtime integrity first, then feel and audio",
           "keywords": [
@@ -99,6 +246,14 @@
             "feel",
             "floor",
             "fall"
+          ],
+          "unless": [
+            "unity",
+            "unity6",
+            "unity 6",
+            "nova-unity",
+            "c#",
+            "csharp"
           ]
         }
       ],

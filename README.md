@@ -128,6 +128,12 @@ recompilare. La Stop, Unity le uită: apasă **Keep** ca să le păstrezi (apoi 
 Merge pentru valori (viteză, lumini, culori, cameră), nu pentru logică nouă; aia rămâne la agent. Ai nevoie de releul
 1.5.0 și de kitul NOVA în proiectul Unity.
 
+**Agentul își testează singur jocul pe laptop (mod autonom):** în Live Director bifezi **Autonomous mode…**. Din acel
+moment agentul poate, cât lucrează: să compileze schimbarea lui în Unity-ul tău, să ruleze testele de joc (un
+controller Xbox virtual apasă butoane, se fac capturi, se măsoară FPS-ul, fizica, timpii de lovitură etc.) și să
+repare până trec țintele din `nova-game.json`. Nu te întrerupe niciodată cât te joci și face cel mult 12 teste pe oră.
+La final NOVA rulează singur aceleași teste și decide el dacă e gata. Ai nevoie de releul **1.6.0**.
+
 NOVA poate face pe PC doar acțiunile de mai sus, în folderul ales. Nu poate rula alte comenzi, nu vede alte fișiere și
 nu primește parolele tale. Dezactivare: `... unity-setup --off`.
 

@@ -5,8 +5,15 @@ usage:
   nova-director capture [--wait SECONDS]   compile your current change on the owner's PC, play it, capture the Game
                                            and Scene views; prints compile errors and saves PNGs in .nova/director/
   nova-director notes                      the owner's new directions (with the capture each one is pinned on)
+  nova-director playtest [--regex R | --class C] [--modes PlayMode[,EditMode]] [--wait SECONDS]
+                                           compile your change in the owner's REAL Unity Editor and run its tests there;
+                                           prints failures, Console errors, NovaMetrics against nova-game.json, and saves
+                                           the game's own captures (NovaPlaytest.Capture) in .nova/playtest/
+  nova-director shots JOB                  download the captures of a playtest job (e.g. NOVA's verification)
 
-Only for Game Studio projects where the owner switched on "Let the agent capture" (Game Studio → Live Director).
+Only for Game Studio projects where the owner switched on "Let the agent capture and test" (Game Studio → Live
+Director). Playtests: at most 12 per hour; batch changes, then test. Open the saved PNGs with the read tool when your
+model can see images; the numbers in .nova/playtest/last.json are the facts NOVA's verification also uses.
 NOVA pushes your current change set (protected paths refused) to the owner's development host; nothing else on their
 PC is reachable. At most a few captures per hour: batch your changes first. Open the PNGs to compare the rendered game
 with what you intended. A capture is a look at the game, never proof that the work is finished.
@@ -86,6 +93,144 @@ def capture(task, wait):
     return 0 if job.get("ok") else 2
 
 
+# A copy of autopilot/app/gametargets.py (tested to agree): nova-game.json targets against NovaMetrics.
+DEFAULTS = {"console.exceptions": {"max": 0}, "physics.nan": {"max": 0}, "physics.fast": {"max": 0},
+            "shot.*.black": {"max": 0.95}, "shot.*.white": {"max": 0.95}, "shot.*.magenta": {"max": 0.01},
+            "shot.*.frozen": {"max": 0}}
+
+
+def load_targets(path="nova-game.json"):
+    try:
+        doc = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        doc = {}
+    doc = doc if isinstance(doc, dict) else {}
+    targets = dict(DEFAULTS)
+    for k, v in (doc.get("targets") or {}).items() if isinstance(doc.get("targets"), dict) else []:
+        if isinstance(v, dict):
+            t = {b: float(v[b]) for b in ("min", "max") if isinstance(v.get(b), (int, float)) and not isinstance(v.get(b), bool)}
+            if t:
+                targets[str(k)] = t
+    return targets, (doc.get("playtest") if isinstance(doc.get("playtest"), dict) else {})
+
+
+def evaluate(metrics, targets):
+    import fnmatch
+    metrics = metrics or {}
+    out = []
+    for key, lim in sorted(targets.items()):
+        keys = sorted(k for k in metrics if fnmatch.fnmatchcase(k, key)) if "*" in key else [key]
+        if "*" in key and not keys:
+            continue
+        for k in keys:
+            v = metrics.get(k)
+            if k not in metrics:
+                if key not in DEFAULTS:
+                    out.append({"key": k, "value": None, **lim, "state": "missing"})
+                continue
+            if v is None:
+                out.append({"key": k, "value": None, **lim, "state": "failed"})
+                continue
+            bad = ("min" in lim and v < lim["min"]) or ("max" in lim and v > lim["max"])
+            out.append({"key": k, "value": v, **lim, "state": "failed" if bad else "ok"})
+    return out
+
+
+def save_shot(task, jid, name, out):
+    code, data = request(f"/jobs/{jid}/shot/{name}?task_id={task}", raw=True)
+    if code != 200 or data[:8] != b"\x89PNG\r\n\x1a\n":
+        return None
+    out.mkdir(parents=True, exist_ok=True)
+    p = out / f"job{jid}-{name}.png"
+    p.write_bytes(data)
+    return p
+
+
+def wait_job(task, jid, wait):
+    deadline = time.time() + wait
+    while time.time() < deadline:
+        code, job = request(f"/jobs/{jid}?task_id={task}")
+        if code == 200 and job.get("status") in ("done", "failed", "expired"):
+            return job
+        time.sleep(5)
+    return None
+
+
+def report(task, job):
+    print(job.get("detail") or job.get("status"))
+    u = job.get("unity") or {}
+    for m in u.get("messages") or []:
+        if m.get("severity") == "error":
+            print(f"  compile error {m.get('file') or '?'}:{m.get('line') or '?'} {m.get('message')}")
+    for mode, t in (u.get("tests") or {}).items():
+        print(f"  {mode}: {t.get('Status')} {t.get('PassedCount', 0)}/{t.get('TestCount', 0)} passed"
+              + (f" — {t.get('Message')}" if t.get("Message") else ""))
+        for f in t.get("Failed") or []:
+            print(f"    FAIL {f.get('name')}: {f.get('message')}" + (f" ({f.get('file')}:{f.get('line')})" if f.get("file") else ""))
+    if (job.get("log") or "").strip():
+        print("  Console errors (newest):")
+        for line in job["log"].strip().splitlines()[-12:]:
+            print("    " + line[:240])
+    targets, _ = load_targets()
+    rows = evaluate(job.get("metrics"), targets) if isinstance(job.get("metrics"), dict) else []
+    if job.get("metrics") is None:
+        print("  no NovaMetrics: call NovaPlaytest.Begin(\"name\") / yield NovaPlaytest.Finish() in your PlayMode tests")
+    for r in rows:
+        mark = "ok  " if r["state"] == "ok" else r["state"].upper()
+        rng = " ".join(f"{b} {r[b]:g}" for b in ("min", "max") if b in r)
+        print(f"  {mark} {r['key']} = {'—' if r['value'] is None else round(r['value'], 3)} ({rng})")
+    out = Path(".nova/playtest")
+    saved = [p for p in (save_shot(task, job["id"], n, out) for n in job.get("shots") or []) if p]
+    for p in saved:
+        print(f"  saved {p}")
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "last.json").write_text(json.dumps({"job": job.get("id"), "ok": job.get("ok"), "detail": job.get("detail"),
+                                               "tests": u.get("tests"), "metrics": job.get("metrics"), "targets": rows,
+                                               "shots": [str(p) for p in saved]}, indent=1))
+    bad = [r for r in rows if r["state"] != "ok"]
+    return 0 if job.get("ok") and not bad else 2
+
+
+def playtest(task, argv):
+    _, pt = load_targets()
+    body = {"task_id": int(task)}
+    for flag, kind in (("--regex", "regex"), ("--class", "class")):
+        if flag in argv:
+            try:
+                body.update(filter_type=kind, filter=argv[argv.index(flag) + 1])
+            except IndexError:
+                return fail(f"{flag} needs a value", 2)
+    if "filter_type" not in body and pt.get("filter_type"):
+        body.update(filter_type=pt.get("filter_type"), filter=pt.get("filter") or "")
+    modes = argv[argv.index("--modes") + 1].split(",") if "--modes" in argv and argv.index("--modes") + 1 < len(argv) else pt.get("modes")
+    if modes:
+        body["modes"] = modes
+    if pt.get("timeout"):
+        body["timeout"] = pt["timeout"]
+    wait = 1800
+    if "--wait" in argv:
+        try:
+            wait = max(60, min(3600, int(argv[argv.index("--wait") + 1])))
+        except (IndexError, ValueError):
+            return fail("--wait needs a number of seconds", 2)
+    code, job = request("/playtest", body)
+    if code != 200:
+        return fail(job.get("message") or f"playtest refused ({code})")
+    print(f"playtest job {job['id']}: the owner's PC compiles and runs your tests in the real Unity Editor…", flush=True)
+    done = wait_job(task, job["id"], wait)
+    if not done:
+        print(f"still running after {wait} s. Check later with `nova-director shots {job['id']}`.")
+        return 3
+    return report(task, done)
+
+
+def shots(task, jid):
+    code, job = request(f"/jobs/{jid}?task_id={task}")
+    if code != 200:
+        return fail(job.get("message") or f"no such job ({code})")
+    return report(task, job)
+
+
 def notes(task):
     code, res = request(f"/notes?task_id={task}")
     if code != 200:
@@ -124,7 +269,11 @@ def main(argv):
         return capture(task, wait)
     if argv[0] == "notes":
         return notes(task)
-    return fail(f"unknown command {argv[0]} (capture | notes)", 2)
+    if argv[0] == "playtest":
+        return playtest(task, argv[1:])
+    if argv[0] == "shots" and len(argv) > 1 and argv[1].isdigit():
+        return shots(task, argv[1])
+    return fail(f"unknown command {argv[0]} (capture | notes | playtest | shots JOB)", 2)
 
 
 if __name__ == "__main__":

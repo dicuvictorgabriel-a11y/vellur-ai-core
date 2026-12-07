@@ -430,6 +430,66 @@ class UnityCI:
 
     # ── facts for the quality gate and for app/xbox.py ────────────────────────────────────────────────────────────
     async def facts(self, tid: int, xf: dict, mode: str) -> dict:
+        """Runner facts + the CI run, and (verification of a Game Studio game) NOVA's own playtest in the owner's real
+        Unity Editor, both at the same time."""
+        if mode != "web":
+            return await self._facts_ci(tid, xf, mode)
+        pc = asyncio.create_task(self.pc_verify(tid, dict(xf or {})))
+        try:
+            out = await self._facts_ci(tid, xf, mode)
+        finally:
+            try:
+                got = await pc
+            except Exception as e:  # noqa: BLE001 — the PC part never breaks verification
+                got = {"ran": False, "required": False, "reason": f"{e.__class__.__name__}: {str(e)[:200]}"}
+        if got is not None:
+            out["pc"] = got
+        return out
+
+    async def pc_verify(self, tid: int, xf: dict) -> Optional[dict]:
+        """NOVA's playtest on the owner's PC (docs/GAME-STUDIO.md, "Agent playtests"): the task's commit compiled and
+        tested in the real Editor; NovaMetrics checked against nova-game.json. Only for tasks of a Game Studio project
+        whose owner allowed agent tests; None when it does not apply."""
+        from .director import playtest_params
+        from .gamestudio import StudioError
+        from .gametargets import evaluate, load
+        d = getattr(getattr(self.agent, "studio", None), "director", None)
+        pid = d.project_of(tid) if d else None
+        if not pid:
+            return None
+        g = load(xf.get("game_targets") or "")
+
+        def no(reason: str) -> dict:
+            return {"ran": False, "required": g["declared"], "reason": reason}
+        chk = xf.get("unity_check") or {}
+        if chk.get("ran") and not chk.get("ok"):
+            return no("NOVA's static Unity check failed: fix those problems first")
+        s = d.settings(pid)
+        if not (s.get("agent") or s.get("auto")):
+            return no("the owner has not allowed agent tests on their PC (Game Studio → Live Director settings)")
+        try:
+            d._need_relay(d.host._need_ready(), (1, 6, 0), "NOVA's playtest on the PC")
+            end = time.time() + 600
+            while d._playing(pid):                  # never interrupt the owner's game
+                if time.time() > end:
+                    return no("the owner was playing the game for 10 minutes; NOVA did not interrupt")
+                await asyncio.sleep(self.POLL_S)
+            job = await d.host.try_task(pid, tid, by="verify", playtest=playtest_params(g["playtest"]))
+        except StudioError as e:
+            return no(e.message)
+        minutes = max(5, min(120, int(self.agent.ctrl.settings.get().get("agent_unity_pc_minutes", 30))))
+        done = await d._wait_job(job["id"], minutes * 60, interval=min(2.0, self.POLL_S))
+        if done.get("status") not in ("done", "failed"):
+            return no(f"the PC did not answer within {minutes} minutes (Unity busy, PC asleep or relay stopped)")
+        u = done.get("unity") or {}
+        metrics = done.get("metrics")
+        return {"ran": True, "required": g["declared"], "job": done["id"], "ok": done.get("ok") is True,
+                "detail": done.get("detail", ""), "tests": u.get("tests") or {},
+                "errors": [m for m in u.get("messages") or [] if m.get("severity") == "error"][:20],
+                "metrics": metrics, "targets": evaluate(metrics, g["targets"]) if isinstance(metrics, dict) else [],
+                "shots": done.get("shots") or [], "console": str(done.get("log") or "")[-2000:]}
+
+    async def _facts_ci(self, tid: int, xf: dict, mode: str) -> dict:
         """Runner facts for a unity6 game (static check) + one CI run → the `xbox` facts NOVA judges and ingests."""
         st = self.agent.ctrl.settings.get()
         xf = dict(xf or {})
