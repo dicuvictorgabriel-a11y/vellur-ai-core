@@ -376,6 +376,8 @@ def build_admin(ctrl: Controller, gateway_transport: httpx.AsyncBaseTransport | 
     app.state.tickets = register_tickets(app, agent, admin, admin_write)
     register_billing(app, router, admin)
     app.state.xbox = register_xbox(app, ctrl, agent, admin, admin_write)
+    from .gamestudio import register as register_gamestudio      # NOVA Game Studio (docs/GAME-STUDIO.md)
+    app.state.studio = register_gamestudio(app, ctrl, agent, app.state.tickets, admin, admin_write)
     register_studio3d(app, ctrl, router, agent, admin, admin_write)
     app.state.selfdev = register_selfdev(app, ctrl, admin, admin_write)
     register_efficiency(app, ctrl, admin, admin_write)

@@ -552,6 +552,7 @@ class AgentManager:
         self._jobs: dict[int, asyncio.Task] = {}
         self._closing = False
         self.xbox = None                          # app/xbox.py registers itself (native Xbox builds)
+        self.studio_guard = None                  # app/gamestudio.py: refuses changes to the owner's protected paths
         from .unity import UnityCI
         self.unity = UnityCI(self)                # Unity games: built by the project's GitHub Actions (docs/UNITY.md)
         self.activity: dict[int, list] = {}      # processes running right now in each task (from the runner)
@@ -1654,6 +1655,8 @@ class AgentManager:
         if not self.github_token():
             raise AgentError("github_auth", "save a GitHub token first (Agent → GitHub connection)")
         files, fetch = await self.task_files(tid)
+        if self.studio_guard:                     # NOVA Game Studio protection (docs/GAME-STUDIO.md)
+            self.studio_guard(tid, [f["path"] for f in files])
         gh = GitHub(self.github_token(), self.github_transport)
         branch = t["branch"] or f"vellur/task-{tid}"
         title = "VELLUR agent: " + " ".join(t["prompt"].split())[:70]

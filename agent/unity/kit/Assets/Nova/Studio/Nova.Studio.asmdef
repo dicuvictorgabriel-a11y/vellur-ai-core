@@ -1,0 +1,21 @@
+{
+    "name": "Nova.Studio",
+    "rootNamespace": "Nova.Studio",
+    "references": [
+        "Nova.Runtime",
+        "Unity.InputSystem",
+        "RuntimeInspector.Runtime",
+        "com.orkunmanap.runtime-transform-handles"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [
+        "WSA"
+    ],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

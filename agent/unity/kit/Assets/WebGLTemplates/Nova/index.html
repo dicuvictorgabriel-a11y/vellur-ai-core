@@ -5,7 +5,8 @@
 <meta name="viewport" content="width=device-width, height=device-height, initial-scale=1, user-scalable=no">
 <title>{{{ PRODUCT_NAME }}}</title>
 <!-- NOVA Live Game (docs/UNITY.md): this template is added by nova-unity. The workflow moves the Build/ files next to
-     this page (NOVA serves browser builds as flat files), so every URL below is a plain file name. nova-live.js adds
+     this page (NOVA serves browser builds as flat files plus Unity's StreamingAssets folder, which Addressables use),
+     so every URL below is a plain file name. nova-live.js adds
      the virtual controller, capture and the error/state bridge; data-engine tells it which engine it is talking to. -->
 <script src="nova-live.js" data-engine="unity"></script>
 <style>
@@ -24,6 +25,7 @@
       dataUrl: "{{{ DATA_FILENAME }}}",
       frameworkUrl: "{{{ FRAMEWORK_FILENAME }}}",
       codeUrl: "{{{ CODE_FILENAME }}}",
+      streamingAssetsUrl: "StreamingAssets",
 #if MEMORY_FILENAME
       memoryUrl: "{{{ MEMORY_FILENAME }}}",
 #endif

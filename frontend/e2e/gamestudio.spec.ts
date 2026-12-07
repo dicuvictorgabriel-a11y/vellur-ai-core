@@ -1,0 +1,116 @@
+import { expect, test, type Frame, type Page } from "@playwright/test";
+
+// NOVA Game Studio on the preview (dev/studio-demo stands in for a Unity WebGL build with NOVA's kit; the real bridge is
+// tested by the Unity starter's PlayMode tests in CI and the controller by autopilot/tests/test_gamestudio.py).
+// Checks the page wiring: open a project, start the preview, hierarchy, inspector edits applied in the game and
+// recorded, undo/redo replayed in the game, duplicate, protection, tap-to-select in the scene, phone layout.
+
+const game = (page: Page): Frame => {
+  const f = page.frames().find((x) => x.url().includes("/autopilot/live/"));
+  if (!f) throw new Error("game frame not found");
+  return f;
+};
+type Demo = { objs: Record<string, { name: string; active: boolean; t: { p: number[] }; props: Record<string, { value: number }> }>; editing: boolean; tool: string };
+const demo = (page: Page) => game(page).evaluate(() => {
+  const d = (window as unknown as { __studioDemo: Demo }).__studioDemo;
+  return { objs: JSON.parse(JSON.stringify(d.objs)) as Demo["objs"], editing: d.editing, tool: d.tool };
+});
+
+async function open(page: Page) {
+  await page.goto("/#/gamestudio");
+  await page.getByTestId("gs-projects").getByRole("button", { name: /Boat Attack \(demo\)/ }).click();
+  await expect(page.getByTestId("gs-workspace")).toBeVisible();
+  await page.getByTestId("gs-start").click();
+  await expect(page.getByTestId("gs-frame")).toHaveAttribute("sandbox", "allow-scripts allow-pointer-lock");
+  await expect(page.getByTestId("gs-hierarchy")).toContainText("Player", { timeout: 20_000 });
+}
+
+test("game studio: inspect, edit, undo/redo, duplicate, protection, tap to select", async ({ page }) => {
+  test.setTimeout(90_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open(page);
+  expect((await demo(page)).editing).toBe(true);
+
+  // Select from the hierarchy; the inspector shows the transform and the defined properties.
+  await page.getByTestId("gs-hierarchy").getByRole("button", { name: /^Player/ }).click();
+  const inspector = page.getByTestId("gs-inspector");
+  await expect(inspector).toContainText("Player");
+  await expect(inspector).toContainText("Acceleration");
+
+  // A transform edit is applied in the running game, then recorded (unsaved).
+  const px = inspector.getByRole("textbox", { name: "px" });
+  await px.fill("3");
+  await px.press("Enter");
+  await expect.poll(async () => (await demo(page)).objs["Main:/Player"].t.p[0]).toBe(3);
+  await expect(page.getByText(/unsaved edits/)).toBeVisible();
+
+  // Undo/redo come from the controller and are replayed in the game.
+  await page.getByTestId("gs-undo").click();
+  await expect.poll(async () => (await demo(page)).objs["Main:/Player"].t.p[0]).toBe(0);
+  await page.getByTestId("gs-redo").click();
+  await expect.poll(async () => (await demo(page)).objs["Main:/Player"].t.p[0]).toBe(3);
+
+  // A property edit is clamped by the game's definition and recorded with its category.
+  const acc = inspector.getByRole("textbox", { name: "Acceleration" });
+  await acc.fill("99");
+  await acc.press("Enter");
+  await expect.poll(async () => (await demo(page)).objs["Main:/Player"].props["PlayerBall.acceleration"].value).toBe(60);
+  await expect(acc).toHaveValue("60");
+
+  // Duplicate creates a studio: object; undo destroys it in the game.
+  await inspector.getByRole("button", { name: "Duplicate" }).click();
+  await expect(page.getByTestId("gs-hierarchy")).toContainText("Player (copy)");
+  await page.getByTestId("gs-undo").click();
+  await expect(page.getByTestId("gs-hierarchy")).not.toContainText("Player (copy)");
+  expect(Object.keys((await demo(page)).objs).some((k) => k.startsWith("studio:"))).toBe(false);
+
+  // History lists the edits.
+  await page.getByTestId("gs-tab-history").click();
+  await expect(page.getByTestId("gs-history")).toContainText("Moved Main:/Player");
+  await expect(page.getByTestId("gs-history")).toContainText("PlayerBall.acceleration");
+
+  // Protecting "character" refuses the edit and puts the game back.
+  await page.getByTestId("gs-tab-settings").click();
+  await page.getByRole("checkbox", { name: /Character/ }).check();
+  await page.getByRole("button", { name: "Save protection" }).click();
+  await expect(page.getByText("Protection saved.")).toBeVisible();
+  await page.getByTestId("gs-tab-scene").click();
+  await page.getByTestId("gs-hierarchy").getByRole("button", { name: /^Player/ }).click();
+  const acc2 = page.getByTestId("gs-inspector").getByRole("textbox", { name: "Acceleration" });
+  await acc2.fill("10");
+  await acc2.press("Enter");
+  await expect(page.getByRole("alert").filter({ hasText: /Protected/ })).toBeVisible();
+  await expect.poll(async () => (await demo(page)).objs["Main:/Player"].props["PlayerBall.acceleration"].value).toBe(60);
+
+  // Tool and mode buttons reach the game.
+  await page.getByRole("button", { name: "Rotate" }).click();
+  await expect.poll(async () => (await demo(page)).tool).toBe("rotate");
+  await page.getByRole("button", { name: "Play", exact: true }).click();
+  await expect.poll(async () => (await demo(page)).editing).toBe(false);
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  await expect.poll(async () => (await demo(page)).editing).toBe(true);
+
+  // A tap in the scene selects through the game's own picking (event from the frame).
+  const box = (await page.getByTestId("gs-frame").boundingBox())!;
+  await page.mouse.click(box.x + box.width * ((480 + 4 * 40) / 960), box.y + box.height * ((400 - 2 * 30) / 540));
+  await expect(page.getByTestId("gs-inspector")).toContainText("Dock");
+
+  // Saving needs GitHub, which the preview does not have: a clear error, nothing lost.
+  await page.getByTestId("gs-save").click();
+  await expect(page.getByRole("alert").filter({ hasText: /GitHub token/ })).toBeVisible();
+  await expect(page.getByText(/unsaved edits/)).toBeVisible();
+});
+
+test("game studio: phone layout puts the game first and the panels below", async ({ page }) => {
+  test.setTimeout(60_000);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await open(page);
+  const frame = (await page.getByTestId("gs-frame").boundingBox())!;
+  const panels = (await page.getByTestId("gs-tab-scene").boundingBox())!;
+  expect(frame.width).toBeGreaterThan(300);
+  expect(panels.y).toBeGreaterThan(frame.y + frame.height - 1);
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  expect(overflow).toBeLessThanOrEqual(1);
+  await page.getByTestId("gs-hierarchy").getByRole("button", { name: /^Sun/ }).click();
+  await expect(page.getByTestId("gs-inspector")).toContainText("Intensity");
+});

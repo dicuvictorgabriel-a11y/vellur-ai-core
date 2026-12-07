@@ -131,6 +131,11 @@ async def test_feedback_goes_to_the_same_request_as_a_revision(agents):
     ({**GOOD, "../escape.html": b"x"}, "unexpected file"),
     ({**GOOD, "assets/a.js": b"x"}, "unexpected file"),
     ({**GOOD, "tool.exe": b"MZ"}, "unexpected file"),
+    ({**GOOD, "StreamingAssets/../x.json": b"x"}, "unexpected file"),
+    ({**GOOD, "StreamingAssets/aa/.hidden.json": b"x"}, "unexpected file"),
+    ({**GOOD, "StreamingAssets/aa/run.exe": b"MZ"}, "unexpected file"),
+    ({**GOOD, "StreamingAssets/" + "/".join("d" * 9) + "/x.json": b"x"}, "unexpected file"),
+    ({**GOOD, "Other/aa/x.json": b"x"}, "unexpected file"),
     ({k: v for k, v in GOOD.items() if k != "index.html"}, "no index.html"),
 ])
 async def test_unsafe_browser_builds_are_refused_whole(agents, files, why):
@@ -140,6 +145,26 @@ async def test_unsafe_browser_builds_are_refused_whole(agents, files, why):
     b = await svc.ingest(5, 1, xf_web())
     assert not b["web"]["available"] and why in b["web"]["error"]
     assert not (svc.root / "builds" / str(b["id"]) / "web").exists()
+
+
+async def test_unity_streaming_assets_are_served_with_safe_paths(agents):
+    """Imported Unity projects load Addressables from StreamingAssets/ (docs/GAME-STUDIO.md): the one subfolder a
+    browser build may have, served under the same sandboxed link with safe segments and known types only."""
+    ctrl, router, mgr, runner, gh, admin = agents()
+    svc = mgr.xbox
+    files = {**GOOD, "StreamingAssets/aa/catalog.bin": b"CAT", "StreamingAssets/aa/settings.json": b"{}",
+             "StreamingAssets/aa/catalog.hash": b"abc", "StreamingAssets/aa/WebGL/defaultlocalgroup_all_1f2e.bundle": b"UnityFS"}
+    runner.xbox_web = web_zip(files)
+    b = await svc.ingest(7, 1, xf_web())
+    assert b["web"]["available"], b["web"]
+    link = (await admin.post(f"/autopilot/api/xbox/builds/{b['id']}/live-link", headers=WRITE)).json()["url"]
+    r = await admin.get(link.replace("index.html", "StreamingAssets/aa/WebGL/defaultlocalgroup_all_1f2e.bundle"))
+    assert r.status_code == 200 and r.content == b"UnityFS" and r.headers["content-type"] == "application/octet-stream"
+    assert r.headers["content-security-policy"].startswith("sandbox allow-scripts")
+    assert (await admin.get(link.replace("index.html", "StreamingAssets/aa/catalog.hash"))).content == b"abc"
+    for bad in ("StreamingAssets/%2E%2E/index.html", "StreamingAssets/aa/%2E%2E/settings.json", "StreamingAssets%2F..%2F..%2Fx.json", "StreamingAssets/aa/nope.json",
+                "Build/index.wasm", "StreamingAssets//aa/settings.json"):
+        assert (await admin.get(link.replace("index.html", bad))).status_code == 404, bad
 
 
 # ── the real engine in a real browser ──────────────────────────────────────────────────────────────────────────────

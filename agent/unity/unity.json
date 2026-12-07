@@ -46,6 +46,13 @@
               "physics", "physics2d", "screencapture", "terrain", "terrainphysics", "ui", "uielements",
               "unitywebrequest", "unitywebrequestaudio", "unitywebrequesttexture", "vehicles", "video", "wind"]
  },
+ "studio": {
+  "about": "NOVA Game Studio edit tools (docs/GAME-STUDIO.md). Pinned by commit; Phase 0 compiled, tested and built both for WebGL with this editor (Physics runs 47758766644, 47759934783, 47760893231). Their assemblies are referenced only by Nova.Studio, which is excluded from Universal Windows Platform builds.",
+  "packages": {
+   "com.yasirkula.runtimeinspector": {"url": "https://github.com/yasirkula/UnityRuntimeInspector.git#2d461b975725f4713aee5eb3857661e361ab8d27", "tag": "v1.7.6", "licence": "MIT", "assembly": "RuntimeInspector.Runtime", "use": "in-game inspector and hierarchy"},
+   "com.orkunmanap.runtime-transform-handles": {"url": "https://github.com/manaporkun/UnityRuntimeTransformHandles.git#32d9920d52635431f7d83ce20bd738258f3c6584", "tag": "v3.3.1", "licence": "MIT", "assembly": "com.orkunmanap.runtime-transform-handles", "use": "move / rotate / scale handles at run time (URP and built-in)"}
+  }
+ },
  "web": {"build_folder": "web", "files": [".html", ".js", ".wasm", ".data", ".json", ".png"]},
  "uwp": {"build_type": "D3D", "architecture": "x64", "configuration": "Master", "backend": "IL2CPP",
          "framework_dependency": "Microsoft.VCLibs.140.00"}

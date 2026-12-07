@@ -255,7 +255,15 @@ def fetch_polyhaven(name: str, res: str) -> tuple[Path, dict]:
     info = get_json(f"{POLYHAVEN_API}/info/{name}")
     files = get_json(f"{POLYHAVEN_API}/files/{name}")
     kind = {0: "hdri", 1: "texture", 2: "model"}.get(info.get("type"), "asset")
-    if "gltf" in files:
+    fmt = "fbx" if res.endswith("-fbx") else "gltf"    # polyhaven:NAME@1k-fbx: FBX for Unity's built-in importer
+    res = res[:-4] if fmt == "fbx" else res
+    if fmt == "fbx":
+        g = (files.get("fbx") or {}).get(res, {}).get("fbx")
+        if not g:
+            raise Fail(f"polyhaven:{name} has no FBX at {res} (available: {', '.join(files.get('fbx') or {}) or 'none'})")
+        wanted = {PurePosixPath(urllib.parse.urlparse(g["url"]).path).name: g}
+        wanted.update(g.get("include") or {})
+    elif "gltf" in files:
         g = files["gltf"].get(res, {}).get("gltf")
         if not g:
             raise Fail(f"polyhaven:{name} has no glTF at {res} (available: {', '.join(files['gltf'])})")
@@ -281,7 +289,7 @@ def fetch_polyhaven(name: str, res: str) -> tuple[Path, dict]:
                 raise Fail(f"MD5 mismatch for polyhaven:{name} {rel}: expected {meta['md5']}, got {md5}")
         rec[str(safe_rel(rel))] = {"sha256": sha256_file(out), "bytes": out.stat().st_size, "url": meta["url"],
                                    "md5": meta.get("md5")}
-    m = {"id": f"polyhaven:{name}@{res}", "title": info.get("name", name), "kind": kind,
+    m = {"id": f"polyhaven:{name}@{res}" + ("-fbx" if fmt == "fbx" else ""), "title": info.get("name", name), "kind": kind,
          "author": ", ".join(info.get("authors", {}) or []) or "Poly Haven", "licence": "CC0-1.0",
          "page": f"https://polyhaven.com/a/{name}", "polycount": info.get("polycount"), "files": rec,
          "verified": "md5 published by Poly Haven"}

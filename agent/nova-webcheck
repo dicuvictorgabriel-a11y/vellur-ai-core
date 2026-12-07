@@ -82,7 +82,9 @@ function serve(dir) {
   return new Promise((resolve) => {
     const srv = http.createServer((req, res) => {
       const name = decodeURIComponent((req.url || '/').split('?')[0]).replace(/^\/+/, '') || 'index.html';
-      const p = path.join(dir, path.basename(name));
+      // Flat files, plus Unity's StreamingAssets subfolder with safe segments (the rules Live Game applies).
+      const p = /^StreamingAssets(\/[A-Za-z0-9][A-Za-z0-9._-]{0,120}){1,8}$/.test(name) ? path.join(dir, ...name.split('/'))
+        : path.join(dir, path.basename(name));
       if (!fs.existsSync(p) || !fs.statSync(p).isFile()) { res.writeHead(404, LIVE_HEADERS); return res.end('not found'); }
       res.writeHead(200, { ...LIVE_HEADERS, 'Content-Type': TYPES[path.extname(p)] || 'application/octet-stream' });
       fs.createReadStream(p).pipe(res);

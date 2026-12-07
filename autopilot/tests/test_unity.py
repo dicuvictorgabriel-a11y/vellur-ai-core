@@ -243,7 +243,14 @@ def test_runner_accepts_only_flat_ci_browser_builds(tmp_path, monkeypatch):
     good = zipped({"index.html": "<html>", "nova-live.js": "//", "G.loader.js": "1", "G.wasm": "1", "G.data": "1"})
     r = runner.ci_web(t, good, str(tmp_path / "web"), str(tmp_path))
     assert r["ok"] and r["files"] == 5 and t["xbox_web"] == os.path.realpath(good) and r["runtime"]["ok"]
-    for bad in ({"index.html": "x", "Build/G.wasm": "1"}, {"index.html": "x", "evil.sh": "1"}, {"G.wasm": "1"}):
+    # Unity StreamingAssets (Addressables) is the one subfolder allowed
+    t = {}
+    sa = zipped({"index.html": "<html>", "G.wasm": "1", "StreamingAssets/aa/catalog.bin": "c",
+                 "StreamingAssets/aa/WebGL/g_all_1a.bundle": "b"})
+    r = runner.ci_web(t, sa, str(tmp_path / "web3"), str(tmp_path))
+    assert r["ok"] and r["files"] == 4 and (tmp_path / "web3" / "StreamingAssets" / "aa" / "WebGL" / "g_all_1a.bundle").is_file()
+    for bad in ({"index.html": "x", "Build/G.wasm": "1"}, {"index.html": "x", "evil.sh": "1"}, {"G.wasm": "1"},
+                {"index.html": "x", "StreamingAssets/../x.json": "1"}, {"index.html": "x", "StreamingAssets/a/run.sh": "1"}):
         t = {}
         r = runner.ci_web(t, zipped(bad), str(tmp_path / "web2"), str(tmp_path))
         assert not r["ok"] and "xbox_web" not in t
@@ -266,10 +273,11 @@ NUNIT = ('<test-run id="2" testcasecount="{t}" result="{r}" total="{t}" passed="
 class CI:
     """GitHub Actions as NOVA sees it through the REST API."""
 
-    def __init__(self, mode="web", jobs=None, tests_failed=0, secrets_present=(), log=""):
+    def __init__(self, mode="web", jobs=None, tests_failed=0, secrets_present=(), log="", rerun_fixes=None):
         from nacl import public
         self.key = public.PrivateKey.generate()
         self.mode, self.secrets_present, self.log, self.put = mode, set(secrets_present), log, {}
+        self.rerun_fixes, self.reruns = rerun_fixes, 0
         self.jobs = jobs or {"licence": "success", "test": "success", "web": "success",
                              "uwp": "success" if mode == "xbox" else "skipped"}
         p, f = 3 - tests_failed, tests_failed
@@ -296,11 +304,19 @@ class CI:
             return httpx.Response(201)
         if a == "secrets":
             return httpx.Response(200, json={"secrets": [{"name": n} for n in sorted(self.secrets_present)]})
+        run = {"id": 77, "name": "nova-unity", "status": "completed",
+               "conclusion": "success" if all(v != "failure" for v in self.jobs.values()) else "failure",
+               "path": ".github/workflows/nova-unity.yml@nova-ci/x", "html_url": "https://github.com/o/r/actions/runs/77"}
         if a == "runs":
-            return httpx.Response(200, json={"workflow_runs": [{"id": 77, "name": "nova-unity", "status": "completed",
-                                                                "conclusion": "success" if all(v != "failure" for v in self.jobs.values()) else "failure",
-                                                                "path": ".github/workflows/nova-unity.yml@nova-ci/x",
-                                                                "html_url": "https://github.com/o/r/actions/runs/77"}]})
+            return httpx.Response(200, json={"workflow_runs": [run]})
+        if a == "runs/77":
+            return httpx.Response(200, json=run)
+        if a == "runs/77/rerun-failed-jobs" and req.method == "POST":
+            self.reruns += 1
+            if self.rerun_fixes:
+                self.jobs = {n: ("success" if c == "failure" else c) for n, c in self.jobs.items()}
+                self.log = ""
+            return httpx.Response(201)
         if a == "runs/77/jobs":
             return httpx.Response(200, json={"jobs": [{"id": i, "name": n, "conclusion": c,
                                                        "steps": [{"name": "Unity tests", "conclusion": c}]}
@@ -598,3 +614,41 @@ def test_a_verification_that_could_not_run_says_why():
     v = {"delivery": "unverified", "checks": [], "criteria": [],
          "blockers": ["the verification could not run: agent workspace unreachable (ConnectTimeout)"]}
     assert "agent workspace unreachable" in qa.summary(v)
+
+
+def test_ci_failures_are_classified():
+    from app.unity import classify
+    ok = [{"name": "test", "conclusion": "success"}]
+    bad = [{"name": "web", "conclusion": "failure", "failed_steps": ["Run game-ci/unity-builder@v5"]}]
+    assert classify(ok, []) == ""
+    assert classify(bad, ["Assets/Game/Boat.cs(3,9): error CS0103: The name 'x' does not exist"]) == "compile"
+    assert classify(bad, ["docker: Error response from daemon: manifest unknown"]) == "infrastructure"
+    assert classify(bad, ["No space left on device"]) == "infrastructure"
+    assert classify(bad, [], {"failed": 2}) == "tests"
+    assert classify([{"name": "web", "conclusion": "failure", "failed_steps": ["Free disk space for the Unity image"]}], []) == "infrastructure"
+    assert classify([{"name": "web", "conclusion": "cancelled", "failed_steps": []}], []) == "infrastructure"
+    assert classify(bad, ["##[error]The process '/usr/bin/docker' failed with exit code 2"]) == ""   # unknown: not retried
+
+
+@pytest.mark.asyncio
+async def test_an_infrastructure_failure_is_retried_once_and_never_blamed_on_the_code(unity_rig):
+    infra = "2026-12-07T07:00:00Z docker: Error response from daemon: manifest unknown"
+    ci = CI(secrets_present=SECRETS, jobs={"licence": "success", "test": "success", "web": "failure", "uwp": "skipped"},
+            log=infra, rerun_fixes=True)
+    ctrl, mgr, gh, admin = unity_rig(ci)
+    xf = await mgr.unity.facts(5, static_ok(), "web")
+    assert ci.reruns == 1 and xf["ci"]["retried"] == 1 and xf["ci"]["conclusion"] == "success" and not xf["ci"]["failure"]
+    assert statuses(xf)["unity_ci"] != "unavailable" if "unity_ci" in statuses(xf) else True
+
+    ci2 = CI(secrets_present=SECRETS, jobs={"licence": "success", "test": "success", "web": "failure", "uwp": "skipped"},
+             log=infra, rerun_fixes=False)
+    ctrl, mgr, gh, admin = unity_rig(ci2)
+    xf2 = await mgr.unity.facts(5, static_ok(), "web")
+    assert ci2.reruns == 1 and xf2["ci"]["failure"] == "infrastructure" and "not the game's code" in xf2["ci"]["reason"]
+    assert statuses(xf2)["unity_ci"] == "unavailable"            # a blocker, not a correction for the agent
+
+    ci3 = CI(secrets_present=SECRETS, jobs={"licence": "success", "test": "failure", "web": "skipped", "uwp": "skipped"},
+             log="Assets/Game/A.cs(1,1): error CS1002: ; expected")
+    ctrl, mgr, gh, admin = unity_rig(ci3)
+    xf3 = await mgr.unity.facts(5, static_ok(), "web")
+    assert ci3.reruns == 0 and xf3["ci"]["failure"] == "compile"

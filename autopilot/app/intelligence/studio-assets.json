@@ -1,0 +1,832 @@
+{
+ "name": "Boat Attack companion collection",
+ "description": "A curated set of CC0 models that sit well beside Boat Attack's coastal, stylised-realistic look: tropical and coastal vegetation, piers and forts, harbour props, ships and one animated human. Each item is imported on demand (only its own files) through nova-assets, which verifies the source hash or MD5 and writes assets.lock.json + CREDITS.md in the game.",
+ "reference": "https://github.com/Unity-Technologies/BoatAttack",
+ "style_rule": "Prefer realistic (Poly Haven) and textured stylized (Quaternius) items in the playable area; low-poly flat-colour items (Kenney) are kept for distant background or blocking.",
+ "sources": [
+  {
+   "name": "Poly Haven (Smuggler's Cove and related models)",
+   "url": "https://polyhaven.com/collections/smugglers_cove",
+   "licence": "CC0-1.0",
+   "note": "Official API (api.polyhaven.com) for metadata, files and MD5; the page link opens Poly Haven's own preview."
+  },
+  {
+   "name": "Quaternius Stylized Nature MegaKit (free standard edition)",
+   "url": "https://quaternius.itch.io/stylized-nature-megakit",
+   "licence": "CC0-1.0",
+   "note": "Archive mirrored on OpenGameArt; SHA-256 pinned in agent/xbox/assets/index.json; licence read from License_Standard.txt."
+  },
+  {
+   "name": "Kenney Pirate Kit 2.1",
+   "url": "https://kenney.nl/assets/pirate-kit",
+   "licence": "CC0-1.0",
+   "note": "OpenGameArt mirror; SHA-256 pinned; License.txt read; thumbnails from the pack's own Previews/."
+  },
+  {
+   "name": "Kenney Nature Kit 2.1",
+   "url": "https://kenney.nl/assets/nature-kit",
+   "licence": "CC0-1.0",
+   "note": "OpenGameArt mirror; SHA-256 pinned; License.txt read."
+  },
+  {
+   "name": "Quaternius Animated Human",
+   "url": "https://opengameart.org/content/animated-human-low-poly",
+   "licence": "CC0-1.0",
+   "note": "Already in NOVA's asset index (License.txt read)."
+  }
+ ],
+ "not_importable": [
+  {
+   "name": "Quaternius Ultimate Stylized Nature",
+   "url": "https://quaternius.com/packs/ultimatestylizednature.html",
+   "licence": "CC0-1.0",
+   "why": "downloads only through itch.io's browser flow (no stable, hashable URL); add it to the index once the owner provides a mirror."
+  },
+  {
+   "name": "Quaternius Universal Base Characters",
+   "url": "https://quaternius.com/packs/universalbasecharacters.html",
+   "licence": "CC0-1.0",
+   "why": "same: itch.io browser download only."
+  },
+  {
+   "name": "Poly Haven island trees and coast rock scans",
+   "url": "https://polyhaven.com/collections/smugglers_cove",
+   "licence": "CC0-1.0",
+   "why": "45-125 MB per model even at 1k (dense scans): too heavy for a WebGL preview and the 48 MB import limit."
+  }
+ ],
+ "catalogs": [
+  {
+   "name": "cc0-asset-index",
+   "url": "https://github.com/Jpalmer95/cc0-asset-index",
+   "use": "cross-check: it lists the same three providers (Poly Haven API, Kenney, Quaternius pages); NOVA keeps its own pinned hashes because the index has no archive checksums."
+  },
+  {
+   "name": "asset-commons",
+   "url": "https://github.com/ervin-macic/asset-commons",
+   "use": "same approach as NOVA (metadata only, files fetched one at a time from Poly Haven); a Möbius app, not reused as code."
+  },
+  {
+   "name": "shooter-asset-library",
+   "url": "https://github.com/Touhid-HZ/shooter-asset-library",
+   "use": "GLB re-exports of Kenney/Quaternius for shooters; not used (weapons focus; the original packs are imported directly)."
+  }
+ ],
+ "items": [
+  {
+   "id": "polyhaven-anthurium_botany_01",
+   "title": "Anthurium Botany 01",
+   "author": "Rob Tuytel, Rico Cilliers",
+   "licence": "CC0-1.0",
+   "category": "world",
+   "group": "vegetation",
+   "kind": "model",
+   "style": "realistic",
+   "page": "https://polyhaven.com/a/anthurium_botany_01",
+   "thumbnail": "",
+   "source_id": "polyhaven:anthurium_botany_01@1k-fbx",
+   "bytes": 5221938,
+   "notes": "Poly Haven scan/model, 1k textures, FBX for Unity's importer; in the Smuggler's Cove collection"
+  },
+  {
+   "id": "polyhaven-calathea_orbifolia_01",
+   "title": "Calathea Orbifolia 01",
+   "author": "Rob Tuytel, Rico Cilliers",
+   "licence": "CC0-1.0",
+   "category": "world",
+   "group": "vegetation",
+   "kind": "model",
+   "style": "realistic",
+   "page": "https://polyhaven.com/a/calathea_orbifolia_01",
+   "thumbnail": "",
+   "source_id": "polyhaven:calathea_orbifolia_01@1k-fbx",
+   "bytes": 3121872,
+   "notes": "Poly Haven scan/model, 1k textures, FBX for Unity's importer; in the Smuggler's Cove collection"
+  },
+  {
+   "id": "polyhaven-fern_02",
+   "title": "Fern 02",
+   "author": "Rob Tuytel, Rico Cilliers",
+   "licence": "CC0-1.0",
+   "category": "world",
+   "group": "vegetation",
+   "kind": "model",
+   "style": "realistic",
+   "page": "https://polyhaven.com/a/fern_02",
+   "thumbnail": "",
+   "source_id": "polyhaven:fern_02@1k-fbx",
+   "bytes": 1722462,
+   "notes": "Poly Haven scan/model, 1k textures, FBX for Unity's importer; in the Smuggler's Cove collection"
+  },
+  {
+   "id": "polyhaven-grass_bermuda_01",
+   "title": "Grass Bermuda 01",
+   "author": "Rico Cilliers",
+   "licence": "CC0-1.0",
+   "category": "world",
+   "group": "vegetation",
+   "kind": "model",
+   "style": "realistic",
+   "page": "https://polyhaven.com/a/grass_bermuda_01",
+   "thumbnail": "",
+   "source_id": "polyhaven:grass_bermuda_01@1k-fbx",
+   "bytes": 2544208,
+   "notes": "Poly Haven scan/model, 1k textures, FBX for Unity's importer; in the Smuggler's Cove collection"
+  },
+  {
+   "id": "polyhaven-pachira_aquatica_01",
+   "title": "Pachira Aquatica 01",
+   "author": "Rob Tuytel, Rico Cilliers",
+   "licence": "CC0-1.0",
+   "category": "world",
+   "group": "vegetation",
+   "kind": "model",
+   "style": "realistic",
+   "page": "https://polyhaven.com/a/pachira_aquatica_01",
+   "thumbnail": "",
+   "source_id": "polyhaven:pachira_aquatica_01@1k-fbx",
+   "bytes": 17586431,
+   "notes": "Poly Haven scan/model, 1k textures, FBX for Unity's importer; in the Smuggler's Cove collection"
+  },
+  {
+   "id": "polyhaven-shrub_sorrel_01",
+   "title": "Shrub Sorrel 01",
+   "author": "Rico Cilliers",
+   "licence": "CC0-1.0",
+   "category": "world",
+   "group": "vegetation",
+   "kind": "model",
+   "style": "realistic",
+   "page": "https://polyhaven.com/a/shrub_sorrel_01",
+   "thumbnail": "",
+   "source_id": "polyhaven:shrub_sorrel_01@1k-fbx",
+   "bytes": 2095307,
+   "notes": "Poly Haven scan/model, 1k textures, FBX for Unity's importer; in the Smuggler's Cove collection"
+  },
+  {
+   "id": "polyhaven-modular_wooden_pier",
+   "title": "Modular Wooden Pier",
+   "author": "Rico Cilliers",
+   "licence": "CC0-1.0",
+   "category": "world",
+   "group": "architecture",
+   "kind": "model",
+   "style": "realistic",
+   "page": "https://polyhaven.com/a/modular_wooden_pier",
+   "thumbnail": "",
+   "source_id": "polyhaven:modular_wooden_pier@1k-fbx",
+   "bytes": 26387853,
+   "notes": "Poly Haven scan/model, 1k textures, FBX for Unity's importer; in the Smuggler's Cove collection"
+  },
+  {
+   "id": "polyhaven-modular_fort_01",
+   "title": "Modular Fort 01",
+   "author": "Rico Cilliers",
+   "licence": "CC0-1.0",
+   "category": "world",
+   "group": "architecture",
+   "kind": "model",
+   "style": "realistic",
+   "page": "https://polyhaven.com/a/modular_fort_01",
+   "thumbnail": "",
+   "source_id": "polyhaven:modular_fort_01@1k-fbx",
+   "bytes": 44688169,
+   "notes": "Poly Haven scan/model, 1k textures, FBX for Unity's importer; in the Smuggler's Cove collection"
+  },
+  {
+   "id": "polyhaven-coastal_cliff_01",
+   "title": "Coastal Cliff 01",
+   "author": "Rob Tuytel, Rico Cilliers",
+   "licence": "CC0-1.0",
+   "category": "world",
+   "group": "environment",
+   "kind": "model",
+   "style": "realistic",
+   "page": "https://polyhaven.com/a/coastal_cliff_01",
+   "thumbnail": "",
+   "source_id": "polyhaven:coastal_cliff_01@1k-fbx",
+   "bytes": 40129397,
+   "notes": "Poly Haven scan/model, 1k textures, FBX for Unity's importer; in the Smuggler's Cove collection"
+  },
+  {
+   "id": "polyhaven-cannon_01",
+   "title": "Cannon 01",
+   "author": "Yann Kervran, James Ray Cock",
+   "licence": "CC0-1.0",
+   "category": "world",
+   "group": "props",
+   "kind": "model",
+   "style": "realistic",
+   "page": "https://polyhaven.com/a/cannon_01",
+   "thumbnail": "",
+   "source_id": "polyhaven:cannon_01@1k-fbx",
+   "bytes": 5227642,
+   "notes": "Poly Haven scan/model, 1k textures, FBX for Unity's importer; in the Smuggler's Cove collection"
+  },
+  {
+   "id": "polyhaven-treasure_chest",
+   "title": "Treasure Chest",
+   "author": "Rico Cilliers",
+   "licence": "CC0-1.0",
+   "category": "world",
+   "group": "props",
+   "kind": "model",
+   "style": "realistic",
+   "page": "https://polyhaven.com/a/treasure_chest",
+   "thumbnail": "",
+   "source_id": "polyhaven:treasure_chest@1k-fbx",
+   "bytes": 9255439,
+   "notes": "Poly Haven scan/model, 1k textures, FBX for Unity's importer; in the Smuggler's Cove collection"
+  },
+  {
+   "id": "polyhaven-wooden_barrels_01",
+   "title": "Wooden Barrels 01",
+   "author": "James Ray Cock",
+   "licence": "CC0-1.0",
+   "category": "world",
+   "group": "props",
+   "kind": "model",
+   "style": "realistic",
+   "page": "https://polyhaven.com/a/wooden_barrels_01",
+   "thumbnail": "",
+   "source_id": "polyhaven:wooden_barrels_01@1k-fbx",
+   "bytes": 34629324,
+   "notes": "Poly Haven scan/model, 1k textures, FBX for Unity's importer; in the Smuggler's Cove collection"
+  },
+  {
+   "id": "polyhaven-wooden_bucket_01",
+   "title": "Wooden Bucket 01",
+   "author": "James Ray Cock",
+   "licence": "CC0-1.0",
+   "category": "world",
+   "group": "props",
+   "kind": "model",
+   "style": "realistic",
+   "page": "https://polyhaven.com/a/wooden_bucket_01",
+   "thumbnail": "",
+   "source_id": "polyhaven:wooden_bucket_01@1k-fbx",
+   "bytes": 3810857,
+   "notes": "Poly Haven scan/model, 1k textures, FBX for Unity's importer; in the Smuggler's Cove collection"
+  },
+  {
+   "id": "polyhaven-wooden_crate_01",
+   "title": "Wooden Crate 01",
+   "author": "James Ray Cock",
+   "licence": "CC0-1.0",
+   "category": "world",
+   "group": "props",
+   "kind": "model",
+   "style": "realistic",
+   "page": "https://polyhaven.com/a/wooden_crate_01",
+   "thumbnail": "",
+   "source_id": "polyhaven:wooden_crate_01@1k-fbx",
+   "bytes": 2995926,
+   "notes": "Poly Haven scan/model, 1k textures, FBX for Unity's importer; in the Smuggler's Cove collection"
+  },
+  {
+   "id": "polyhaven-wooden_crate_02",
+   "title": "Wooden Crate 02",
+   "author": "James Ray Cock, Jurita Burger",
+   "licence": "CC0-1.0",
+   "category": "world",
+   "group": "props",
+   "kind": "model",
+   "style": "realistic",
+   "page": "https://polyhaven.com/a/wooden_crate_02",
+   "thumbnail": "",
+   "source_id": "polyhaven:wooden_crate_02@1k-fbx",
+   "bytes": 3313864,
+   "notes": "Poly Haven scan/model, 1k textures, FBX for Unity's importer; in the Smuggler's Cove collection"
+  },
+  {
+   "id": "polyhaven-wooden_lantern_01",
+   "title": "Wooden Lantern 01",
+   "author": "James Ray Cock",
+   "licence": "CC0-1.0",
+   "category": "world",
+   "group": "props",
+   "kind": "model",
+   "style": "realistic",
+   "page": "https://polyhaven.com/a/wooden_lantern_01",
+   "thumbnail": "",
+   "source_id": "polyhaven:wooden_lantern_01@1k-fbx",
+   "bytes": 18549816,
+   "notes": "Poly Haven scan/model, 1k textures, FBX for Unity's importer; in the Smuggler's Cove collection"
+  },
+  {
+   "id": "polyhaven-lambis_shell",
+   "title": "Lambis Shell",
+   "author": "Kuutti Siitonen",
+   "licence": "CC0-1.0",
+   "category": "world",
+   "group": "props",
+   "kind": "model",
+   "style": "realistic",
+   "page": "https://polyhaven.com/a/lambis_shell",
+   "thumbnail": "",
+   "source_id": "polyhaven:lambis_shell@1k-fbx",
+   "bytes": 3349905,
+   "notes": "Poly Haven scan/model, 1k textures, FBX for Unity's importer"
+  },
+  {
+   "id": "polyhaven-ocean_buoy",
+   "title": "Ocean Buoy",
+   "author": "Mateusz Sadek",
+   "licence": "CC0-1.0",
+   "category": "world",
+   "group": "props",
+   "kind": "model",
+   "style": "realistic",
+   "page": "https://polyhaven.com/a/ocean_buoy",
+   "thumbnail": "",
+   "source_id": "polyhaven:ocean_buoy@1k-fbx",
+   "bytes": 4459700,
+   "notes": "Poly Haven scan/model, 1k textures, FBX for Unity's importer"
+  },
+  {
+   "id": "polyhaven-lateral_sea_marker",
+   "title": "Lateral Sea Marker",
+   "author": "James Ray Cock, Kuutti Siitonen",
+   "licence": "CC0-1.0",
+   "category": "world",
+   "group": "props",
+   "kind": "model",
+   "style": "realistic",
+   "page": "https://polyhaven.com/a/lateral_sea_marker",
+   "thumbnail": "",
+   "source_id": "polyhaven:lateral_sea_marker@1k-fbx",
+   "bytes": 4093230,
+   "notes": "Poly Haven scan/model, 1k textures, FBX for Unity's importer"
+  },
+  {
+   "id": "polyhaven-life_jacket",
+   "title": "Life Jacket",
+   "author": "PierreB3D",
+   "licence": "CC0-1.0",
+   "category": "world",
+   "group": "props",
+   "kind": "model",
+   "style": "realistic",
+   "page": "https://polyhaven.com/a/life_jacket",
+   "thumbnail": "",
+   "source_id": "polyhaven:life_jacket@1k-fbx",
+   "bytes": 3654137,
+   "notes": "Poly Haven scan/model, 1k textures, FBX for Unity's importer"
+  },
+  {
+   "id": "polyhaven-dutch_ship_medium",
+   "title": "Dutch Ship Medium",
+   "author": "James Ray Cock, Rico Cilliers, Nicolò Zubbini",
+   "licence": "CC0-1.0",
+   "category": "world",
+   "group": "vehicles",
+   "kind": "model",
+   "style": "realistic",
+   "page": "https://polyhaven.com/a/dutch_ship_medium",
+   "thumbnail": "",
+   "source_id": "polyhaven:dutch_ship_medium@1k-fbx",
+   "bytes": 36741776,
+   "notes": "Poly Haven scan/model, 1k textures, FBX for Unity's importer; in the Smuggler's Cove collection"
+  },
+  {
+   "id": "polyhaven-dutch_ship_large_01",
+   "title": "Dutch Ship Large 01",
+   "author": "James Ray Cock, Rico Cilliers, Nicolò Zubbini",
+   "licence": "CC0-1.0",
+   "category": "world",
+   "group": "vehicles",
+   "kind": "model",
+   "style": "realistic",
+   "page": "https://polyhaven.com/a/dutch_ship_large_01",
+   "thumbnail": "",
+   "source_id": "polyhaven:dutch_ship_large_01@1k-fbx",
+   "bytes": 38429424,
+   "notes": "Poly Haven scan/model, 1k textures, FBX for Unity's importer; in the Smuggler's Cove collection"
+  },
+  {
+   "id": "quaternius-stylized-nature-megakit-common-tree-1",
+   "title": "Common tree 1",
+   "author": "Quaternius",
+   "licence": "CC0-1.0",
+   "category": "world",
+   "group": "vegetation",
+   "kind": "model",
+   "style": "stylized",
+   "page": "https://quaternius.itch.io/stylized-nature-megakit",
+   "thumbnail": "quaternius-stylized-nature-megakit-pack.jpg",
+   "source_id": "quaternius-stylized-nature-megakit",
+   "members": [
+    "FBX (Unity)/CommonTree_1.fbx",
+    "Textures/Bark_NormalTree.png",
+    "Textures/Bark_NormalTree_Normal.png",
+    "Textures/Leaves_NormalTree_C.png"
+   ],
+   "bytes": 8812572,
+   "notes": "textured stylized tree"
+  },
+  {
+   "id": "quaternius-stylized-nature-megakit-common-tree-3",
+   "title": "Common tree 3",
+   "author": "Quaternius",
+   "licence": "CC0-1.0",
+   "category": "world",
+   "group": "vegetation",
+   "kind": "model",
+   "style": "stylized",
+   "page": "https://quaternius.itch.io/stylized-nature-megakit",
+   "thumbnail": "quaternius-stylized-nature-megakit-pack.jpg",
+   "source_id": "quaternius-stylized-nature-megakit",
+   "members": [
+    "FBX (Unity)/CommonTree_3.fbx",
+    "Textures/Bark_NormalTree.png",
+    "Textures/Bark_NormalTree_Normal.png",
+    "Textures/Leaves_NormalTree_C.png"
+   ],
+   "bytes": 8676940,
+   "notes": "textured stylized tree"
+  },
+  {
+   "id": "quaternius-stylized-nature-megakit-twisted-tree-1",
+   "title": "Twisted tree 1",
+   "author": "Quaternius",
+   "licence": "CC0-1.0",
+   "category": "world",
+   "group": "vegetation",
+   "kind": "model",
+   "style": "stylized",
+   "page": "https://quaternius.itch.io/stylized-nature-megakit",
+   "thumbnail": "quaternius-stylized-nature-megakit-pack.jpg",
+   "source_id": "quaternius-stylized-nature-megakit",
+   "members": [
+    "FBX (Unity)/TwistedTree_1.fbx",
+    "Textures/Bark_TwistedTree.png",
+    "Textures/Bark_TwistedTree_Normal.png",
+    "Textures/Leaves_TwistedTree_C.png"
+   ],
+   "bytes": 10968649,
+   "notes": "textured stylized tree"
+  },
+  {
+   "id": "quaternius-stylized-nature-megakit-pine-1",
+   "title": "Pine 1",
+   "author": "Quaternius",
+   "licence": "CC0-1.0",
+   "category": "world",
+   "group": "vegetation",
+   "kind": "model",
+   "style": "stylized",
+   "page": "https://quaternius.itch.io/stylized-nature-megakit",
+   "thumbnail": "quaternius-stylized-nature-megakit-pack.jpg",
+   "source_id": "quaternius-stylized-nature-megakit",
+   "members": [
+    "FBX (Unity)/Pine_1.fbx",
+    "Textures/Bark_NormalTree.png",
+    "Textures/Bark_NormalTree_Normal.png",
+    "Textures/Leaf_Pine_C.png"
+   ],
+   "bytes": 8574743,
+   "notes": "textured stylized pine"
+  },
+  {
+   "id": "quaternius-stylized-nature-megakit-bush-common",
+   "title": "Bush",
+   "author": "Quaternius",
+   "licence": "CC0-1.0",
+   "category": "world",
+   "group": "vegetation",
+   "kind": "model",
+   "style": "stylized",
+   "page": "https://quaternius.itch.io/stylized-nature-megakit",
+   "thumbnail": "quaternius-stylized-nature-megakit-pack.jpg",
+   "source_id": "quaternius-stylized-nature-megakit",
+   "members": [
+    "FBX (Unity)/Bush_Common.fbx",
+    "Textures/Leaves_TwistedTree_C.png"
+   ],
+   "bytes": 154413,
+   "notes": "alpha-cut leaves"
+  },
+  {
+   "id": "quaternius-stylized-nature-megakit-bush-flowers",
+   "title": "Bush with flowers",
+   "author": "Quaternius",
+   "licence": "CC0-1.0",
+   "category": "world",
+   "group": "vegetation",
+   "kind": "model",
+   "style": "stylized",
+   "page": "https://quaternius.itch.io/stylized-nature-megakit",
+   "thumbnail": "quaternius-stylized-nature-megakit-pack.jpg",
+   "source_id": "quaternius-stylized-nature-megakit",
+   "members": [
+    "FBX (Unity)/Bush_Common_Flowers.fbx",
+    "Textures/Flowers.png",
+    "Textures/Leaves_NormalTree_C.png"
+   ],
+   "bytes": 718937,
+   "notes": "alpha-cut leaves"
+  },
+  {
+   "id": "quaternius-stylized-nature-megakit-fern-1",
+   "title": "Fern",
+   "author": "Quaternius",
+   "licence": "CC0-1.0",
+   "category": "world",
+   "group": "vegetation",
+   "kind": "model",
+   "style": "stylized",
+   "page": "https://quaternius.itch.io/stylized-nature-megakit",
+   "thumbnail": "quaternius-stylized-nature-megakit-pack.jpg",
+   "source_id": "quaternius-stylized-nature-megakit",
+   "members": [
+    "FBX (Unity)/Fern_1.fbx",
+    "Textures/Leaves.png"
+   ],
+   "bytes": 2618492,
+   "notes": ""
+  },
+  {
+   "id": "quaternius-stylized-nature-megakit-plant-7-big",
+   "title": "Large leafy plant",
+   "author": "Quaternius",
+   "licence": "CC0-1.0",
+   "category": "world",
+   "group": "vegetation",
+   "kind": "model",
+   "style": "stylized",
+   "page": "https://quaternius.itch.io/stylized-nature-megakit",
+   "thumbnail": "quaternius-stylized-nature-megakit-pack.jpg",
+   "source_id": "quaternius-stylized-nature-megakit",
+   "members": [
+    "FBX (Unity)/Plant_7_Big.fbx",
+    "Textures/Leaves.png"
+   ],
+   "bytes": 2610716,
+   "notes": "tropical-looking broad leaves"
+  },
+  {
+   "id": "quaternius-stylized-nature-megakit-grass-tall",
+   "title": "Tall grass",
+   "author": "Quaternius",
+   "licence": "CC0-1.0",
+   "category": "world",
+   "group": "vegetation",
+   "kind": "model",
+   "style": "stylized",
+   "page": "https://quaternius.itch.io/stylized-nature-megakit",
+   "thumbnail": "quaternius-stylized-nature-megakit-pack.jpg",
+   "source_id": "quaternius-stylized-nature-megakit",
+   "members": [
+    "FBX (Unity)/Grass_Common_Tall.fbx",
+    "Textures/Grass.png"
+   ],
+   "bytes": 66497,
+   "notes": ""
+  },
+  {
+   "id": "quaternius-stylized-nature-megakit-flowers-3",
+   "title": "Flower group",
+   "author": "Quaternius",
+   "licence": "CC0-1.0",
+   "category": "world",
+   "group": "vegetation",
+   "kind": "model",
+   "style": "stylized",
+   "page": "https://quaternius.itch.io/stylized-nature-megakit",
+   "thumbnail": "quaternius-stylized-nature-megakit-pack.jpg",
+   "source_id": "quaternius-stylized-nature-megakit",
+   "members": [
+    "FBX (Unity)/Flower_3_Group.fbx",
+    "Textures/Flowers.png",
+    "Textures/Leaves.png"
+   ],
+   "bytes": 3080349,
+   "notes": ""
+  },
+  {
+   "id": "quaternius-stylized-nature-megakit-rock-medium-1",
+   "title": "Rock (medium)",
+   "author": "Quaternius",
+   "licence": "CC0-1.0",
+   "category": "world",
+   "group": "environment",
+   "kind": "model",
+   "style": "stylized",
+   "page": "https://quaternius.itch.io/stylized-nature-megakit",
+   "thumbnail": "quaternius-stylized-nature-megakit-pack.jpg",
+   "source_id": "quaternius-stylized-nature-megakit",
+   "members": [
+    "FBX (Unity)/Rock_Medium_1.fbx",
+    "Textures/Rocks_Diffuse.png"
+   ],
+   "bytes": 2548098,
+   "notes": ""
+  },
+  {
+   "id": "quaternius-stylized-nature-megakit-rock-path-wide",
+   "title": "Stone path (wide)",
+   "author": "Quaternius",
+   "licence": "CC0-1.0",
+   "category": "world",
+   "group": "environment",
+   "kind": "model",
+   "style": "stylized",
+   "page": "https://quaternius.itch.io/stylized-nature-megakit",
+   "thumbnail": "quaternius-stylized-nature-megakit-pack.jpg",
+   "source_id": "quaternius-stylized-nature-megakit",
+   "members": [
+    "FBX (Unity)/RockPath_Round_Wide.fbx",
+    "Textures/PathRocks_Diffuse.png",
+    "Textures/Rocks_Diffuse.png"
+   ],
+   "bytes": 3438438,
+   "notes": ""
+  },
+  {
+   "id": "kenney-pirate-kit-palm-detailed-bend",
+   "title": "Palm tree (bent)",
+   "author": "Kenney",
+   "licence": "CC0-1.0",
+   "category": "world",
+   "group": "vegetation",
+   "kind": "model",
+   "style": "low-poly",
+   "page": "https://kenney.nl/assets/pirate-kit",
+   "thumbnail": "kenney-pirate-kit-palm-detailed-bend.jpg",
+   "source_id": "kenney-pirate-kit",
+   "members": [
+    "Models/FBX format/palm-detailed-bend.fbx",
+    "Models/FBX format/Textures/colormap.png"
+   ],
+   "bytes": 61837,
+   "notes": "low-poly: best for background islands"
+  },
+  {
+   "id": "kenney-pirate-kit-palm-detailed-straight",
+   "title": "Palm tree (straight)",
+   "author": "Kenney",
+   "licence": "CC0-1.0",
+   "category": "world",
+   "group": "vegetation",
+   "kind": "model",
+   "style": "low-poly",
+   "page": "https://kenney.nl/assets/pirate-kit",
+   "thumbnail": "kenney-pirate-kit-palm-detailed-straight.jpg",
+   "source_id": "kenney-pirate-kit",
+   "members": [
+    "Models/FBX format/palm-detailed-straight.fbx",
+    "Models/FBX format/Textures/colormap.png"
+   ],
+   "bytes": 57613,
+   "notes": "low-poly: best for background islands"
+  },
+  {
+   "id": "kenney-pirate-kit-boat-row-large",
+   "title": "Row boat (large)",
+   "author": "Kenney",
+   "licence": "CC0-1.0",
+   "category": "world",
+   "group": "vehicles",
+   "kind": "model",
+   "style": "low-poly",
+   "page": "https://kenney.nl/assets/pirate-kit",
+   "thumbnail": "kenney-pirate-kit-boat-row-large.jpg",
+   "source_id": "kenney-pirate-kit",
+   "members": [
+    "Models/FBX format/boat-row-large.fbx",
+    "Models/FBX format/Textures/colormap.png"
+   ],
+   "bytes": 44365,
+   "notes": "low-poly"
+  },
+  {
+   "id": "kenney-pirate-kit-structure-platform-dock",
+   "title": "Dock platform",
+   "author": "Kenney",
+   "licence": "CC0-1.0",
+   "category": "world",
+   "group": "architecture",
+   "kind": "model",
+   "style": "low-poly",
+   "page": "https://kenney.nl/assets/pirate-kit",
+   "thumbnail": "kenney-pirate-kit-structure-platform-dock.jpg",
+   "source_id": "kenney-pirate-kit",
+   "members": [
+    "Models/FBX format/structure-platform-dock.fbx",
+    "Models/FBX format/Textures/colormap.png"
+   ],
+   "bytes": 42989,
+   "notes": "low-poly modular dock"
+  },
+  {
+   "id": "kenney-pirate-kit-tower-watch",
+   "title": "Watch tower",
+   "author": "Kenney",
+   "licence": "CC0-1.0",
+   "category": "world",
+   "group": "architecture",
+   "kind": "model",
+   "style": "low-poly",
+   "page": "https://kenney.nl/assets/pirate-kit",
+   "thumbnail": "kenney-pirate-kit-tower-watch.jpg",
+   "source_id": "kenney-pirate-kit",
+   "members": [
+    "Models/FBX format/tower-watch.fbx",
+    "Models/FBX format/Textures/colormap.png"
+   ],
+   "bytes": 40141,
+   "notes": "low-poly"
+  },
+  {
+   "id": "kenney-pirate-kit-rocks-sand-a",
+   "title": "Sand rocks",
+   "author": "Kenney",
+   "licence": "CC0-1.0",
+   "category": "world",
+   "group": "environment",
+   "kind": "model",
+   "style": "low-poly",
+   "page": "https://kenney.nl/assets/pirate-kit",
+   "thumbnail": "kenney-pirate-kit-rocks-sand-a.jpg",
+   "source_id": "kenney-pirate-kit",
+   "members": [
+    "Models/FBX format/rocks-sand-a.fbx",
+    "Models/FBX format/Textures/colormap.png"
+   ],
+   "bytes": 65213,
+   "notes": "low-poly"
+  },
+  {
+   "id": "kenney-nature-kit-cliff-large-rock",
+   "title": "Cliff (large, rock)",
+   "author": "Kenney",
+   "licence": "CC0-1.0",
+   "category": "world",
+   "group": "environment",
+   "kind": "model",
+   "style": "low-poly",
+   "page": "https://kenney.nl/assets/nature-kit",
+   "thumbnail": "kenney-nature-kit-pack.jpg",
+   "source_id": "kenney-nature-kit",
+   "members": [
+    "Models/FBX format/cliff_large_rock.fbx"
+   ],
+   "bytes": 14699,
+   "notes": "low-poly modular cliff"
+  },
+  {
+   "id": "kenney-nature-kit-cliff-steps-rock",
+   "title": "Cliff steps (rock)",
+   "author": "Kenney",
+   "licence": "CC0-1.0",
+   "category": "world",
+   "group": "environment",
+   "kind": "model",
+   "style": "low-poly",
+   "page": "https://kenney.nl/assets/nature-kit",
+   "thumbnail": "kenney-nature-kit-pack.jpg",
+   "source_id": "kenney-nature-kit",
+   "members": [
+    "Models/FBX format/cliff_steps_rock.fbx"
+   ],
+   "bytes": 41646,
+   "notes": "low-poly modular cliff"
+  },
+  {
+   "id": "kenney-nature-kit-log-stack",
+   "title": "Log stack",
+   "author": "Kenney",
+   "licence": "CC0-1.0",
+   "category": "world",
+   "group": "props",
+   "kind": "model",
+   "style": "low-poly",
+   "page": "https://kenney.nl/assets/nature-kit",
+   "thumbnail": "kenney-nature-kit-pack.jpg",
+   "source_id": "kenney-nature-kit",
+   "members": [
+    "Models/FBX format/log_stackLarge.fbx"
+   ],
+   "bytes": 47020,
+   "notes": "low-poly"
+  },
+  {
+   "id": "quaternius-animated-human-human",
+   "title": "Animated human (rigged)",
+   "author": "Quaternius",
+   "licence": "CC0-1.0",
+   "category": "character",
+   "group": "characters",
+   "kind": "character",
+   "style": "low-poly",
+   "page": "https://opengameart.org/content/animated-human-low-poly",
+   "thumbnail": null,
+   "source_id": "quaternius-animated-human",
+   "members": [
+    "Animated Human by @Quaternius/FBX/Animated Human.fbx"
+   ],
+   "bytes": 2399964,
+   "notes": "rigged humanoid with idle/walk/run/jump/punch clips; realistic proportions, plain clothing colours"
+  }
+ ]
+}

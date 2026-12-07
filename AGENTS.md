@@ -380,3 +380,21 @@ what works and what is broken, and the acceptance checklist. Precision Studio wa
 - No Unity build has run yet: never mark a `unity6` capability `build_verified` before a real green run, and never
   `hardware_verified` (owner only).
 - Tests: `autopilot/tests/test_unity.py` (mocked GitHub; CI sets `NOVA_UNITY_REQUIRED=1` for tree-sitter + actionlint).
+
+## NOVA Game Studio (2026-12-07, docs/GAME-STUDIO.md — read it first)
+
+- Settings → Game Studio (`#/gamestudio`, `views/gamestudio/`), controller `app/gamestudio.py` (tables `gs_*`), Unity side
+  `agent/unity/kit/Assets/Nova/{Runtime/NovaId,NovaProps,NovaStudioState, Studio/*}`. Edits are applied live in the
+  game's WebGL build through the bridge, then recorded as operations; no AI and no CI per edit.
+- Saved state `Assets/Resources/nova-studio.json` (always protected; agents never edit it) is applied by every build. Save
+  is one fast-forward commit; conflicts answer 409. Protection categories are enforced on live edits (423) and on agent
+  change sets (`agent.studio_guard` at publish and before the Unity CI push).
+- `Nova.Studio` (edit tools) excludes WSA: dev tools never reach the Xbox package. Editable values are explicit
+  (`[NovaTunable]` or `nova-studio-defs.json` members).
+- Asset Library: `app/intelligence/studio-assets.json` (CC0 only, licence and hash pinned via nova-assets'
+  `agent/xbox/assets/index.json`), imported on demand per asset by the runner (`/tools/assets/import`). Never add an
+  asset without a verified licence file or a stable, hashable download.
+- CI efficiency: browser builds are reused when only `nova-studio.json` changed; `unity.classify` sorts failures into
+  compile/tests/infrastructure; infrastructure is re-run once, then a blocker (never a correction).
+- Tests: `autopilot/tests/test_gamestudio.py`, `frontend/e2e/gamestudio.spec.ts` (against `dev/studio-demo`, a stub, not
+  Unity), the Unity starter's `StudioTests` in GitHub Actions.

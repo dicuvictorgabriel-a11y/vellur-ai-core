@@ -381,6 +381,9 @@ class Tickets:
         repo = str(body.get("repo") or "").strip()
         title = str(body.get("title") or "").strip()[:120] or _title_from(description)
         options: dict[str, Any] = {}
+        studio = body.get("studio")
+        if isinstance(studio, dict) and isinstance(studio.get("project_id"), int):
+            options["studio"] = {"project_id": studio["project_id"]}     # NOVA Game Studio request (protection applies)
         composed = profile in REA_COMPOSABLE and bool(str(body.get("analysis_target") or "").strip())
         if composed:
             options["tools"] = ["rea"]

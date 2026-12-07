@@ -241,7 +241,9 @@ def _unity_checks(xf: dict) -> list:
     ci = xf.get("ci") or {}
     errs = "; ".join((ci.get("errors") or [])[:6])
     where = f" ({ci.get('url')})" if ci.get("url") else ""
-    if not ci.get("ran") or ci.get("timed_out") or ci.get("licence") == "missing":
+    # An infrastructure failure (Docker, disk, network, licence server; retried once already) is a blocker, never a
+    # correction for the agent: its code was not what failed.
+    if not ci.get("ran") or ci.get("timed_out") or ci.get("licence") == "missing" or ci.get("failure") == "infrastructure":
         out.append(_check("unity_ci", "Unity compile, tests and builds (GitHub Actions)", "unavailable",
                           (ci.get("reason") or "the GitHub Actions run did not happen") + where))
         return out

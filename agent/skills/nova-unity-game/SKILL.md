@@ -1,6 +1,6 @@
 ---
 name: nova-unity-game
-description: Use when an Xbox game request names Unity (or the repository is a Unity project): write a Unity 6.3 LTS game in C# with `nova-unity`, world built from code, Input System controller, tests NOVA's GitHub Actions run. Unity never runs in your workspace.
+description: Use when an Xbox game request names Unity (or the repository is a Unity project): write or extend a Unity 6.3 LTS game in C# with `nova-unity` (new worlds from code; existing scenes kept), Input System controller, Game Studio-editable settings, tests NOVA's GitHub Actions run. Unity never runs in your workspace.
 ---
 
 # Unity games for Xbox with NOVA
@@ -20,10 +20,12 @@ failing tests come back to you in the correction run. So: write code that compil
 
 ## Rules that keep the build green
 1. **C# only.** No GDScript, no Godot API (`extends`, `func`, `get_node`, `queue_free`).
-2. **Build the world from code** (`[RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]`, see
-   `Assets/Game/GameBoot.cs`). Do not hand-write `.unity`, `.prefab`, `.mat`, `.asset` or `.meta` files: they need ids you
-   cannot generate reliably. Models: `.glb` under `Assets/Resources/...` with `com.unity.cloud.gltfast`, loaded with
-   `Resources.Load<GameObject>("Models/Name")` (no extension).
+2. **New worlds from code; existing scenes stay.** In a new game build the world from code
+   (`[RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]`, see `Assets/Game/GameBoot.cs`). In an
+   adopted or imported project keep its scenes, prefabs and materials and change them from C# at runtime or through
+   Game Studio's saved state. Never hand-write `.unity`, `.prefab`, `.mat`, `.asset` or `.meta` files: they need ids
+   you cannot generate reliably. Models: `.fbx` (Unity's own importer) or `.glb` with `com.unity.cloud.gltfast` under
+   `Assets/Resources/...`, loaded with `Resources.Load<GameObject>("Models/Name")` (no extension).
 3. **Assemblies.** Game code lives in `Assets/Game` (`Game.asmdef`). Every `using` of a package namespace needs the
    package (`nova-unity packages add . NAME`) **and** its assembly in the asmdef `references`
    (`UnityEngine.InputSystem` → `Unity.InputSystem`, `Unity.Cinemachine` → `Unity.Cinemachine`, `Nova` → `Nova.Runtime`).
@@ -39,8 +41,8 @@ failing tests come back to you in the correction run. So: write code that compil
 7. **Shaders from code:** `Shader.Find("Standard")`, `"Unlit/Color"`, `"Unlit/Texture"`, `"Sprites/Default"`,
    `"Particles/Standard Unlit"` are kept in builds by NovaBuild; any other name goes in nova-xbox.json
    `"unity": {"always_include_shaders": [...]}`.
-8. **Browser build limits:** no threads, no `System.IO.File`, no `StreamingAssets`; save with `PlayerPrefs` or
-   `Application.persistentDataPath`.
+8. **Browser build limits:** no threads, no `System.IO.File`; `StreamingAssets` (e.g. Addressables) is served, read it
+   with `UnityWebRequest`; save with `PlayerPrefs` or `Application.persistentDataPath`.
 9. **State for NOVA:** add `NovaProbe` to the player and key objects; implement `INovaState.NovaState(NovaJson j)` to add
    fields (`j.Int("health", hp)`). Live Game and NOVA's runtime check read them; NaN is flagged.
 
@@ -48,6 +50,12 @@ failing tests come back to you in the correction run. So: write code that compil
    rejects any change; `nova-unity adopt .` rewrites it. If the CI fails for an infrastructure reason (Docker, image,
    licence, runner, disk), do not work around it in the workflow: quote the error line NOVA gave you and finish with
    `STATUS: BLOCKED`. Only compiler errors and failing tests in your code are yours to fix.
+
+11. **Game Studio (docs/GAME-STUDIO.md).** The owner edits scenes without AI; your job is to make that possible:
+   mark tuning fields with `[Nova.NovaTunable("gameplay", 0, 100)]` (category, min, max) or list them in
+   `Assets/Resources/nova-studio-defs.json` `members`; give objects created from code a stable `NovaId` (`go.AddComponent<NovaId>().id = "boat-1"`).
+   Never edit `Assets/Resources/nova-studio.json` (the owner's saved edits; NOVA refuses the change set) nor files in a
+   category the request says is protected. Placeable assets are added by the owner from the Asset Library.
 
 ## Tests (game-ci runs them before any build)
 - EditMode tests (`Assets/Tests/EditMode`, editor-only asmdef with `UNITY_INCLUDE_TESTS`) for pure logic.
