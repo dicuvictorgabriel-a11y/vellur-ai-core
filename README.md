@@ -134,6 +134,11 @@ controller Xbox virtual apasă butoane, se fac capturi, se măsoară FPS-ul, fiz
 repare până trec țintele din `nova-game.json`. Nu te întrerupe niciodată cât te joci și face cel mult 12 teste pe oră.
 La final NOVA rulează singur aceleași teste și decide el dacă e gata. Ai nevoie de releul **1.6.0**.
 
+**Jocurile noi nu mai pornesc de la zero:** agentul pornește fiecare joc Unity nou de la șablonul NOVA *third-person*:
+un om animat (merge, aleargă, sare, dă cu pumnul; 46 de animații), cameră care îl urmărește, controller Xbox și
+decor (copaci, pietre, foc de tabără). Totul e gratuit, cu licență liberă (CC0) sau pachete oficiale Unity, și se
+instalează singur: tu nu ai nimic de făcut. Agentul construiește jocul tău peste el.
+
 NOVA poate face pe PC doar acțiunile de mai sus, în folderul ales. Nu poate rula alte comenzi, nu vede alte fișiere și
 nu primește parolele tale. Dezactivare: `... unity-setup --off`.
 

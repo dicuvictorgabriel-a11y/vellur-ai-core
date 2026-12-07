@@ -416,6 +416,9 @@ what works and what is broken, and the acceptance checklist. Precision Studio wa
 - Presentation standard (owner decision 2026-12-07, "no more sketches"): new Unity games (or requests about the
   look) get a mandatory criterion + check `unity_presentation` (runner `look_facts`: ≥ 3 imported models, one
   character, nova-assets ledger; primitives counted). Exempt only when the request asks for a prototype/greybox.
+- Third-person template (owner decision 2026-12-07, instead of Unity Starter Assets): `nova-unity init . --name N
+  --template third-person` starts new Unity games from an animated CC0 Humanoid, Cinemachine camera, Xbox controls and
+  CC0 props (`agent/unity/templates/third-person/`, kit `NovaHumanoidImport`). Only CC0 models and Unity packages.
 - Native-first (2026-12-07): the primary editing route is the real Unity Editor on the owner's PC (`app/devhost.py` +
   relay module `static/xbox-relay/nova_unity_host.py`, Unity CLI Loop, Sunshine/Moonlight); WebGL is an optional export.
   Fixed actions only, fail closed (owner authorisation + `unity-setup` + non-admin), agent changes only as approved

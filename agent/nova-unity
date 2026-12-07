@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """nova-unity: NOVA's Unity 6 project tool for Xbox games (docs/UNITY.md). No Unity editor runs here.
 
-  nova-unity init DIR --name NAME [--identity ID]   new Unity 6.3 LTS project with NOVA's kit and a starter game
+  nova-unity init DIR --name NAME [--identity ID] [--template third-person]
+                                                    new Unity 6.3 LTS project with NOVA's kit and a starter game;
+                                                    third-person: an animated Humanoid (CC0 Mannequin + 46 clips),
+                                                    Cinemachine orbit camera, Xbox controls and CC0 props
+  nova-unity templates                              the templates `init --template` offers
   nova-unity adopt DIR [--name NAME]                add / refresh NOVA's kit in an existing Unity project (nothing else
                                                     changes; the editor version is reported, never changed)
   nova-unity check DIR                              deterministic checks: pins, packages, kit, workflow, assembly
@@ -52,7 +56,9 @@ KIT_FILES = ("Assets/Nova/Editor/Nova.Editor.asmdef", "Assets/Nova/Editor/NovaBu
              "Assets/Nova/Studio/NovaStudioTools.cs", "Assets/Nova/Studio/Plugins/WebGL/NovaStudio.jslib",
              # Live Director (Editor only) and agent playtests (docs/GAME-STUDIO.md): metrics, captures, a virtual pad
              "Assets/Nova/Studio/NovaEditorLink.cs", "Assets/Nova/Runtime/NovaMetrics.cs",
-             "Assets/Nova/Runtime/NovaPlaytest.cs", "Assets/Nova/Bots/Nova.Bots.asmdef", "Assets/Nova/Bots/NovaBot.cs")
+             "Assets/Nova/Runtime/NovaPlaytest.cs", "Assets/Nova/Bots/Nova.Bots.asmdef", "Assets/Nova/Bots/NovaBot.cs",
+             # Humanoid characters: import settings by folder ("Humanoid"), so no hand-written .meta files
+             "Assets/Nova/Editor/NovaHumanoidImport.cs")
 LIVE_DEST = "Assets/WebGLTemplates/Nova/nova-live.js"
 GITIGNORE = ["/[Ll]ibrary/", "/[Tt]emp/", "/[Oo]bj/", "/[Bb]uild/", "/[Bb]uilds/", "/[Ll]ogs/", "/[Uu]ser[Ss]ettings/",
              "/[Mm]emoryCaptures/", "/[Rr]ecordings/", "*.csproj", "*.sln", "*.suo", "*.user", "*.pidb", "*.booproj",
@@ -403,9 +409,79 @@ def cmd_init(a) -> int:
             write(d / src.relative_to(SHARE / "starter"), src.read_bytes(), changed, root)
     nova_json(d, a.name, ident, changed)
     install_kit(d, changed)
-    return out({"ok": True, "project": str(d), "engine": pins()["engine_id"], "unity": pins()["editor"]["version"],
-                "written": changed, "next": "write the game in Assets/Game (C#; scenes, prefabs and assets made in the Unity Editor are welcome), keep the tests in "
-                "Assets/Tests passing, run `nova-unity check` until it reports ok"}, a.json, 0)
+    template = getattr(a, "template", None) or "starter"
+    imported, problems = [], []
+    if template != "starter":
+        imported, problems = apply_template(d, template, changed)
+    nxt = ("write the game in Assets/Game (C#; scenes, prefabs and assets made in the Unity Editor are welcome), keep the tests in "
+           "Assets/Tests passing, run `nova-unity check` until it reports ok")
+    if template != "starter":
+        nxt = ("build the game on the template: keep the animated Humanoid player, the camera and the controls, replace the "
+               "demo scenery with the game's world (nova-assets models), extend Assets/Tests (ThirdPersonTests shows how), "
+               "run `nova-unity check` until it reports ok") + ("" if not problems else
+               "; the model import failed: run the commands in `problems` again (network) before writing game code")
+    return out({"ok": not problems, "project": str(d), "engine": pins()["engine_id"], "unity": pins()["editor"]["version"],
+                "template": template, "written": changed, "imported": imported, "problems": problems, "next": nxt},
+               a.json, 0 if not problems else 1)
+
+
+def templates() -> dict:
+    root = SHARE / "templates"
+    found = {}
+    for t in sorted(root.glob("*/template.json")) if root.is_dir() else []:
+        found[t.parent.name] = json.loads(t.read_text(encoding="utf-8"))
+    return found
+
+
+def nova_assets_cmd() -> list:
+    local = HERE / "nova-assets"
+    if local.is_file():
+        return [sys.executable, str(local)]
+    found = shutil.which("nova-assets")
+    return [found] if found else []
+
+
+def apply_template(d: Path, name: str, changed: list) -> tuple[list, list]:
+    """Writes the template's files over the starter, removes the files it replaces, adds its packages and imports its
+    CC0 models with nova-assets (ledger + CREDITS.md). Returns (imported files, problems)."""
+    spec = templates()[name]
+    root = repo_root(d)
+    base = SHARE / "templates" / name
+    for rel in spec.get("remove", []):
+        f = d / rel
+        if f.is_file():
+            f.unlink()
+            changed.append(f"removed {f.relative_to(root).as_posix()}")
+    for src in sorted((base / "Assets").rglob("*")):
+        if src.is_file():
+            write(d / src.relative_to(base), src.read_bytes(), changed, root)
+    mf = d / "Packages" / "manifest.json"
+    m = json.loads(mf.read_text(encoding="utf-8"))
+    cat = pins()["packages"]["catalog"]
+    for pkg in spec.get("packages", []):
+        m["dependencies"][pkg] = cat[pkg]["version"]
+    write(mf, (json.dumps(m, indent=2) + "\n").encode(), changed, root)
+    imported, problems = [], []
+    tool = nova_assets_cmd()
+    for asset in spec.get("assets", []):
+        cmd = ["nova-assets", "import", asset["id"], *asset["members"], "--to", asset["to"], "--project", str(d)]
+        if not tool:
+            problems.append("nova-assets is not installed: " + " ".join(cmd))
+            continue
+        for step in (["fetch", asset["id"]], cmd[1:]):
+            r = subprocess.run(tool + step, capture_output=True, text=True, timeout=900)
+            if r.returncode != 0:
+                problems.append(f"{' '.join(['nova-assets', *step])}: {(r.stderr or r.stdout).strip()[-400:]}")
+                break
+        else:
+            imported += [f"{asset['to']}/{Path(x).name}" for x in asset["members"]]
+    return imported, problems
+
+
+def cmd_templates(a) -> int:
+    return out({"templates": {k: v.get("about", "") for k, v in templates().items()},
+                "default": "starter (a rolling ball: only for tests and tiny prototypes; new games use third-person or "
+                "their own models)"}, a.json, 0)
 
 
 def cmd_adopt(a) -> int:
@@ -791,6 +867,7 @@ def main(argv=None) -> int:
     s.add_argument("dir")
     s.add_argument("--name", required=True)
     s.add_argument("--identity")
+    s.add_argument("--template", choices=["starter", *templates()], default="starter")
     s = sub.add_parser("adopt")
     s.add_argument("dir")
     s.add_argument("--name")
@@ -811,11 +888,13 @@ def main(argv=None) -> int:
     s.add_argument("src")
     s.add_argument("out")
     sub.add_parser("doctor")
+    sub.add_parser("templates")
     a = ap.parse_args(argv)
     if "--json" in (argv if argv is not None else sys.argv[1:]):
         a.json = True
     return {"init": cmd_init, "adopt": cmd_adopt, "check": cmd_check, "packages": cmd_packages, "rules": cmd_rules,
-            "workflow": cmd_workflow, "pack-web": cmd_pack_web, "doctor": cmd_doctor}[a.cmd](a)
+            "workflow": cmd_workflow, "pack-web": cmd_pack_web, "doctor": cmd_doctor,
+            "templates": cmd_templates}[a.cmd](a)
 
 
 if __name__ == "__main__":

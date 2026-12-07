@@ -1,0 +1,9 @@
+{
+ "about": "NOVA's third-person template (docs/UNITY.md): `nova-unity init DIR --name N --template third-person` writes the starter, then these files over it, removes the rolling-ball files, adds the packages and imports the CC0 models with nova-assets (ledger + CREDITS.md). Reuse first: Mecanim Humanoid + Playables for animation, Cinemachine 3 for the camera, the Input System for the Xbox controller, Quaternius' Universal Animation Library (Mannequin + 46 clips) and Kenney's Nature Kit.",
+ "remove": ["Assets/Game/PlayerBall.cs", "Assets/Game/FollowCamera.cs", "Assets/Game/Pickup.cs", "Assets/Tests/PlayMode/PlayerBallTests.cs"],
+ "packages": ["com.unity.cinemachine"],
+ "assets": [
+  {"id": "quaternius-universal-animation-library", "members": ["Unity/AnimationLibrary_Unity_Standard.fbx"], "to": "Assets/Resources/Models/Characters/Humanoid"},
+  {"id": "kenney-nature-kit", "members": ["FBX format/tree_oak.fbx", "FBX format/tree_default.fbx", "FBX format/tree_pineDefaultA.fbx", "FBX format/rock_largeA.fbx", "FBX format/rock_largeC.fbx", "FBX format/plant_bushLarge.fbx", "FBX format/log_large.fbx", "FBX format/campfire_stones.fbx"], "to": "Assets/Resources/Models/Props"}
+ ]
+}
