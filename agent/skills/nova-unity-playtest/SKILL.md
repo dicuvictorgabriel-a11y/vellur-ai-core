@@ -37,8 +37,11 @@ load the scene), then drive it like a player:
 - `NovaBot` (namespace `Nova`, assembly `Nova.Bots`, needs `com.unity.inputsystem`): `Press`, `Hold`, `Combo`, `Move`,
   `Look`, `Sticks`, `MoveTo(actor, target, arrive, timeout, view, sprint)`, `Release`, `Remove`. The game reads it as
   a real `Gamepad` (`Gamepad.current`, Input Actions bound to `<Gamepad>`). `GamepadButton` needs
-  `using UnityEngine.InputSystem.LowLevel;`. While the bot plays, input is accepted without window focus
-  (batch-mode CI has none); read input in `Update`, not only in UI callbacks.
+  `using UnityEngine.InputSystem.LowLevel;`. Read input in `Update`, not only in UI callbacks. **In GitHub Actions
+  (batch mode) the bot's input does not reach the game yet** (NOVA kit limit): prove movement there through your
+  own drive method (`player.Drive(...)`), and start NovaBot tests with
+  `if (Application.isBatchMode) Assert.Ignore("virtual controller: owner's Editor only");` — they run in
+  `nova-director playtest`.
 - `NovaPlaytest.Capture("name")`: Game view PNG + `shot.<name>.black/.white/.magenta/.mean/.contrast/.frozen`.
   Take few, meaningful captures (start, the key moment, the result); NOVA keeps the first six.
   In GitHub Actions (batch mode, no graphics) Capture returns at once (`shot.skipped`); never use

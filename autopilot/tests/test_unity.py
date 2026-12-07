@@ -60,6 +60,78 @@ def problems(out) -> str:
 
 
 # ── nova-unity: init, check, negative cases ────────────────────────────────────────────────────────────────────────
+def test_third_person_template_writes_an_animated_humanoid_game_from_cc0_packs(tmp_path):
+    """Owner decision 2026-12-07: new Unity games start from a working third-person game (animated Humanoid,
+    Cinemachine camera, Xbox controls, CC0 props), never from nothing. The packs are faked offline: the template's
+    members inside zips whose hashes a copy of the index pins, already in the nova-assets cache."""
+    import hashlib, zipfile
+    tpl = json.loads((ROOT / "agent" / "unity" / "templates" / "third-person" / "template.json").read_text())
+    index = json.loads((ROOT / "agent" / "xbox" / "assets" / "index.json").read_text())
+    packs = {p["id"]: p for p in index["packs"]}
+    cache = tmp_path / "cache"
+    for asset in tpl["assets"]:
+        p = packs[asset["id"]]                      # every template pack is a pinned CC0 pack of the index
+        assert p["licence"] == "CC0-1.0"
+        name = p["url"].rsplit("/", 1)[1].replace("%20", " ").replace("%28", "(").replace("%29", ")")
+        (cache / p["id"]).mkdir(parents=True)
+        z = cache / p["id"] / name
+        with zipfile.ZipFile(z, "w") as zf:
+            for m in asset["members"]:
+                zf.writestr(p["root"] + m, b"Kaydara FBX Binary  \x00fake")
+            if p.get("licence_file"):
+                zf.writestr(p["licence_file"], "CC0")
+        p["sha256"] = hashlib.sha256(z.read_bytes()).hexdigest()
+    (tmp_path / "index.json").write_text(json.dumps(index))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    e = env() | {"NOVA_ASSETS_INDEX": str(tmp_path / "index.json"), "NOVA_ASSETS_CACHE": str(cache)}
+    r = subprocess.run([sys.executable, str(TOOL), "--json", "init", str(repo / "game"), "--name", "Meadow",
+                        "--template", "third-person"], capture_output=True, text=True, env=e, timeout=300)
+    out = json.loads(r.stdout[r.stdout.index("{"):])
+    assert r.returncode == 0 and out["ok"] and out["template"] == "third-person", out
+    g = repo / "game"
+    for f in ("Assets/Game/ThirdPersonPlayer.cs", "Assets/Game/HumanoidAnimator.cs", "Assets/Game/PlayerCamera.cs",
+              "Assets/Tests/PlayMode/ThirdPersonTests.cs", "Assets/Nova/Editor/NovaHumanoidImport.cs",
+              "Assets/Resources/Models/Characters/Humanoid/AnimationLibrary_Unity_Standard.fbx",
+              "Assets/Resources/Models/Props/tree_oak.fbx", "assets.lock.json", "CREDITS.md"):
+        assert (g / f).is_file(), f
+    for f in tpl["remove"]:
+        assert not (g / f).exists(), f
+    assert "PlayerBall" not in "".join(x.read_text() for x in (g / "Assets").rglob("*.cs"))
+    deps = json.loads((g / "Packages" / "manifest.json").read_text())["dependencies"]
+    assert deps["com.unity.cinemachine"] == json.loads((ROOT / "agent/unity/unity.json").read_text())["packages"]["catalog"]["com.unity.cinemachine"]["version"]
+    assert "Unity.Cinemachine" in (g / "Assets/Game/Game.asmdef").read_text()
+    ledger = json.loads((g / "assets.lock.json").read_text())
+    assert "Assets/Resources/Models/Characters/Humanoid/AnimationLibrary_Unity_Standard.fbx" in json.dumps(ledger)
+    code, chk = cli("check", str(g))
+    assert code == 0 and chk["ok"], problems(chk)
+    # The runner's presentation facts accept the template as it is: ≥ 3 models, a character, the ledger.
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("runner_mod", ROOT / "agent" / "runner.py")
+    runner = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(runner)
+    look = runner.look_facts(g)
+    assert look["models"] >= 3 and look["character_models"] >= 1 and look["ledger"], look
+    # Without nova-assets' packs (no network) the template still writes the code and says how to finish.
+    e2 = env() | {"NOVA_ASSETS_INDEX": str(tmp_path / "index.json"), "NOVA_ASSETS_CACHE": str(tmp_path / "empty"),
+                  "HTTPS_PROXY": "http://127.0.0.1:9", "https_proxy": "http://127.0.0.1:9"}
+    r = subprocess.run([sys.executable, str(TOOL), "--json", "init", str(repo / "other"), "--name", "Other",
+                        "--template", "third-person"], capture_output=True, text=True, env=e2, timeout=300)
+    out = json.loads(r.stdout[r.stdout.index("{"):])
+    assert r.returncode == 1 and not out["ok"] and out["problems"] and (repo / "other/Assets/Game/ThirdPersonPlayer.cs").is_file()
+
+
+def test_humanoid_import_is_part_of_the_kit_and_matches_the_template_folder():
+    src = (ROOT / "agent/unity/kit/Assets/Nova/Editor/NovaHumanoidImport.cs").read_text()
+    assert "ModelImporterAnimationType.Human" in src and "bakeAxisConversion = true" in src and '"/Humanoid/"' in src
+    assert "Assets/Nova/Editor/NovaHumanoidImport.cs" in TOOL.read_text()
+    tpl = json.loads((ROOT / "agent/unity/templates/third-person/template.json").read_text())
+    assert any(a["to"].endswith("/Humanoid") for a in tpl["assets"])
+    boot = (ROOT / "agent/unity/templates/third-person/Assets/Game/GameBoot.cs").read_text()
+    assert 'Models/Characters/Humanoid/AnimationLibrary_Unity_Standard' in boot
+
+
 def test_init_creates_a_project_that_passes_the_check(tmp_path):
     g = game(tmp_path)
     pins = json.loads((ROOT / "agent" / "unity" / "unity.json").read_text())
@@ -224,6 +296,10 @@ def test_every_kit_file_is_installed_and_the_playtest_tools_are_safe():
     assert "EnableDevice" in bot and "Application.quitting += Remove" in bot          # the owner's pad comes back
     # batch-mode CI has no focus: without IgnoreFocus the game never saw the bot (task 53); restored on Remove
     assert "BackgroundBehavior.IgnoreFocus" in bot and "RestoreFocus();" in bot.split("public static void Remove()")[1]
+    # batch-mode CI still drops the bot's input (runs 47887071863-47899273578): NovaBot tests there are ignored, and the
+    # template proves the same movement through Drive()
+    tpl = (ROOT / "agent/unity/templates/third-person/Assets/Tests/PlayMode/ThirdPersonTests.cs").read_text()
+    assert "if (Application.isBatchMode) Assert.Ignore(" in tpl and "player.Drive(" in tpl
     pt = (kit / "Assets" / "Nova" / "Runtime" / "NovaPlaytest.cs").read_text()
     # batch-mode CI never resumes WaitForEndOfFrame: a capture there hung each test until Unity's timeout (task 53)
     assert "Application.isBatchMode" in pt and pt.index("if (!CanCapture)") < pt.index("new WaitForEndOfFrame()")

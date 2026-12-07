@@ -39,6 +39,10 @@ The two game-ci versions are the last Docker-based releases. Newer ones download
 
 - `agent/nova-unity`: the project tool the agent uses.
   - `init`: new project with NOVA's kit, a starter game and its tests.
+    `--template third-person` (the default for new games in the skill) writes a working third-person game instead:
+    an animated Humanoid (Quaternius' CC0 Universal Animation Library: Mannequin + 46 clips), a CharacterController
+    player, a Cinemachine 3 orbit camera, Xbox controls, CC0 scenery (Kenney Nature Kit) and PlayMode tests. The models
+    are imported with nova-assets (ledger + CREDITS.md). `nova-unity templates` lists the templates.
   - `adopt`: adds the kit to an existing project. It reports the editor version and never changes it.
   - `check`: the deterministic checks:
     - pins, packages, retired packages, kit and workflow (byte for byte);
@@ -52,6 +56,12 @@ The two game-ci versions are the last Docker-based releases. Newer ones download
   - `NovaProbe`, `NovaLive` and `NovaJson` (Runtime) send game state to Live Game, like the Godot route.
   - The `Nova` WebGL template loads `nova-live.js` with `data-engine="unity"`.
 - `agent/unity/starter/`: a rolling-ball game whose world is built from code, with EditMode and PlayMode tests.
+- `agent/unity/templates/third-person/`: `template.json` (files to remove, packages, nova-assets imports) and the
+  files written over the starter. The kit's `NovaHumanoidImport` imports every model in a folder named `Humanoid` as a
+  Mecanim Humanoid (axis conversion baked, `*_Loop` clips looping, root motion baked except `*_RM`), so no `.meta`
+  file is hand-written. Why not Unity's Starter Assets: its Asset Store licence is non-standard, it can only be
+  downloaded with the owner's account and CI would need it committed; the template uses only CC0 models and Unity's
+  own packages.
 - `.github/workflows/nova-unity.yml` (generated at the repository root):
   - jobs `licence` → `test` (EditMode + PlayMode) → `web` (WebGL, flattened to `nova-web`) → `uwp`;
   - `uwp` (Windows) runs only on `nova-ci/xbox/*` branches or a manual dispatch: Unity's UWP build, a Publisher check,
@@ -149,6 +159,12 @@ The browser build is never evidence about the console.
 
 - **Not yet run:**
   - The C# kit, NovaBuild and the starter have passed a syntax check only. They have not been compiled by Unity.
+  - The third-person template (2026-12-07) compiled and ran in Unity 6000.3.10f1 in GitHub Actions (Benchmark,
+    branch nova-ci/web/template-check, runs 47887071863 → 47899273578): Humanoid import, 46 clips, 1.8 m character,
+    walk/sprint/jump/land, camera and the Game Studio tests pass (8/9). The virtual controller (NovaBot) never
+    delivered input in batch mode (stick read 0, also with a per-frame re-send and an explicit update), so that test
+    is ignored in CI and runs only in the owner's Editor. Root cause open. The browser build of the template has not
+    run yet (the CI run that would build it hit a GitHub startup failure).
   - The three game-ci images for 6000.3.10f1 with tag 3.2.2 exist on Docker Hub (checked 2026-12-06).
 - **Licence:** Personal licence activation in CI depends on Unity's licensing servers. game-ci documents the
   `.ulf` + e-mail/password route.

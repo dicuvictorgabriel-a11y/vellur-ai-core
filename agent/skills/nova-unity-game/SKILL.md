@@ -11,9 +11,14 @@ tests, builds the browser version (Live Game) and, on the owner's "Build for Xbo
 failing tests come back to you in the correction run. So: write code that compiles the first time, and check it.
 
 ## Start
-- New game: `nova-unity init . --name GameName` (in the repository root or a game folder). It writes the Unity project,
-  NOVA's kit (`Assets/Nova`, never edit), the WebGL template, `.github/workflows/nova-unity.yml`, and a small starter
-  game in `Assets/Game` with tests in `Assets/Tests`.
+- New game: `nova-unity init . --name GameName --template third-person` (in the repository root or a game folder).
+  It writes the Unity project, NOVA's kit (`Assets/Nova`, never edit), the WebGL template,
+  `.github/workflows/nova-unity.yml` and a **working third-person game to build on** (reuse first): an animated CC0
+  Humanoid (Mannequin + 46 clips: idle, walk, jog, sprint, jump, punches, roll, hits, death, sword, pistol),
+  `ThirdPersonPlayer`, `HumanoidAnimator` (clips by name, cross-fades), `PlayerCamera` (Cinemachine 3 orbit), CC0
+  scenery and `ThirdPersonTests`. Keep player, camera and controls; replace the scenery; add the game's systems and
+  tests. Other Humanoid characters play the same clips if imported into a folder named `Humanoid`. Plain
+  `nova-unity init` (a rolling ball) is only for tiny prototypes.
 - Existing Unity project: `nova-unity adopt PATH`. It adds the kit and workflow only. If the project uses another Unity
   version, `nova-unity check` shows the exact `ProjectVersion.txt` text; upgrading means fixing what check reports.
 - Before you finish, and after every larger change: `nova-unity check .` must print `ok: True`. Read every warning.
@@ -67,7 +72,7 @@ failing tests come back to you in the correction run. So: write code that compil
 ## Presentation standard: never a greybox (mandatory for new games)
 NOVA rejects a new Unity game built from `GameObject.CreatePrimitive` shapes (check `unity_presentation`: at least 3
 imported models, one of them a character, all imported with `nova-assets` so `assets.lock.json` records licences).
-Reuse first, from the first commit:
+Reuse first, from the first commit (the third-person template already passes it: start there):
 - `nova-assets search WORDS --kind model` → `nova-assets fetch ID` → `nova-assets import ID MEMBER… --to
   Assets/Resources/Models/<Group> --project .`. Characters: `quaternius-animated-human` (FBX with animations),
   `quaternius-animated-robot`, `quaternius-animated-mechs`; props: `kenney-pirate-kit` (crates, barrels),
