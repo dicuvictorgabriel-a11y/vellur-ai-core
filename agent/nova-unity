@@ -352,8 +352,11 @@ def install_kit(d: Path, changed: list) -> None:
     root = repo_root(d)
     for rel in KIT_FILES:
         write(d / rel, (SHARE / "kit" / rel).read_bytes(), changed, root)
-    if LIVE_JS.is_file():
-        write(d / LIVE_DEST, LIVE_JS.read_bytes(), changed, root)
+    # Without nova-live.js the browser build has no Live Game bridge and the workflow fails after the whole
+    # (long) Unity build: refuse now instead of writing an incomplete kit.
+    if not LIVE_JS.is_file():
+        raise SystemExit(f"nova-unity: {LIVE_JS} is missing (set NOVA_LIVE_JS): the Nova WebGL template needs nova-live.js")
+    write(d / LIVE_DEST, LIVE_JS.read_bytes(), changed, root)
     write(root / WORKFLOW, workflow(project_rel(d)).encode(), changed, root)
     gi = root / ".gitignore"
     have = gi.read_text(encoding="utf-8").splitlines() if gi.is_file() else []
