@@ -40,6 +40,9 @@ namespace Nova.Studio
             DontDestroyOnLoad(go);
             instance = go.AddComponent<NovaStudioBridge>();
 #endif
+#if UNITY_EDITOR
+            NovaEditorLink.Attach(go);      // Live Director: values from the phone while the owner plays in the Editor
+#endif
         }
 
         /// <summary>Called by nova-live.js with {"rid": n, "cmd": "...", "args": [...]}.</summary>
@@ -187,6 +190,8 @@ namespace Nova.Studio
                     return new Dictionary<string, object>(NovaStudioState.Load(st));
                 case "report":
                     return new Dictionary<string, object>(NovaStudioState.Report);
+                case "tunables":
+                    return Tunables();
                 case "inspector":
                     return NovaStudioTools.Ensure().ShowInspector(a.Count > 0 && a[0] is bool show && show);
             }
@@ -253,6 +258,40 @@ namespace Nova.Studio
                 foreach (var root in scene.GetRootGameObjects()) Walk(root.transform, 0);
             }
             return list;
+        }
+
+        public const int MaxTunables = 300;
+
+        /// <summary>Every editable value in the loaded scenes ([NovaTunable] members first, then lights, cameras,
+        /// physics and the environment), for Live Director: NOVA picks the values an instruction refers to.</summary>
+        static List<object> Tunables()
+        {
+            var game = new List<object>();
+            var builtIn = new List<object>();
+            void Add(GameObject go, string id, string name)
+            {
+                foreach (var d in NovaProps.For(go))
+                {
+                    if (game.Count + builtIn.Count >= MaxTunables) return;
+                    if (d.type != "float" && d.type != "int" && d.type != "bool" && d.type != "color" && d.type != "enum") continue;
+                    var e = d.Describe(go);
+                    e["id"] = id;
+                    e["object"] = name;
+                    (d.category == "gameplay" || d.category == "character" ? game : builtIn).Add(e);
+                }
+            }
+            Add(null, NovaProps.RenderSettingsId, "Scene lighting & environment");
+            foreach (var n in Hierarchy())
+            {
+                if (game.Count + builtIn.Count >= MaxTunables) break;
+                var node = (Dictionary<string, object>)n;
+                var id = node["id"] as string;
+                if (id == NovaProps.RenderSettingsId) continue;
+                var go = NovaIds.Resolve(id);
+                if (go != null && go.activeInHierarchy) Add(go, id, go.name);
+            }
+            game.AddRange(builtIn);
+            return game;
         }
 
         static Dictionary<string, object> Inspect(string id)

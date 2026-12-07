@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type MouseEvent } from "react";
 import { useAsync } from "../../hooks";
 import { errorMessage, timeAgo } from "../../utils";
-import { captureUrl, studioApi, videoUrl, type DirectorSettings, type StudioProject, type TimelineEntry, type View } from "./api";
+import { captureUrl, studioApi, videoUrl, type DirectorSettings, type LiveEntry, type StudioProject, type TimelineEntry, type View } from "./api";
 
 /* Live Director: supervise the agent's game from a phone. Real captures of the Unity Game and Scene views from the
    Editor on the owner's PC (no remote desktop), a timeline with before/after, notes pinned on a capture that go to the
@@ -53,11 +53,22 @@ export function Director({ project }: { project: StudioProject }) {
   if (!d.data) return <section className="n-panel gs-dir" aria-label="Live Director">{d.error ? <p className="gs-error">{d.error}</p> : <p className="gs-muted">Loading Live Director…</p>}</section>;
   const { host, settings, scenes, notes } = d.data;
   const ready = host.state === "ready" && !!d.data.checkout.present;
+  const playing = ready && !!d.data.checkout.playing;
+  const linked = playing && !!d.data.checkout.link;
+  const live = d.data.live ?? [];
 
   const onPin = (e: MouseEvent<HTMLDivElement>) => {
     if (compare || !current?.captures.length) return;
     const r = e.currentTarget.getBoundingClientRect();
     setPin({ x: Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), y: Math.min(1, Math.max(0, (e.clientY - r.top) / r.height)) });
+  };
+  const changeNow = () => {
+    void run("live", async () => {
+      const r = await studioApi.directorLive(project.id, text.trim());
+      const ok = r.changes.filter((c) => c.ok).length;
+      setMsg({ tone: ok ? "ok" : "bad", text: ok ? `${r.say || "Changed"} (${ok} value${ok > 1 ? "s" : ""})` : r.say || "Nothing to change live: send it to the agent." });
+      if (ok) setText("");
+    });
   };
   const send = () => {
     const body = { text: text.trim(), task_id: target || undefined, ...(current?.captures.length ? { job_id: current.job, view: shown } : {}),
@@ -77,7 +88,14 @@ export function Director({ project }: { project: StudioProject }) {
         <strong>Live Director</strong>
         <span className={`n-chip${ready ? " is-ok" : ""}`} data-testid="gs-dir-state">{ready ? "watching your PC" : "PC not ready"}</span>
         {settings.auto ? <span className="n-chip" data-testid="gs-dir-auto">automatic after each agent run</span> : null}
+        {playing ? <span className="n-chip is-ok" data-testid="gs-dir-playing">▶ you are playing</span> : null}
       </div>
+      {playing ? (
+        <p className="gs-muted" data-testid="gs-dir-playing-note">
+          {linked ? "Say what to change and press ⚡ Change it now: values change in the running game within seconds. Agent changes wait until you stop."
+            : "You are playing. Live values need the NOVA kit in this project; agent changes wait until you stop."}
+        </p>
+      ) : null}
       {!ready ? <p className="gs-muted" data-testid="gs-dir-reason">{host.state === "ready" ? "Use Get project below first." : host.reason}</p> : null}
 
       <div className="gs-dir-stage">
@@ -127,12 +145,21 @@ export function Director({ project }: { project: StudioProject }) {
             </select>
           ) : null}
           {pin ? <button className="n-btn is-ghost is-sm" onClick={() => setPin(null)}>Clear point</button> : null}
-          <button className="n-btn is-primary is-sm" disabled={!text.trim() || !target || !!busy} onClick={send} data-testid="gs-dir-send">
+          {linked ? <button className="n-btn is-primary is-sm" disabled={!text.trim() || !!busy} onClick={changeNow} data-testid="gs-dir-live">{busy === "live" ? "Changing…" : "⚡ Change it now"}</button> : null}
+          <button className={`n-btn is-sm${linked ? "" : " is-primary"}`} disabled={!text.trim() || !target || !!busy} onClick={send} data-testid="gs-dir-send">
             {target ? `Send to the agent (task ${target})` : "No agent task yet"}
           </button>
         </div>
       </div>
       {msg ? <p className={msg.tone === "ok" ? "gs-muted" : "gs-error"} role="status">{msg.text}</p> : null}
+
+      {live.length ? (
+        <ul className="gs-list gs-dir-live" aria-label="Live changes" data-testid="gs-dir-livelog">
+          {live.slice(0, 5).map((e, i) => <LiveRow key={e.at} e={e} busy={!!busy}
+            keep={() => run("keep", () => studioApi.directorLiveKeep(project.id, i), "Kept: saved as Game Studio edits (press Save to put them on GitHub)")}
+            undo={() => run("undo", () => studioApi.directorLiveUndo(project.id, i), "Undone in the running game")} />)}
+        </ul>
+      ) : null}
 
       {timeline.length ? (
         <ol className="gs-dir-timeline" aria-label="Visual timeline" data-testid="gs-dir-timeline">
@@ -184,6 +211,25 @@ function Card({ e, on, pick }: { e: TimelineEntry; on: boolean; pick: () => void
         <span>{e.label}</span>
         <small className="gs-muted">{state || timeAgo(e.created)}{e.errors ? ` · ${e.errors} error(s)` : ""}{e.video ? " · video" : ""}</small>
       </button>
+    </li>
+  );
+}
+
+const show = (v: unknown) => Array.isArray(v) ? v.map((x) => typeof x === "number" ? Math.round(x * 100) / 100 : x).join(", ") : typeof v === "number" ? String(Math.round(v * 100) / 100) : String(v);
+
+function LiveRow({ e, busy, keep, undo }: { e: LiveEntry; busy: boolean; keep: () => void; undo: () => void }) {
+  const ok = e.changes.filter((c) => c.ok);
+  return (
+    <li>
+      <strong>“{e.text.slice(0, 80)}”</strong> <small className="gs-muted">· {timeAgo(e.at)}</small>
+      {ok.length ? <div>{ok.map((c) => <div key={c.id + c.key} className="gs-muted">{c.object} › {c.label || c.key}: {show(c.before)} → <strong>{show(c.after)}</strong></div>)}</div>
+        : <div className="gs-muted">{e.say || "nothing changed"}</div>}
+      {ok.length && !e.undone && !e.kept ? (
+        <span className="gs-row">
+          <button className="n-btn is-sm" disabled={busy} onClick={keep}>Keep</button>
+          <button className="n-btn is-ghost is-sm" disabled={busy} onClick={undo}>Undo</button>
+        </span>
+      ) : <small className="gs-muted">{e.kept ? "kept" : e.undone ? "undone" : ""}</small>}
     </li>
   );
 }

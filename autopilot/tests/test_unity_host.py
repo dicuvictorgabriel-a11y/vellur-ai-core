@@ -132,7 +132,7 @@ def test_get_open_compile_play_screenshot_and_status(pc):
     assert s["ok"] and s["screenshot"]
     st = h.status()
     assert st["uloop"] == "3.38.1" and st["projects"]["o/game"] == {"present": True, "library": True, "editor": "Ready",
-                                                                    "scenes": ["Assets/Scenes/Island.unity"]}
+                                                                    "scenes": ["Assets/Scenes/Island.unity"], "playing": False, "link": False}
     calls = uloop_calls(tmp)
     assert all(c["selfupdate_off"] == "1" for c in calls)
     assert not any("execute-dynamic-code" in c["args"] for c in calls)
@@ -264,3 +264,83 @@ def test_try_with_capture_only_after_a_clean_compile(pc):
     git(work, "push", "-q", "-f", str(origin), "HEAD:refs/heads/nova-dev/task-7")
     r = h.run("unity_try", {"repo": "o/game", "branch": "main", "ref": "nova-dev/task-7", "sha": sha, "capture": True})
     assert not r["ok"] and "captures" not in r
+
+
+def editor_link(d):
+    """Stands in for the NOVA kit's NovaEditorLink while Play Mode runs: answers inbox commands in outbox."""
+    live = d / "Library" / "NovaLive"
+    (live / "inbox").mkdir(parents=True, exist_ok=True)
+    (live / "outbox").mkdir(parents=True, exist_ok=True)
+    (live / "state.json").write_text('{"playing": true}')
+    values = {"Boat.speed": 10.0}
+
+    def tick(_seconds=0):
+        (live / "state.json").touch()
+        for f in sorted((live / "inbox").glob("*.json")):
+            m = json.loads(f.read_text())
+            if m["cmd"] == "set":
+                prev = values.get(m["args"][1])
+                values[m["args"][1]] = m["args"][2]
+                reply = {"ok": True, "result": {"previous": prev, "value": m["args"][2]}}
+            elif m["cmd"] == "tunables":
+                reply = {"ok": True, "result": [{"id": "Main:/Boat", "key": "Boat.speed", "type": "float", "value": values["Boat.speed"]}]}
+            else:
+                reply = {"ok": False, "error": "not handled"}
+            f.unlink()
+            (live / "outbox" / f.name).write_text(json.dumps(reply))
+    return tick, values
+
+
+def test_a_game_being_played_is_never_interrupted(pc):
+    h, origin, work, tmp = pc
+    h.run("unity_checkout", {"repo": "o/game", "branch": "main"})
+    d = h.checkout("o/game")
+    tick, values = editor_link(d)
+    st = h.status()["projects"]["o/game"]
+    assert st["playing"] and st["link"]
+    (work / "Assets" / "Scripts" / "Boat.cs").write_text("class Boat { int speed; }\n")
+    git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "agent change")
+    sha = git(work, "rev-parse", "HEAD")
+    git(work, "push", "-q", str(origin), "HEAD:refs/heads/nova-dev/task-8")
+    before = len(uloop_calls(tmp))
+    r = h.run("unity_try", {"repo": "o/game", "branch": "main", "ref": "nova-dev/task-8", "sha": sha, "capture": True})
+    assert not r["ok"] and r["playing"] and git(d, "rev-parse", "HEAD") != sha              # nothing checked out
+    for a in ("unity_compile", "unity_tests", "unity_scene", "unity_back", "unity_checkout"):
+        assert h.run(a, {"repo": "o/game", "branch": "main"})["playing"]
+    assert len(uloop_calls(tmp)) == before                                                   # Unity not even asked
+    c = h.run("unity_capture", {"repo": "o/game", "branch": "main", "play": True})
+    v = h.run("unity_record", {"repo": "o/game", "branch": "main", "seconds": 3})
+    assert c["ok"] and v["ok"]
+    assert not any(x["args"][0] == "control-play-mode" for x in uloop_calls(tmp)[before:])   # never Play, never Stop
+    assert ["screenshot", "--window-name", "Game", "--capture-mode", "rendering"] in [x["args"] for x in uloop_calls(tmp)]
+
+
+def test_live_values_reach_the_running_game_through_the_editor_link(pc):
+    h, origin, work, tmp = pc
+    h.run("unity_checkout", {"repo": "o/game", "branch": "main"})
+    d = h.checkout("o/game")
+    p = {"repo": "o/game", "branch": "main"}
+    assert "press Play" in h.run("unity_live", {**p, "cmds": [{"cmd": "tunables"}]})["detail"]      # no link: refused
+    tick, values = editor_link(d)
+    h._sleep = tick
+    r = h.run("unity_live", {**p, "cmds": [{"cmd": "tunables"}, {"cmd": "set", "args": ["Main:/Boat", "Boat.speed", 14.0]}]})
+    assert r["ok"] and r["live"][0]["result"][0]["key"] == "Boat.speed" and r["live"][1]["result"] == {"previous": 10.0, "value": 14.0}
+    assert values["Boat.speed"] == 14.0 and not list((d / "Library" / "NovaLive" / "inbox").glob("*"))
+    assert "limited" in h.run("unity_live", {**p, "cmds": [{"cmd": "destroy", "args": ["Main:/Boat"]}]})["detail"]
+    h._sleep = lambda s: None                                # the game stops answering: no command is left behind
+    (d / "Library" / "NovaLive" / "state.json").touch()
+    import time as _t
+    t0 = _t.time()
+    r = h.run("unity_live", {**p, "cmds": [{"cmd": "hello"}], "timeout": 0.3})
+    assert not r["ok"] and "no answer" in r["live"][0]["error"] and _t.time() - t0 < 3
+    assert not list((d / "Library" / "NovaLive" / "inbox").glob("*.json"))
+
+
+def test_status_asks_uloop_rarely_during_fast_polling(pc):
+    h, origin, work, tmp = pc
+    h.run("unity_checkout", {"repo": "o/game", "branch": "main"})
+    n0 = len(uloop_calls(tmp))
+    for _ in range(5):
+        h.status()
+    calls = [c["args"][0] for c in uloop_calls(tmp)[n0:]]
+    assert calls.count("-v") <= 1 and calls.count("status") <= 1

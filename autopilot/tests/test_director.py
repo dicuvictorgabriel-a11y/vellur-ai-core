@@ -162,3 +162,87 @@ async def test_agent_capture_needs_the_owner_switch_and_is_rate_limited(studio, 
                   (time.time(), json.dumps({"project_id": pid, "task_id": 60, "by": "agent"})))
     r = await client.post("/autopilot/api/agent/director/capture", headers=RUNNER, json={"task_id": 60})
     assert r.status_code == 429
+
+
+PLAYING = {**READY14, "version": "1.5.0", "unity": {**READY14["unity"], "projects": {"o/game": {
+    "present": True, "library": True, "editor": "Ready", "scenes": [], "playing": True, "link": True}}}}
+TUNABLES = [{"id": "Main:/Boat", "key": "Boat.speed", "object": "Boat", "label": "Speed", "category": "gameplay", "type": "float",
+             "min": 0, "max": 20, "value": 10}, {"id": "Main:/Sun", "key": "Light.intensity", "object": "Sun", "label": "Intensity",
+                                                  "category": "visual", "type": "float", "min": 0, "max": 100, "value": 1}]
+
+
+class Model:
+    def __init__(self, answer):
+        self.answer, self.prompts = answer, []
+
+    async def handle(self, method, path, q, headers, body, origin):
+        self.prompts.append(json.loads(body))
+
+        class R:
+            status, stream, headers = 200, None, {}
+            content = json.dumps({"choices": [{"message": {"content": json.dumps(self.answer)}}]}).encode()
+        return R()
+
+
+async def answer_live(client, relay, reply):
+    """Play the relay: wait for the next live job and answer it like the Editor link would."""
+    import asyncio
+    for _ in range(80):
+        jobs = (await client.post("/autopilot/api/xbox/relay/poll", headers=relay, json=PLAYING)).json()
+        live = [j for j in jobs["jobs"] if j["action"] == "unity_live"]
+        if live:
+            assert jobs["poll_interval"] == 2                                          # fast while live
+            await finish_job(client, relay, live[0]["id"], {"ok": True, "detail": "live", "live": reply(live[0]["unity"]["cmds"])})
+            return live[0]["unity"]["cmds"]
+        await asyncio.sleep(0.05)
+    raise AssertionError("no live job")
+
+
+async def test_live_change_while_playing_then_keep_and_undo(studio, monkeypatch):  # noqa: F811
+    import asyncio
+    ctrl, mgr, gh, runner, client, svc = studio
+    pid = await project(client)
+    relay = await ready_host(client, {**PLAYING, "version": "1.4.0"})
+    r = await client.post(f"{U}/projects/{pid}/director/live", headers=WRITE, json={"text": "faster boat"})
+    assert r.status_code == 409 and "new home relay" in r.json()["message"]
+    await client.post("/autopilot/api/xbox/relay/poll", headers=relay, json={**READY14, "version": "1.5.0"})
+    r = await client.post(f"{U}/projects/{pid}/director/live", headers=WRITE, json={"text": "faster boat"})
+    assert r.status_code == 409 and "press Play" in r.json()["message"]
+    await client.post("/autopilot/api/xbox/relay/poll", headers=relay, json=PLAYING)
+    model = Model({"changes": [{"i": 0, "value": 99}, {"i": 7, "value": 1}, {"i": 1, "value": "bright"}], "say": "Faster boat."})
+    monkeypatch.setattr(mgr, "router", model)
+    call = asyncio.create_task(client.post(f"{U}/projects/{pid}/director/live", headers=WRITE, json={"text": "faster boat"}))
+    assert await answer_live(client, relay, lambda c: [{"ok": True, "result": TUNABLES}]) == [{"cmd": "tunables", "args": []}]
+    cmds = await answer_live(client, relay, lambda c: [{"ok": True, "result": {"previous": 10, "value": c[0]["args"][2]}}])
+    assert cmds == [{"cmd": "set", "args": ["Main:/Boat", "Boat.speed", 20.0]}]           # clamped; bad index/value dropped
+    entry = (await call).json()
+    assert entry["say"] == "Faster boat." and entry["changes"][0] | {} == {**entry["changes"][0], "before": 10, "after": 20.0, "ok": True}
+    assert "Boat.speed" in model.prompts[0]["messages"][1]["content"] and model.prompts[0]["model"] == "vellur-chat"
+    kept = (await client.post(f"{U}/projects/{pid}/director/live/0/keep", headers=WRITE)).json()
+    assert kept["kept"] == 1 and kept["project"]["state"]["objects"]["Main:/Boat"]["props"]["Boat.speed"] == 20.0
+    call = asyncio.create_task(client.post(f"{U}/projects/{pid}/director/live/0/undo", headers=WRITE))
+    cmds = await answer_live(client, relay, lambda c: [{"ok": True, "result": {"previous": 20, "value": 10}}])
+    assert cmds == [{"cmd": "set", "args": ["Main:/Boat", "Boat.speed", 10]}] and (await call).json()["undone"] == 1
+    view = (await client.get(f"{U}/projects/{pid}/director", headers=ADMIN)).json()
+    assert view["live"][0]["kept"] and view["live"][0]["undone"] and view["checkout"]["playing"]
+
+
+async def test_automatic_and_agent_captures_wait_while_the_owner_plays(studio, monkeypatch):  # noqa: F811
+    ctrl, mgr, gh, runner, client, svc = studio
+    pid = await project(client)
+    relay = await ready_host(client, PLAYING)
+    await client.put(f"{U}/projects/{pid}/director", headers=WRITE, json={"auto": True, "agent": True})
+
+    async def files(tid):
+        return [{"path": "Assets/Scripts/Boat.cs", "content_b64": "Ly8gbmV3"}], None
+    monkeypatch.setattr(mgr, "task_files", files)
+    link_task(ctrl, pid, 70, state="running")
+    await svc.director.tick(force=True)
+    link_task(ctrl, pid, 70, state="done", ended=time.time())
+    await svc.director.tick(force=True)
+    assert "nova-dev/task-70" not in gh.repos["o/game"]["refs"]                       # waits while the owner plays
+    r = await client.post("/autopilot/api/agent/director/capture", headers=RUNNER, json={"task_id": 70})
+    assert r.status_code == 409 and "playing" in r.json()["message"]
+    await client.post("/autopilot/api/xbox/relay/poll", headers=relay, json=READY14)   # the owner pressed Stop
+    await svc.director.tick(force=True)
+    assert "nova-dev/task-70" in gh.repos["o/game"]["refs"]                           # then it happens
