@@ -115,6 +115,12 @@ lucrează, o citește din mers sau o primește la final, cu imaginea atașată. 
 Tot acolo alegi scena de joc (implicit prima scenă din Build Profiles). Ai nevoie de kitul nou al releului (versiunea
 1.4.0): descarcă-l din nou și rulează `xbox-relay.ps1` o dată.
 
+**Butoane simple pentru laptop (și TV):** sus, în Live Director: **▶ Start game** (deschide Unity pe scena jocului
+dacă e închis, îl aduce în față ca să meargă controllerul și pornește jocul), **■ Stop game** și **⏻ Close Unity**
+(închide Unity ca de la butonul X: dacă ai modificări nesalvate, Unity te întreabă pe laptop). Bifa **Fill the screen
+(for the TV)** pune jocul pe tot ecranul cât te joci (cu kitul NOVA în proiect). Celelalte butoane tehnice sunt la
+*More Unity tools*.
+
 **Schimbări în timp real cât te joci:** cât timp jocul rulează în Unity, NOVA **nu-l mai întrerupe** (schimbările
 agentului așteaptă până apeși Stop). În Live Director apare „▶ you are playing” și butonul **⚡ Change it now**: scrii
 de pe telefon ce vrei („barca mai rapidă”, „lumina mai caldă”) și valorile se schimbă în joc în câteva secunde, fără

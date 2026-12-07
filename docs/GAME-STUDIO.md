@@ -87,6 +87,15 @@ at the top of a Game Studio project (`views/gamestudio/Director.tsx`), controlle
 
 ### Playing and live values (relay 1.5.0)
 
+* **One button per intent** (top of the Live Director panel): **▶ Start game** (`unity_start`: open Unity on the
+  playable scene when it is closed, `uloop launch` also brings the Editor to the front so a controller plugged into the
+  PC drives the game, then Play; retried while Unity finishes compiling), **■ Stop game**, **⏻ Close Unity**
+  (`unity_close`: Stop, then `taskkill /PID <pid>` *without* /F — the same as Unity's window close button, so Unity
+  still asks to save — only for the pid in `Library/EditorInstance.json` and only when `tasklist` says it is
+  `Unity.exe`). **Fill the screen (for the TV)** (setting `fill`, default on) makes the kit's link maximize and focus
+  the Game view for that Play session and restore it on Stop (needs the NOVA kit). The status line says in words whether
+  Unity is closed, open, or the game is running. The older host buttons are under *More Unity tools*.
+
 * **Never interrupt the owner's game.** The relay knows the Editor is in Play Mode when the kit's `NovaEditorLink`
   heartbeat `Library/NovaLive/state.json` is fresh (< 4 s) or Unity's `Temp/__Backupscenes` exists. While playing,
   checkout / compile / tests / try / back / scene refuse with "the game is being played…" and change nothing; Capture

@@ -41,7 +41,7 @@ CREATE TABLE IF NOT EXISTS gs_notes (
 );
 CREATE INDEX IF NOT EXISTS gs_notes_task ON gs_notes(task_id, status);
 """
-DEFAULTS = {"auto": False, "agent": False, "scene": "", "views": ["game", "scene"], "record_seconds": 8}
+DEFAULTS = {"auto": False, "agent": False, "scene": "", "views": ["game", "scene"], "record_seconds": 8, "fill": True}
 LIVE_TTL = 120               # seconds the game's list of editable values is reused
 LIVE_SYSTEM = (
     "You change values in a Unity game that is running right now. The owner says what they want; you may ONLY use the "
@@ -79,6 +79,8 @@ class Director:
         if "views" in body:
             vs = [v for v in (body.get("views") or []) if v in ("game", "scene")]
             cur["views"] = list(dict.fromkeys(vs)) or ["game"]
+        if "fill" in body:
+            cur["fill"] = bool(body["fill"])
         if "record_seconds" in body:
             cur["record_seconds"] = max(2, min(20, int(body.get("record_seconds") or 8)))
         self.db.kv_set(f"studio_director_{pid}", cur)
@@ -146,6 +148,32 @@ class Director:
         return self.host._queue(pid, "unity_record", {"repo": r["repo"], "branch": r["branch"],
                                                       "seconds": s["record_seconds"], "scene": s["scene"]})
 
+    def _need_relay(self, st: dict, ver: tuple, what: str) -> None:
+        rel = next((x for x in st.get("relays") or [] if x["name"] == (st.get("host") or {}).get("relay")), {})
+        if tuple(int(x) for x in str(rel.get("version") or "0").split(".")[:3] if x.isdigit()) < ver:
+            raise StudioError("relay_old", f"{what} needs the new home relay: run xbox-relay.ps1 from a new relay kit once "
+                                           "(Settings → Xbox console; the pairing stays)", 409)
+
+    def _fast(self) -> None:
+        xb = getattr(self.studio.agent, "xbox", None)
+        if xb is not None:
+            xb.fast_until = time.time() + 120            # the relay answers within seconds while this runs
+
+    def start_game(self, pid: int) -> dict:
+        """One button: open Unity on the playable scene when needed, bring it to the front and play."""
+        r, st = self._ready_project(pid)
+        self._need_relay(st, (1, 5, 0), "Start game")
+        s = self.settings(pid)
+        self._fast()
+        return self.host._queue(pid, "unity_start", {"repo": r["repo"], "branch": r["branch"], "scene": s["scene"],
+                                                     "maximize": bool(s["fill"])})
+
+    def close_unity(self, pid: int) -> dict:
+        r, st = self._ready_project(pid)
+        self._need_relay(st, (1, 5, 0), "Close Unity")
+        self._fast()
+        return self.host._queue(pid, "unity_close", {"repo": r["repo"], "branch": r["branch"]})
+
     def load_scene(self, pid: int) -> dict:
         r, st = self._ready_project(pid)
         self._need_media(st)
@@ -183,7 +211,9 @@ class Director:
         here = p.get("checkout") or {}
         return {"settings": self.settings(pid), "host": p["status"], "checkout": here, "scenes": here.get("scenes") or [],
                 "tasks": self.tasks(pid), "timeline": self.timeline(pid), "notes": self.notes(pid),
-                "live": (self.db.kv_get(f"studio_live_log_{pid}", []) or [])[:20]}
+                "live": (self.db.kv_get(f"studio_live_log_{pid}", []) or [])[:20],
+                "control": next(({k: j[k] for k in ("id", "action", "status", "ok", "detail", "created")} for j in p.get("jobs") or []
+                                 if j["action"] in ("unity_start", "unity_close", "unity_play", "unity_stop", "unity_open")), None)}
 
     # ── live values while the owner plays ─────────────────────────────────────────────────────────────────────────
     async def _wait_job(self, jid: int, timeout: float) -> dict:
@@ -511,6 +541,7 @@ class SettingsBody(BaseModel):
     scene: str | None = None
     views: list[str] | None = None
     record_seconds: int | None = None
+    fill: bool | None = None
 
 
 class NoteBody(BaseModel):
@@ -578,6 +609,14 @@ def register(app, svc, host, admin, admin_write, call) -> Director:
     @app.post(P + "/scene", dependencies=[Depends(admin_write)])
     async def director_scene(pid: int):
         return await call(d.load_scene, pid)
+
+    @app.post(P + "/start", dependencies=[Depends(admin_write)])
+    async def director_start(pid: int):
+        return await call(d.start_game, pid)
+
+    @app.post(P + "/close", dependencies=[Depends(admin_write)])
+    async def director_close(pid: int):
+        return await call(d.close_unity, pid)
 
     @app.post(P + "/live", dependencies=[Depends(admin_write)])
     async def director_live(pid: int, body: LiveBody):

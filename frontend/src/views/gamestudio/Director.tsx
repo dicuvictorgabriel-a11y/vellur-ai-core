@@ -22,7 +22,9 @@ export function Director({ project }: { project: StudioProject }) {
   const [msg, setMsg] = useState<{ tone: "ok" | "bad"; text: string } | null>(null);
 
   const timeline = d.data?.timeline ?? [];
-  const waiting = timeline.some((e) => e.status === "queued" || e.status === "claimed");
+  const control = d.data?.control ?? null;
+  const controlBusy = !!control && (control.status === "queued" || control.status === "claimed");
+  const waiting = controlBusy || timeline.some((e) => e.status === "queued" || e.status === "claimed");
   useEffect(() => {
     const t = window.setInterval(() => { if (document.visibilityState === "visible") d.reload(); }, waiting ? 5000 : 20000);
     return () => window.clearInterval(t);
@@ -56,6 +58,10 @@ export function Director({ project }: { project: StudioProject }) {
   const playing = ready && !!d.data.checkout.playing;
   const linked = playing && !!d.data.checkout.link;
   const live = d.data.live ?? [];
+  const unityOpen = ready && !!d.data.checkout.editor && !["NotRunning", "ServerUnavailable", "Unreachable"].includes(d.data.checkout.editor);
+  const doing = controlBusy ? (control?.action === "unity_close" ? "Closing Unity on your laptop…" : control?.action === "unity_stop" ? "Stopping the game…"
+    : "Starting the game on your laptop… (the first time Unity needs a minute or two to open)") : "";
+  const state = doing || (!ready ? "Laptop not ready" : playing ? "▶ The game is running on your laptop" : unityOpen ? "Unity is open, the game is stopped" : "Unity is closed");
 
   const onPin = (e: MouseEvent<HTMLDivElement>) => {
     if (compare || !current?.captures.length) return;
@@ -84,6 +90,22 @@ export function Director({ project }: { project: StudioProject }) {
 
   return (
     <section className="n-panel gs-dir" aria-label="Live Director" data-testid="gs-director">
+      <div className="gs-play" data-testid="gs-play">
+        <div className={`gs-play-state${playing ? " is-on" : ""}`} data-testid="gs-play-state" role="status">{state}</div>
+        <div className="gs-play-buttons">
+          {playing ? (
+            <button className="n-btn gs-play-big" disabled={!ready || !!busy || controlBusy} data-testid="gs-play-stop"
+              onClick={() => run("stop", () => studioApi.hostAction(project.id, "stop"))}>■ Stop game</button>
+          ) : (
+            <button className="n-btn is-primary gs-play-big" disabled={!ready || !!busy || controlBusy} data-testid="gs-play-start"
+              onClick={() => run("start", () => studioApi.directorStart(project.id))}>▶ Start game</button>
+          )}
+          <button className="n-btn gs-play-big" disabled={!ready || !!busy || controlBusy || !unityOpen} data-testid="gs-play-close"
+            onClick={() => run("close", () => studioApi.directorClose(project.id))}>⏻ Close Unity</button>
+        </div>
+        <label className="gs-row gs-muted"><input type="checkbox" checked={settings.fill} onChange={(e) => save({ fill: e.target.checked })} data-testid="gs-play-fill" /> Fill the screen (for the TV)</label>
+        {control && control.status === "done" && control.ok === false ? <p className="gs-error" data-testid="gs-play-error">{control.detail}</p> : null}
+      </div>
       <div className="gs-row gs-wrap gs-dir-head">
         <strong>Live Director</strong>
         <span className={`n-chip${ready ? " is-ok" : ""}`} data-testid="gs-dir-state">{ready ? "watching your PC" : "PC not ready"}</span>
@@ -130,8 +152,6 @@ export function Director({ project }: { project: StudioProject }) {
       </div>
 
       <div className="gs-dir-controls">
-        <button className="n-btn" disabled={!ready || !!busy} onClick={() => run("play", () => studioApi.hostAction(project.id, "play"), "Play Mode requested")} data-testid="gs-dir-play">▶ Play</button>
-        <button className="n-btn" disabled={!ready || !!busy} onClick={() => run("stop", () => studioApi.hostAction(project.id, "stop"), "Stop requested")} data-testid="gs-dir-stop">■ Stop</button>
         <button className="n-btn is-primary" disabled={!ready || !!busy} onClick={() => run("capture", () => studioApi.directorCapture(project.id, true), "Capture requested: Unity plays the scene for a few seconds")} data-testid="gs-dir-capture">◉ Capture</button>
         <button className="n-btn" disabled={!ready || !!busy} onClick={() => run("record", () => studioApi.directorRecord(project.id), `Recording ${settings.record_seconds} s of Play Mode`)} data-testid="gs-dir-record">⏺ Record {settings.record_seconds} s</button>
       </div>

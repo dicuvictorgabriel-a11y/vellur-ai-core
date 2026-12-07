@@ -405,6 +405,8 @@ what works and what is broken, and the acceptance checklist. Precision Studio wa
 - Playing (relay 1.5.0): never interrupt the owner's Play Mode (relay refuses checkout/compile/try while playing;
   director defers captures). Live values: `NovaEditorLink` file IPC `Library/NovaLive/` (no ports), one router call
   restricted to indexed tunables, values validated/clamped; Keep → `studio.apply`, Undo → previous values.
+  Owner controls: Start game (`unity_start`), Stop, Close Unity (`unity_close`: graceful taskkill of the verified
+  Unity.exe pid only, never /F). Keep these three as the primary buttons; technical host actions stay folded.
 - Native-first (2026-12-07): the primary editing route is the real Unity Editor on the owner's PC (`app/devhost.py` +
   relay module `static/xbox-relay/nova_unity_host.py`, Unity CLI Loop, Sunshine/Moonlight); WebGL is an optional export.
   Fixed actions only, fail closed (owner authorisation + `unity-setup` + non-admin), agent changes only as approved

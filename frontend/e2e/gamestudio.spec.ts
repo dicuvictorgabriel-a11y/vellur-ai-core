@@ -142,6 +142,10 @@ test("game studio: Live Director on a phone shows real-capture timeline, before/
   const dir = page.getByTestId("gs-director");
   await expect(dir.getByTestId("gs-dir-state")).toHaveText("PC not ready");
   await expect(dir.getByTestId("gs-dir-capture")).toBeDisabled();                 // fails closed without a ready PC
+  await expect(dir.getByTestId("gs-play-state")).toHaveText("Laptop not ready");
+  await expect(dir.getByTestId("gs-play-start")).toBeDisabled();                  // one big Start game button, closed too
+  const big = await dir.getByTestId("gs-play-start").boundingBox();
+  expect(big && big.height).toBeGreaterThanOrEqual(48);                           // easy to tap
   await expect(dir.getByTestId("gs-dir-timeline").getByRole("button")).toHaveCount(2);
   const img = dir.getByTestId("gs-dir-frame").locator("img").first();
   await expect(img).toHaveJSProperty("complete", true);

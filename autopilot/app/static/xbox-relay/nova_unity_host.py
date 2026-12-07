@@ -19,6 +19,11 @@ the scene is written to Library/LastSceneManagerSetup.txt (Unity's own "reopen t
 Live values: while the owner plays in the Editor, the NOVA kit's NovaEditorLink exchanges JSON files with this module in
 Library/NovaLive (inbox → outbox; no network). Its state.json tells that the game is being played: then nothing here
 checks out, compiles, starts or stops anything, so the owner's game is never interrupted.
+
+Simple controls: Start game = open Unity on the playable scene if needed (`uloop launch` also brings it to the front),
+then Play (optionally filling the screen, through the link's play.json). Close Unity = Stop, then ask Unity to close
+like its own window button (`taskkill /PID <Unity's pid>` without /F, the pid read from Library/EditorInstance.json and
+checked to be Unity.exe), so Unity still asks to save unsaved changes.
 """
 from __future__ import annotations
 
@@ -34,7 +39,7 @@ from pathlib import Path
 
 ACTIONS = ("unity_status", "unity_checkout", "unity_open", "unity_compile", "unity_logs", "unity_tests",
            "unity_play", "unity_stop", "unity_screenshot", "unity_try", "unity_back", "unity_checkpoint",
-           "unity_capture", "unity_record", "unity_scene", "unity_live")
+           "unity_capture", "unity_record", "unity_scene", "unity_live", "unity_start", "unity_close")
 LIVE_CMDS = ("hello", "hierarchy", "inspect", "tunables", "set", "transform", "active", "report")
 LIVE_FRESH_S = 4.0           # state.json is rewritten every second while Play Mode runs
 REPO_RE = re.compile(r"^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}$")
@@ -335,6 +340,57 @@ class UnityHost:
         self._need(d)
         r = self._uloop(d, ["control-play-mode", "--action", "Stop"], TIMEOUTS["short"])
         return {"ok": r["code"] == 0, "detail": "Play Mode stopped" if r["code"] == 0 else (r["err"] or r["out"]).strip()[-300:]}
+
+    def _start(self, d: Path, p: dict, branch: str) -> dict:
+        self._need(d)
+        self._cache.clear()
+        if is_playing(d):
+            return {"ok": True, "detail": "the game is already running on your PC", "unity": {"playing": True}}
+        scene = self.scene_for(d, p)
+        running = self._editor_running(d)
+        if scene and not running:
+            self._remember_scene(d, scene)
+        r = self._uloop(d, ["launch"], TIMEOUTS["launch"])
+        if r["code"] != 0:
+            return {"ok": False, "detail": "Unity did not open: " + (r["err"] or r["out"]).strip()[-400:]}
+        live_dir(d).mkdir(parents=True, exist_ok=True)
+        (live_dir(d) / "play.json").write_text(json.dumps({"maximize": bool(p.get("maximize"))}), encoding="utf-8")
+        for attempt in range(4):
+            q = self._uloop(d, ["control-play-mode", "--action", "Play"], TIMEOUTS["short"])
+            if q["code"] == 0:
+                opened = "" if running else f" (Unity opened in {r['seconds']:.0f} s)"
+                return {"ok": True, "detail": f"the game is starting on your PC{opened}",
+                        "unity": {"opened": not running, "seconds": r["seconds"], "scene": scene}}
+            self._sleep(5)
+        (live_dir(d) / "play.json").unlink(missing_ok=True)
+        return {"ok": False, "detail": "Unity is open but did not start the game (still compiling or a dialog is open on the "
+                                       "PC): " + (q["err"] or q["out"]).strip()[-300:]}
+
+    def _unity_pid(self, d: Path) -> int:
+        try:
+            pid = int(json.loads((d / "Library" / "EditorInstance.json").read_text(encoding="utf-8")).get("process_id") or 0)
+        except (OSError, ValueError, AttributeError):
+            return 0
+        if pid <= 0:
+            return 0
+        r = self._cmd(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"], None, TIMEOUTS["short"])
+        return pid if "unity.exe" in r["out"].lower() else 0
+
+    def _close(self, d: Path, p: dict, branch: str) -> dict:
+        self._need(d)
+        self._cache.clear()
+        pid = self._unity_pid(d)
+        if not pid:
+            return {"ok": True, "detail": "Unity is already closed for this project"}
+        if is_playing(d):
+            self._uloop(d, ["control-play-mode", "--action", "Stop"], TIMEOUTS["short"])
+            self._sleep(2)
+        self._cmd(["taskkill", "/PID", str(pid)], None, TIMEOUTS["short"])
+        for _ in range(30):
+            if not self._unity_pid(d):
+                return {"ok": True, "detail": "Unity closed"}
+            self._sleep(1)
+        return {"ok": False, "detail": "Unity is still open: it is probably asking on your PC whether to save changes (answer there)"}
 
     @staticmethod
     def _output_files(d: Path, r: dict, suffixes: tuple) -> list:

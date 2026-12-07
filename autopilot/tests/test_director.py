@@ -246,3 +246,27 @@ async def test_automatic_and_agent_captures_wait_while_the_owner_plays(studio, m
     await client.post("/autopilot/api/xbox/relay/poll", headers=relay, json=READY14)   # the owner pressed Stop
     await svc.director.tick(force=True)
     assert "nova-dev/task-70" in gh.repos["o/game"]["refs"]                           # then it happens
+
+
+async def test_start_game_and_close_unity_are_one_button_each(studio):  # noqa: F811
+    ctrl, mgr, gh, runner, client, svc = studio
+    pid = await project(client)
+    relay = await ready_host(client)                                           # relay 1.4.0: too old
+    r = await client.post(f"{U}/projects/{pid}/director/start", headers=WRITE)
+    assert r.status_code == 409 and "new home relay" in r.json()["message"]
+    await client.post("/autopilot/api/xbox/relay/poll", headers=relay, json={**READY14, "version": "1.5.0"})
+    assert (await client.post(f"{U}/projects/{pid}/director/start")).status_code in (401, 403)      # owner + CSRF only
+    await client.put(f"{U}/projects/{pid}/director", headers=WRITE, json={"scene": "Assets/Scenes/Island.unity", "fill": False})
+    job = (await client.post(f"{U}/projects/{pid}/director/start", headers=WRITE)).json()
+    row = ctrl.db.one("SELECT action, params FROM xbox_jobs WHERE id=?", (job["id"],))
+    params = json.loads(row["params"])
+    assert row["action"] == "unity_start" and params["scene"] == "Assets/Scenes/Island.unity" and params["maximize"] is False
+    view = (await client.get(f"{U}/projects/{pid}/director", headers=ADMIN)).json()
+    assert view["control"]["action"] == "unity_start" and view["control"]["status"] == "queued" and not view["settings"]["fill"]
+    poll = (await client.post("/autopilot/api/xbox/relay/poll", headers=relay, json={**READY14, "version": "1.5.0"})).json()
+    assert poll["poll_interval"] == 2                                          # the relay answers within seconds
+    await finish_job(client, relay, job["id"], {"ok": False, "detail": "Unity is open but did not start the game"})
+    view = (await client.get(f"{U}/projects/{pid}/director", headers=ADMIN)).json()
+    assert view["control"]["ok"] is False and "did not start" in view["control"]["detail"]
+    job = (await client.post(f"{U}/projects/{pid}/director/close", headers=WRITE)).json()
+    assert ctrl.db.one("SELECT action FROM xbox_jobs WHERE id=?", (job["id"],))["action"] == "unity_close"

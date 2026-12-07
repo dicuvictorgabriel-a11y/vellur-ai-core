@@ -4,6 +4,8 @@
 // Library is local and untracked. Only value commands are accepted (the same validated commands Game Studio's browser
 // preview uses). Every second while Play Mode runs it also writes Library/NovaLive/state.json, so the relay knows the
 // owner is playing and never interrupts the game (no automatic checkout, compile, Play or Stop meanwhile).
+// When NOVA's "Start game" button started Play Mode with "fill the screen" (Library/NovaLive/play.json), the Game view
+// is maximized and focused (so a controller drives the game, e.g. on a TV) and restored when Play Mode ends.
 #if UNITY_EDITOR
 using System;
 using System.Collections.Generic;
@@ -21,6 +23,7 @@ namespace Nova.Studio
         const int MaxPerPoll = 20;
         string dir;
         float nextState, nextPoll;
+        UnityEditor.EditorWindow maximized;
 
         public static void Attach(GameObject host)
         {
@@ -38,7 +41,31 @@ namespace Nova.Studio
             catch (Exception)
             {
                 enabled = false;
+                return;
             }
+            Fill();
+        }
+
+        void Fill()
+        {
+            string p = Path.Combine(dir, "play.json");
+            try
+            {
+                if (!File.Exists(p)) return;
+                string text = File.ReadAllText(p);
+                File.Delete(p);
+                if (!text.Replace(" ", "").Contains("\"maximize\":true")) return;
+                Type t = Type.GetType("UnityEditor.GameView,UnityEditor");
+                if (t == null) return;
+                var w = UnityEditor.EditorWindow.GetWindow(t);
+                if (!w.maximized)
+                {
+                    w.maximized = true;
+                    maximized = w;
+                }
+                w.Focus();
+            }
+            catch (Exception) { }
         }
 
         void Update()
@@ -117,6 +144,7 @@ namespace Nova.Studio
         void OnDestroy()
         {
             try { File.Delete(Path.Combine(dir, "state.json")); } catch (Exception) { }
+            try { if (maximized != null) maximized.maximized = false; } catch (Exception) { }
         }
     }
 }
