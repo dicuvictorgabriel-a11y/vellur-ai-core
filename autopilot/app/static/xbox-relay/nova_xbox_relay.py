@@ -9,6 +9,7 @@ to NOVA, printed or written to logs.
   python nova_xbox_relay.py pair      # NOVA address + one-time pairing code + console address/credentials
   python nova_xbox_relay.py run       # keep working (Ctrl+C stops)
   python nova_xbox_relay.py check     # one console diagnosis, printed
+  python nova_xbox_relay.py unity-setup --root D:\\NovaUnity   # optional: Unity development host (nova_unity_host.py)
 
 What it will do: trust NOVA's signing certificate on the console, install/update NOVA's packages, launch and stop
 them, read the process list and take a screenshot; when the owner approves it in NOVA, trust the console's new Device
@@ -34,7 +35,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 CONFIG_DIR = Path(os.environ.get("NOVA_RELAY_HOME")
                   or (Path(os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA") or Path.home()) / "NOVA" / "xbox-relay"))
 CONFIG = CONFIG_DIR / "config.json"
@@ -353,23 +354,43 @@ def trust_certificate(cfg: dict, wanted: str, console_factory=Console) -> dict:
                                   f"({diag.get('machine_name') or 'console'}: {diag.get('auth') or 'no answer'})"}
 
 
-def cycle(nova: Nova, cfg: dict, console_factory=Console) -> tuple[int, list]:
+def unity_host(cfg: dict):
+    """The optional Unity development host (nova_unity_host.py next to this file), or None."""
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from nova_unity_host import UnityHost
+    except ImportError:
+        return None
+    return UnityHost(cfg)
+
+
+def cycle(nova: Nova, cfg: dict, console_factory=Console, host_factory=unity_host) -> tuple[int, list]:
     """One poll: heartbeat with a console diagnosis, then the jobs NOVA hands out. Returns (next interval, results)."""
     try:
         console = console_factory(cfg)
         diag = console.diagnose()
     except Exception as e:  # noqa: BLE001
         console, diag = None, {"reachable": False, "detail": f"relay error: {str(e)[:200]}"}
+    host = host_factory(cfg)
+    try:
+        unity = host.status() if host else {"enabled": False, "missing": True}
+    except Exception as e:  # noqa: BLE001 — the console part keeps working
+        unity = {"enabled": False, "error": str(e)[:200]}
     import openappx
     reply = nova.request("POST", "/autopilot/api/xbox/relay/poll", {
         "version": VERSION, "platform": f"{platform.system()} {platform.release()}",
         "openappx": getattr(openappx, "__version__", "?"), "console": diag,
-        "cert_installed": bool(cfg.get("trusted_certs"))})
+        "cert_installed": bool(cfg.get("trusted_certs")), "unity": unity})
     results = []
     for job in reply.get("jobs") or []:
         log(f"job {job['id']}: {job['action']}")
         try:
-            if job["action"] == "trust_certificate":
+            if job["action"].startswith("unity_"):
+                res = host.run(job["action"], job.get("unity") or {}) if host else \
+                    {"ok": False, "detail": "this relay has no Unity host module (update the relay kit)"}
+                if host and host.cfg.pop("_dirty", None):
+                    save_config(cfg)
+            elif job["action"] == "trust_certificate":
                 res = trust_certificate(cfg, str(job.get("fingerprint") or ""), console_factory)
             else:
                 res = run_job(job, nova, console, cfg) if console else {"ok": False, "detail": diag.get("detail", "")}
@@ -514,6 +535,27 @@ def cmd_run(a) -> int:
         backoff = min(MAX_BACKOFF, backoff * 2)
 
 
+def cmd_unity_setup(a) -> int:
+    """Turn the Unity development host on (or off) for one folder that holds NOVA's project checkouts."""
+    cfg = load_config()
+    if a.off:
+        cfg["unity_host"] = {"enabled": False}
+        save_config(cfg)
+        print("Unity development host: off")
+        return 0
+    root = Path(a.root).expanduser().resolve()
+    home = Path.home().resolve()
+    if root in (home, Path(root.anchor)) or root in home.parents:
+        print("Choose a dedicated folder (for example D:\\NovaUnity), not your home folder or a drive root.")
+        return 2
+    root.mkdir(parents=True, exist_ok=True)
+    keep = (cfg.get("unity_host") or {}).get("projects") or []
+    cfg["unity_host"] = {"enabled": True, "root": str(root), "projects": keep}
+    save_config(cfg)
+    print(f"Unity development host: on, projects in {root}. Restart the relay (run xbox-relay.ps1 again).")
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -525,8 +567,14 @@ def main(argv=None) -> int:
     sub.add_parser("repin").add_argument("--yes", action="store_true", help="do not ask (only on your home network)")
     r = sub.add_parser("run")
     r.add_argument("--once", action="store_true")
+    u = sub.add_parser("unity-setup")
+    u.add_argument("--root", default="")
+    u.add_argument("--off", action="store_true")
     a = ap.parse_args(argv)
-    return {"pair": cmd_pair, "check": cmd_check, "repin": cmd_repin, "run": cmd_run}[a.cmd](a)
+    if a.cmd == "unity-setup" and not a.off and not a.root:
+        ap.error("unity-setup needs --root <folder> (or --off)")
+    return {"pair": cmd_pair, "check": cmd_check, "repin": cmd_repin, "run": cmd_run,
+            "unity-setup": cmd_unity_setup}[a.cmd](a)
 
 
 if __name__ == "__main__":

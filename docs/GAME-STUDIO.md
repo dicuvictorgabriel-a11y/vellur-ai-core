@@ -6,6 +6,44 @@ Edits are saved to the game's own GitHub repository and every build (browser and
 
 Reached from **Settings → Game Studio** (and the command palette). Route `#/gamestudio`, `#/gamestudio/<id>`.
 
+## Native development host (primary route, 2026-12-07)
+
+The real Unity Editor on the owner's own Windows PC is the editing environment; the browser build is an optional export.
+
+```
+Game Studio page ──▶ controller app/devhost.py ──(xbox_jobs queue, relay token, outbound poll)──▶ home relay on the PC
+                                                                                                  nova_unity_host.py
+                                                                     uloop (Unity CLI Loop, named pipe) ──▶ Unity Editor
+owner ◀── Moonlight (phone/tablet/PC) ◀── Sunshine on the PC (home network only) ◀── the Editor's own windows
+```
+
+* **Actions** (fixed, `devhost.SIMPLE`): Get/Update project (`git clone`/fast-forward with the owner's own Git login),
+  Open native editor (`uloop launch`), Play/Stop (`control-play-mode`), Compile, View errors (`get-logs`), Run tests,
+  Screenshot (Game view), Save checkpoint (commit + push from the PC; protected globs refuse it), Back to branch.
+  Manual editing happens in Unity itself (scenes, materials, lighting, values): zero model calls, no build.
+* **AI loop**: *Try this agent change on my PC* (owner approval) → NOVA checks the task's change set against the
+  protection (`studio_guard`), pushes it to `nova-dev/task-<id>` (the workflow only builds `nova-ci/**`, so no Actions
+  run) → the relay fetches, verifies the sha, checks it out detached, compiles → diagnostics in the page → *Send these
+  errors to the agent* posts one concise message to the same session (`AgentManager.message`). GitHub Actions stays the
+  independent verification and release authority (tests, browser export, Xbox package).
+* **Persistence**: one checkout per repository in the owner's chosen folder; Unity's `Library` stays, so later opens are
+  warm. Nothing is recreated; Boat Attack opens from the already imported `boat-attack-studio` repository.
+* **Trust policy (fail closed)**: off until the owner authorises it in Game Studio *and* runs `unity-setup --root
+  <folder>` on the PC; refused when the relay runs as administrator; paths confined to that folder; repository, branch
+  and sha validated; no shell, no free command, `execute-dynamic-code` never called, uloop self-update off; NOVA never
+  sends credentials; agent code reaches the PC only as an approved commit and only on a clean checkout (the owner's
+  unsaved edits are never overwritten). Imported/agent Unity code still runs Editor scripts on import: the setup guide
+  asks for a separate standard Windows user for the host.
+* **Streaming**: Sunshine + Moonlight (GPL-3.0, installed by the owner, LAN only). NOVA stores only the PC address and
+  app name. Moonlight-Web is not integrated (its Internet option relays through a third party).
+* **Measurements**: every result carries seconds measured on the PC (open cold/warm, compile, sync+compile of an agent
+  change); the page shows them with the number of GitHub runs avoided. None exist until the owner's PC runs them.
+* **Builds**: deduplicated per project and target, *Cancel build* cancels GitHub's run (`/actions/runs/{id}/cancel`),
+  running builds show their age and a link to GitHub's progress page.
+* Tests: `autopilot/tests/test_devhost.py` (controller, relay protocol, fail-closed states, agent loop, cancel) and
+  `autopilot/tests/test_unity_host.py` (relay module with real git processes and a fake `uloop`). Nothing here has run on
+  the owner's PC yet.
+
 ## How it fits together
 
 ```
