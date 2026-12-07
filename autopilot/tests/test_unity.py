@@ -431,6 +431,15 @@ async def test_compiler_errors_and_failing_tests_go_back_to_the_agent(unity_rig)
     xf = await mgr.unity.facts(5, static_ok(), "web")
     assert xf["tests"]["failed"] == 1 and "Expected 1 but was 0" in xf["tests"]["failures"][0]
     assert statuses(xf)["xbox_tests"] == "failed"
+    # infrastructure failures name their cause (owner report 2026-12-07)
+    log = ("2026-12-06T21:50:47Z docker: Error response from daemon: manifest for unityci/editor:x-NaN not found\n"
+           "2026-12-06T21:50:47Z ##[error]The process '/usr/bin/docker' failed with exit code 125\n"
+           "2026-12-06T21:50:48Z [Licensing::Module] Error: Access token is unavailable; failed to update\n")
+    ctrl, mgr, gh, admin = unity_rig(CI(secrets_present=SECRETS, log=log,
+                                        jobs={"licence": "success", "test": "failure", "web": "skipped", "uwp": "skipped"}))
+    errs = (await mgr.unity.facts(5, static_ok(), "web"))["ci"]["errors"]
+    assert errs[0].startswith("docker: Error response from daemon: manifest for") and "exit code 125" in errs[1]
+    assert not any("Access token" in e for e in errs)          # harmless shutdown noise of every Unity run
 
 
 @pytest.mark.asyncio

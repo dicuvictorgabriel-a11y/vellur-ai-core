@@ -45,7 +45,11 @@ MAX_TEST_XML = 20 * 1024 * 1024
 START_TIMEOUT = 300                 # GitHub normally starts a pushed workflow within a minute
 ERROR_LINE = re.compile(r"(error CS\d{4}:.*|\w[\w/ .-]*\.cs\(\d+,\d+\): error.*|BuildFailedException.*|"
                         r"Build Finished, Result: Failure.*|##\[error\].*|Scripts have compiler errors.*|"
-                        r"error MSB\d{4}:.*|error C\d{4}:.*|Exception: .*)")
+                        r"error MSB\d{4}:.*|error C\d{4}:.*|Exception: .*|"
+                        # infrastructure causes: without them the agent only saw "docker failed with exit code 125"
+                        # and guessed (owner report 2026-12-07: it blamed disk space for a missing image)
+                        r"docker: Error response from daemon:.*|No space left on device.*|"
+                        r"\[Licensing::Module\] Error: (?!Access token is unavailable).*)")
 TIMESTAMP = re.compile(r"^\d{4}-\d\d-\d\dT[\d:.]+Z\s+")
 
 
