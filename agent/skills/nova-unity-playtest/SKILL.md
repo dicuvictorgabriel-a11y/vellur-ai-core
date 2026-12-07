@@ -40,6 +40,8 @@ load the scene), then drive it like a player:
   `using UnityEngine.InputSystem.LowLevel;`.
 - `NovaPlaytest.Capture("name")`: Game view PNG + `shot.<name>.black/.white/.magenta/.mean/.contrast/.frozen`.
   Take few, meaningful captures (start, the key moment, the result); NOVA keeps the first six.
+  In GitHub Actions (batch mode, no graphics) Capture returns at once (`shot.skipped`); never use
+  `WaitForEndOfFrame` yourself in tests: it never resumes there and the test hangs until Unity's timeout.
 - `NovaMetrics.Sample/Count/Set`: your feel numbers (`combat.hitstop_ms`, `npc.stuck`, `ragdoll.getup_ok_ratio`).
   Samples give `.count .mean .min .max .p50 .p95 .p99`.
 - Assert real effects (moved, fell, got up, took damage, broke) with timeouts; never `Assert.Pass` or an empty test.

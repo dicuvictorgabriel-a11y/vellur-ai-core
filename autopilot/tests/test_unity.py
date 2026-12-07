@@ -222,6 +222,9 @@ def test_every_kit_file_is_installed_and_the_playtest_tools_are_safe():
     assert "SubsystemRegistration" in metrics and "HideAndDontSave" not in metrics   # reset per Play session, no leak
     bot = (kit / "Assets" / "Nova" / "Bots" / "NovaBot.cs").read_text()
     assert "EnableDevice" in bot and "Application.quitting += Remove" in bot          # the owner's pad comes back
+    pt = (kit / "Assets" / "Nova" / "Runtime" / "NovaPlaytest.cs").read_text()
+    # batch-mode CI never resumes WaitForEndOfFrame: a capture there hung each test until Unity's timeout (task 53)
+    assert "Application.isBatchMode" in pt and pt.index("if (!CanCapture)") < pt.index("new WaitForEndOfFrame()")
 
 
 # ── nova-xbox knows the unity6 engine ──────────────────────────────────────────────────────────────────────────────
