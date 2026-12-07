@@ -121,7 +121,7 @@ class DevHost:
             params["message"] = "Game Studio checkpoint (native Editor)"
         return self._queue(pid, SIMPLE[name], params)
 
-    async def try_task(self, pid: int, tid: int) -> dict:
+    async def try_task(self, pid: int, tid: int, capture: bool = False, by: str = "owner") -> dict:
         """The owner approves an agent task's change for the PC: NOVA pushes the checked change set to nova-dev/task-<id>
         (no Actions run) and the relay checks out exactly that commit and compiles it there."""
         from .agent import GitHub
@@ -150,8 +150,13 @@ class DevHost:
                 await gh._req("PATCH", f"/repos/{r['repo']}/git/refs/heads/{ref}", json={"sha": sha, "force": True})
         finally:
             await gh.c.aclose()
-        self.db.event("info", "studio", f"owner sent task {tid} to the development host", project=pid, sha=sha[:12])
-        return self._queue(pid, "unity_try", {"repo": r["repo"], "branch": r["branch"], "ref": ref, "sha": sha, "task_id": tid})
+        who = {"owner": "owner sent", "auto": "Live Director sent (automatic)", "agent": "agent asked to capture"}.get(by, by)
+        self.db.event("info", "studio", f"{who} task {tid} to the development host", project=pid, sha=sha[:12])
+        params = {"repo": r["repo"], "branch": r["branch"], "ref": ref, "sha": sha, "task_id": tid}
+        if capture:              # Live Director (app/director.py): compile, then capture the real views in Play Mode
+            s = self.studio.director.settings(pid) if getattr(self.studio, "director", None) else {}
+            params.update(capture=True, views=s.get("views") or ["game", "scene"], scene=s.get("scene") or "", by=by)
+        return self._queue(pid, "unity_try", params)
 
     async def send_to_agent(self, pid: int, jid: int) -> dict:
         """Concise compile diagnostics from the PC go back to the same agent session (one message, no CI run)."""
@@ -202,6 +207,8 @@ def register(app, svc, admin, admin_write, call) -> DevHost:
 
     host = DevHost(svc)
     svc.devhost = host
+    from . import director
+    director.register(app, svc, host, admin, admin_write, call)
     P = "/autopilot/api/studio"
 
     @app.get(P + "/host", dependencies=[Depends(admin)])

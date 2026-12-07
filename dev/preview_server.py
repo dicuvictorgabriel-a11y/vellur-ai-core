@@ -319,7 +319,52 @@ def seed_demo_studio(db, data_dir: str) -> int:
                                                     "licence": {"ok": True, "name": "MIT License"}}),
                                         json.dumps({"schema": 1, "revision": 0, "objects": {}, "spawned": [], "deleted": []}),
                                         0, "", None, now, now))
+    seed_demo_director(db, data_dir, pid)
     return pid
+
+
+def _demo_png(w: int, h: int, pixel) -> bytes:
+    """A tiny PNG drawn in pure Python (the preview has no image library): stands in for a Unity capture."""
+    import struct
+    import zlib
+    rows = b"".join(b"\x00" + bytes(c for x in range(w) for c in pixel(x / w, y / h)) for y in range(h))
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows, 6)) + chunk(b"IEND", b""))
+
+
+def seed_demo_director(db, data_dir: str, pid: int) -> None:
+    """Two simulated Live Director captures (before/after) so the timeline and comparison can be seen in the preview.
+    They are drawn here, not taken from a PC: the detail text says so."""
+    shots = Path(data_dir) / "xbox" / "shots"
+    shots.mkdir(parents=True, exist_ok=True)
+    now = time.time()
+
+    def game(dark):
+        def px(x, y):
+            if y < 0.45:                                            # sky
+                return (int(90 + 80 * y), int(140 + 60 * y), 220) if not dark else (40, 50, int(90 + 40 * y))
+            boat = abs(x - 0.5) < 0.08 and 0.5 < y < 0.58
+            if boat:
+                return (230, 90, 40) if not dark else (90, 40, 30)
+            wave = int(20 * ((x * 37 + y * 11) % 1))
+            return (20, 90 + wave, 140 + wave) if not dark else (10, 40 + wave // 2, 70)
+        return px
+
+    def scene(x, y):
+        if int(x * 24) % 4 == 0 or int(y * 14) % 3 == 0:
+            return (110, 110, 118)
+        return (70, 72, 80)
+    for i, dark in enumerate((True, False)):
+        jid = db.x("INSERT INTO xbox_jobs(build_id,action,status,created,claimed,finished,result,params) VALUES(NULL,?,?,?,?,?,?,?)",
+                   ("unity_capture", "done", now - 600 + i * 300, now - 600 + i * 300, now - 590 + i * 300,
+                    json.dumps({"ok": True, "detail": "demo capture (simulated in the preview, not from a real PC)",
+                                "screenshot": True, "captures": ["game", "scene"]}),
+                    json.dumps({"project_id": pid}))).lastrowid
+        (shots / f"{jid}-game.png").write_bytes(_demo_png(320, 180, game(dark)))
+        (shots / f"{jid}-scene.png").write_bytes(_demo_png(320, 180, scene))
 
 
 def seed_long_task(db, n: int) -> int:

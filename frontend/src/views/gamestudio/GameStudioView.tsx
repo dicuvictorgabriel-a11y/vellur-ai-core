@@ -20,6 +20,7 @@ import {
   type Value,
   type Vec3,
 } from "./api";
+import { Director } from "./Director";
 import { NativeHost } from "./NativeHost";
 import "./gamestudio.css";
 
@@ -448,6 +449,7 @@ function Workspace({ id }: { id: number }) {
         </div>
       ) : null}
       {importing ? <ImportStatus project={project} onChange={setProject} /> : null}
+      {!importing ? <Director project={project} /> : null}
       {!importing ? <NativeHost project={project} /> : null}
 
       <div className="gs-main">

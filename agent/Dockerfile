@@ -106,6 +106,7 @@ COPY nova-browser-check /usr/local/bin/nova-browser-check
 COPY nova-webcheck /usr/local/bin/nova-webcheck
 COPY nova-xbox /usr/local/bin/nova-xbox
 COPY nova-unity /usr/local/bin/nova-unity
+COPY nova-director /usr/local/bin/nova-director
 # nova-assets reads the curated CC0 index from /usr/local/share/nova/xbox/assets (copied with xbox/ below).
 COPY nova-assets /usr/local/bin/nova-assets
 COPY xbox /usr/local/share/nova/xbox

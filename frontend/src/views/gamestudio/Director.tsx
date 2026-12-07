@@ -1,0 +1,189 @@
+import { useEffect, useMemo, useState, type MouseEvent } from "react";
+import { useAsync } from "../../hooks";
+import { errorMessage, timeAgo } from "../../utils";
+import { captureUrl, studioApi, videoUrl, type DirectorSettings, type StudioProject, type TimelineEntry, type View } from "./api";
+
+/* Live Director: supervise the agent's game from a phone. Real captures of the Unity Game and Scene views from the
+   Editor on the owner's PC (no remote desktop), a timeline with before/after, notes pinned on a capture that go to the
+   agent, Play/Stop/Capture/Record. Everything goes through the native development host (app/director.py). */
+
+type Pin = { x: number; y: number };
+
+export function Director({ project }: { project: StudioProject }) {
+  const d = useAsync(() => studioApi.director(project.id), [project.id]);
+  const [view, setView] = useState<View>("game");
+  const [sel, setSel] = useState<number | null>(null);
+  const [compare, setCompare] = useState(false);
+  const [split, setSplit] = useState(50);
+  const [pin, setPin] = useState<Pin | null>(null);
+  const [text, setText] = useState("");
+  const [task, setTask] = useState<number | "">("");
+  const [busy, setBusy] = useState("");
+  const [msg, setMsg] = useState<{ tone: "ok" | "bad"; text: string } | null>(null);
+
+  const timeline = d.data?.timeline ?? [];
+  const waiting = timeline.some((e) => e.status === "queued" || e.status === "claimed");
+  useEffect(() => {
+    const t = window.setInterval(() => { if (document.visibilityState === "visible") d.reload(); }, waiting ? 5000 : 20000);
+    return () => window.clearInterval(t);
+  }, [waiting, d]);
+
+  const shots = useMemo(() => timeline.filter((e) => e.captures.length || e.video), [timeline]);
+  const current = shots.find((e) => e.job === sel) ?? shots[0];
+  const shown: View = current && !current.captures.includes(view) ? current.captures[0] ?? "game" : view;
+  const before = current ? shots.find((e) => e.job < current.job && e.captures.includes(shown)) : undefined;
+  const tasks = d.data?.tasks ?? [];
+  const target = task || tasks.find((t) => t.running)?.id || tasks[0]?.id;
+
+  const run = async (key: string, f: () => Promise<unknown>, ok?: string) => {
+    setBusy(key);
+    setMsg(null);
+    try {
+      await f();
+      if (ok) setMsg({ tone: "ok", text: ok });
+      d.reload();
+    } catch (e) {
+      setMsg({ tone: "bad", text: errorMessage(e) });
+    } finally {
+      setBusy("");
+    }
+  };
+  const save = (data: Partial<DirectorSettings>) => run("settings", () => studioApi.directorSettings(project.id, data));
+
+  if (!d.data) return <section className="n-panel gs-dir" aria-label="Live Director">{d.error ? <p className="gs-error">{d.error}</p> : <p className="gs-muted">Loading Live Director…</p>}</section>;
+  const { host, settings, scenes, notes } = d.data;
+  const ready = host.state === "ready" && !!d.data.checkout.present;
+
+  const onPin = (e: MouseEvent<HTMLDivElement>) => {
+    if (compare || !current?.captures.length) return;
+    const r = e.currentTarget.getBoundingClientRect();
+    setPin({ x: Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), y: Math.min(1, Math.max(0, (e.clientY - r.top) / r.height)) });
+  };
+  const send = () => {
+    const body = { text: text.trim(), task_id: target || undefined, ...(current?.captures.length ? { job_id: current.job, view: shown } : {}),
+      ...(pin ? { x: pin.x, y: pin.y } : {}) };
+    void run("note", async () => {
+      const r = await studioApi.directorNote(project.id, body);
+      setText("");
+      setPin(null);
+      setMsg({ tone: "ok", text: r.sent ? `Sent to the agent (task ${r.note.task_id}).` :
+        `Waiting for the agent: task ${r.note.task_id} reads it while it works, or gets it when this run ends.` });
+    });
+  };
+
+  return (
+    <section className="n-panel gs-dir" aria-label="Live Director" data-testid="gs-director">
+      <div className="gs-row gs-wrap gs-dir-head">
+        <strong>Live Director</strong>
+        <span className={`n-chip${ready ? " is-ok" : ""}`} data-testid="gs-dir-state">{ready ? "watching your PC" : "PC not ready"}</span>
+        {settings.auto ? <span className="n-chip" data-testid="gs-dir-auto">automatic after each agent run</span> : null}
+      </div>
+      {!ready ? <p className="gs-muted" data-testid="gs-dir-reason">{host.state === "ready" ? "Use Get project below first." : host.reason}</p> : null}
+
+      <div className="gs-dir-stage">
+        <div className="n-seg gs-dir-views" role="tablist" aria-label="Unity view">
+          {(["game", "scene"] as View[]).map((v) => (
+            <button key={v} role="tab" aria-selected={shown === v} className={shown === v ? "is-on" : ""} disabled={!!current && !current.captures.includes(v)}
+              onClick={() => setView(v)} data-testid={`gs-dir-view-${v}`}>{v === "game" ? "Game" : "Scene"}</button>
+          ))}
+          <button aria-pressed={compare} className={compare ? "is-on" : ""} disabled={!before} onClick={() => setCompare(!compare)} data-testid="gs-dir-compare">Before / after</button>
+        </div>
+        {current?.captures.length ? (
+          <div className={`gs-dir-frame${compare ? " is-compare" : ""}`} onClick={onPin} data-testid="gs-dir-frame">
+            <img src={captureUrl(current.job, shown)} alt={`${shown === "game" ? "Game" : "Scene"} view from your PC: ${current.label}`} draggable={false} />
+            {compare && before ? (
+              <img className="gs-dir-before" src={captureUrl(before.job, shown)} alt={`Before: ${before.label}`} style={{ clipPath: `inset(0 ${100 - split}% 0 0)` }} draggable={false} data-testid="gs-dir-before" />
+            ) : null}
+            {compare ? <span className="gs-dir-split" style={{ left: `${split}%` }} aria-hidden /> : null}
+            {pin && !compare ? <span className="gs-dir-pin" style={{ left: `${pin.x * 100}%`, top: `${pin.y * 100}%` }} data-testid="gs-dir-pin" aria-hidden /> : null}
+          </div>
+        ) : current?.video ? null : (
+          <div className="gs-dir-empty" data-testid="gs-dir-empty">No capture yet. Press Capture to see the game as it really looks in Unity on your PC.</div>
+        )}
+        {compare && before ? (
+          <label className="gs-dir-range">
+            <span className="gs-muted">Before · task {before.task_id ?? "–"} · {timeAgo(before.created)}</span>
+            <input type="range" min={0} max={100} value={split} onChange={(e) => setSplit(Number(e.target.value))} aria-label="Before / after divider" />
+            <span className="gs-muted">After</span>
+          </label>
+        ) : null}
+        {current?.video ? <video className="gs-dir-video" src={videoUrl(current.job)} controls playsInline muted data-testid="gs-dir-video" /> : null}
+        {current ? <p className="gs-muted gs-dir-caption">{current.label} · {timeAgo(current.created)}{current.errors ? ` · ${current.errors} compile error(s)` : ""}</p> : null}
+      </div>
+
+      <div className="gs-dir-controls">
+        <button className="n-btn" disabled={!ready || !!busy} onClick={() => run("play", () => studioApi.hostAction(project.id, "play"), "Play Mode requested")} data-testid="gs-dir-play">▶ Play</button>
+        <button className="n-btn" disabled={!ready || !!busy} onClick={() => run("stop", () => studioApi.hostAction(project.id, "stop"), "Stop requested")} data-testid="gs-dir-stop">■ Stop</button>
+        <button className="n-btn is-primary" disabled={!ready || !!busy} onClick={() => run("capture", () => studioApi.directorCapture(project.id, true), "Capture requested: Unity plays the scene for a few seconds")} data-testid="gs-dir-capture">◉ Capture</button>
+        <button className="n-btn" disabled={!ready || !!busy} onClick={() => run("record", () => studioApi.directorRecord(project.id), `Recording ${settings.record_seconds} s of Play Mode`)} data-testid="gs-dir-record">⏺ Record {settings.record_seconds} s</button>
+      </div>
+
+      <div className="gs-dir-note">
+        <textarea className="n-control" rows={2} value={text} onChange={(e) => setText(e.target.value)} placeholder={pin ? "What should change here?" : "Tap the picture to point at something, then tell the agent what to change"} aria-label="Note to the agent" data-testid="gs-dir-text" />
+        <div className="gs-row gs-wrap">
+          {tasks.length > 1 ? (
+            <select className="n-control" value={target ?? ""} onChange={(e) => setTask(Number(e.target.value) || "")} aria-label="Agent task">
+              {tasks.map((t) => <option key={t.id} value={t.id}>Task {t.id}{t.running ? " (working)" : ""}: {t.title.slice(0, 40)}</option>)}
+            </select>
+          ) : null}
+          {pin ? <button className="n-btn is-ghost is-sm" onClick={() => setPin(null)}>Clear point</button> : null}
+          <button className="n-btn is-primary is-sm" disabled={!text.trim() || !target || !!busy} onClick={send} data-testid="gs-dir-send">
+            {target ? `Send to the agent (task ${target})` : "No agent task yet"}
+          </button>
+        </div>
+      </div>
+      {msg ? <p className={msg.tone === "ok" ? "gs-muted" : "gs-error"} role="status">{msg.text}</p> : null}
+
+      {timeline.length ? (
+        <ol className="gs-dir-timeline" aria-label="Visual timeline" data-testid="gs-dir-timeline">
+          {timeline.slice(0, 30).map((e) => <Card key={e.job} e={e} on={e.job === current?.job} pick={() => { setSel(e.job); setCompare(false); setPin(null); }} />)}
+        </ol>
+      ) : null}
+
+      {notes.length ? (
+        <ul className="gs-list" aria-label="Notes to the agent" data-testid="gs-dir-notes">
+          {notes.slice(0, 5).map((n) => (
+            <li key={n.id}>{n.text.slice(0, 120)} <small className="gs-muted">· task {n.task_id} · {n.status === "pending" ? "waiting" : n.status === "read" ? "read by the agent" : "sent"} · {timeAgo(n.created)}</small></li>
+          ))}
+        </ul>
+      ) : null}
+
+      <details className="gs-dir-settings">
+        <summary>Director settings</summary>
+        <label className="gs-check"><input type="checkbox" checked={settings.auto} onChange={(e) => save({ auto: e.target.checked })} data-testid="gs-dir-set-auto" />
+          After each agent run, try the change on my PC and capture it automatically</label>
+        <label className="gs-check"><input type="checkbox" checked={settings.agent} onChange={(e) => save({ agent: e.target.checked })} data-testid="gs-dir-set-agent" />
+          Let the agent compile on my PC and look at the real captures while it works (a few times per hour)</label>
+        <p className="gs-muted">Both run the agent's checked change (protected parts refused) in the Unity host folder on your PC, never anywhere else.</p>
+        <label>Playable scene{" "}
+          <select className="n-control" value={settings.scene} onChange={(e) => save({ scene: e.target.value })} aria-label="Playable scene" data-testid="gs-dir-scene">
+            <option value="">First scene in Build Profiles{scenes[0] ? ` (${scenes[0]})` : ""}</option>
+            {scenes.map((s) => <option key={s} value={s}>{s}</option>)}
+          </select>
+        </label>
+        <div className="gs-row gs-wrap">
+          <button className="n-btn is-sm" disabled={!ready || !!busy} onClick={() => run("scene", () => studioApi.directorScene(project.id), "Unity reopens on the playable scene")} data-testid="gs-dir-load-scene">Reopen Unity on this scene</button>
+          <label>Recording{" "}
+            <select className="n-control" value={settings.record_seconds} onChange={(e) => save({ record_seconds: Number(e.target.value) })} aria-label="Recording length">
+              {[5, 8, 12, 20].map((s) => <option key={s} value={s}>{s} s</option>)}
+            </select>
+          </label>
+        </div>
+      </details>
+    </section>
+  );
+}
+
+function Card({ e, on, pick }: { e: TimelineEntry; on: boolean; pick: () => void }) {
+  const state = e.status === "queued" ? "waiting for the PC" : e.status === "claimed" ? "on the PC now" : e.ok ? "" : "failed";
+  return (
+    <li>
+      <button className={`gs-dir-card${on ? " is-on" : ""}`} onClick={pick} aria-pressed={on} title={e.detail}>
+        {e.captures.length ? <img src={captureUrl(e.job, e.captures.includes("game") ? "game" : e.captures[0])} alt="" loading="lazy" /> :
+          <span className="gs-dir-card-blank">{e.video ? "▶" : state || "–"}</span>}
+        <span>{e.label}</span>
+        <small className="gs-muted">{state || timeAgo(e.created)}{e.errors ? ` · ${e.errors} error(s)` : ""}{e.video ? " · video" : ""}</small>
+      </button>
+    </li>
+  );
+}

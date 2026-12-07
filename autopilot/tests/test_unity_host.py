@@ -30,7 +30,8 @@ a = sys.argv[1:]
 log = pathlib.Path(os.environ["ULOOP_LOG"]); log.open("a").write(json.dumps({"cwd": os.getcwd(), "args": a,
     "selfupdate_off": os.environ.get("ULOOP_DISABLE_SELF_UPDATE")}) + "\n")
 if a == ["-v"]: print("3.38.1"); sys.exit(0)
-if a == ["status"]: print(json.dumps({"State": "Ready"})); sys.exit(0)
+if a == ["status"]:
+    st = os.environ.get("ULOOP_STATE", "Ready"); print(json.dumps({"State": st})); sys.exit(0 if st == "Ready" else 1)
 if a[0] == "compile":
     bad = pathlib.Path("Assets/Scripts/Boat.cs").read_text().count("BROKEN")
     if bad:
@@ -38,8 +39,15 @@ if a[0] == "compile":
         sys.exit(1)
     print(json.dumps({"Success": True, "Errors": [], "Warnings": [{"File": "Assets/A.cs", "Line": 1, "Message": "unused"}]})); sys.exit(0)
 if a[0] == "screenshot":
-    p = pathlib.Path(".uloop/outputs/shot.png"); p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_bytes(b"\x89PNG\r\n\x1a\nfake"); print(json.dumps({"ScreenshotPaths": [str(p)]})); sys.exit(0)
+    w = a[a.index("--window-name") + 1]
+    p = pathlib.Path(f".uloop/outputs/{w}.png"); p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(b"\x89PNG\r\n\x1a\n" + w.encode()); print(json.dumps({"ScreenshotPaths": [str(p)]})); sys.exit(0)
+if a[0] == "record-video":
+    if a[-1] == "stop":
+        p = pathlib.Path(".uloop/outputs/Videos/rec.mp4"); p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"\0\0\0\x18ftypmp42" + b"\0" * int(os.environ.get("ULOOP_VIDEO_BYTES", "64")))
+        print(json.dumps({"OutputPath": str(p.resolve())}))
+    sys.exit(0)
 if a[0] in ("launch", "control-play-mode", "get-logs", "run-tests"): print(json.dumps({"ok": True})); sys.exit(0)
 print("unknown", file=sys.stderr); sys.exit(2)
 """
@@ -79,8 +87,19 @@ def pc(tmp_path, monkeypatch):
     monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
     monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.{tmp_path / 'github'}/.insteadOf")
     monkeypatch.setenv("GIT_CONFIG_VALUE_0", "https://github.com/")
+    (work / "ProjectSettings" / "EditorBuildSettings.asset").write_text(
+        "EditorBuildSettings:\n  m_Scenes:\n  - enabled: 0\n    path: Assets/Scenes/Old.unity\n    guid: 1\n"
+        "  - enabled: 1\n    path: Assets/Scenes/Island.unity\n    guid: 2\n  - enabled: 1\n    path: ../evil.unity\n    guid: 3\n")
+    (work / "Assets" / "Scenes").mkdir()
+    for n in ("Old", "Island", "Menu"):
+        (work / "Assets" / "Scenes" / f"{n}.unity").write_text("%YAML\n")
+    git(work, "add", "-A")
+    git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "scenes")
+    git(work, "push", "-q", str(origin), "HEAD:main")
     cfg = {"unity_host": {"enabled": True, "root": str(root), "projects": []}}
-    return host_mod.UnityHost(cfg), origin, work, tmp_path
+    h = host_mod.UnityHost(cfg)
+    h._sleep = lambda s: None
+    return h, origin, work, tmp_path
 
 
 def uloop_calls(tmp):
@@ -104,7 +123,7 @@ def test_get_open_compile_play_screenshot_and_status(pc):
     d = h.checkout("o/game")
     assert (d / "Assets" / "Scripts" / "Boat.cs").is_file() and h.cfg["projects"] == ["o/game"]
     assert h.run("unity_open", {"repo": "o/game", "branch": "main"})["unity"]["cache"] == "cold"
-    (d / "Library").mkdir()
+    (d / "Library" / "ArtifactDB").mkdir(parents=True)
     assert h.run("unity_open", {"repo": "o/game", "branch": "main"})["unity"]["cache"] == "warm"     # Library kept
     c = h.run("unity_compile", {"repo": "o/game", "branch": "main"})
     assert c["ok"] and c["unity"]["messages"] == [{"severity": "warning", "file": "Assets/A.cs", "line": 1, "message": "unused"}]
@@ -112,11 +131,13 @@ def test_get_open_compile_play_screenshot_and_status(pc):
     s = h.run("unity_screenshot", {"repo": "o/game", "branch": "main"})
     assert s["ok"] and s["screenshot"]
     st = h.status()
-    assert st["uloop"] == "3.38.1" and st["projects"]["o/game"] == {"present": True, "library": True, "editor": "Ready"}
+    assert st["uloop"] == "3.38.1" and st["projects"]["o/game"] == {"present": True, "library": True, "editor": "Ready",
+                                                                    "scenes": ["Assets/Scenes/Island.unity"]}
     calls = uloop_calls(tmp)
     assert all(c["selfupdate_off"] == "1" for c in calls)
     assert not any("execute-dynamic-code" in c["args"] for c in calls)
     assert {tuple(c["args"][:1]) for c in calls} <= {("-v",), ("status",), ("launch",), ("compile",), ("control-play-mode",), ("screenshot",)}
+    assert not (d / "Library" / "LastSceneManagerSetup.txt").exists()        # the Editor was already open: never touched
     assert h.run("unity_checkout", {"repo": "o/game", "branch": "main"})["detail"].startswith("up to date")
 
 
@@ -141,7 +162,7 @@ def test_try_checks_out_only_the_approved_commit_then_back_and_checkpoint(pc):
     git(d, "checkout", "--", ".")
     assert h.run("unity_back", {"repo": "o/game", "branch": "main"})["ok"]
     # the owner saves a scene and a material in the Editor; materials are protected
-    (d / "Assets" / "Scenes").mkdir()
+    (d / "Assets" / "Scenes").mkdir(exist_ok=True)
     (d / "Assets" / "Scenes" / "Main.unity").write_text("%YAML scene\n")
     (d / "Assets" / "Water.mat").write_text("mat\n")
     r = h.run("unity_checkpoint", {"repo": "o/game", "branch": "main", "protected": ["Assets/**/*.mat", "Assets/*.mat"]})
@@ -190,3 +211,56 @@ def test_unity_setup_refuses_home_and_drive_root(tmp_path, monkeypatch):
     assert relay.main(["unity-setup", "--root", str(tmp_path / "NovaUnity")]) == 0
     assert saved["unity_host"]["enabled"] and saved["unity_host"]["root"].endswith("NovaUnity")
     assert relay.main(["unity-setup", "--off"]) == 0 and saved["unity_host"] == {"enabled": False}
+
+
+def test_playable_scene_is_opened_automatically(pc, monkeypatch):
+    h, origin, work, tmp = pc
+    h.run("unity_checkout", {"repo": "o/game", "branch": "main"})
+    d = h.checkout("o/game")
+    monkeypatch.setenv("ULOOP_STATE", "NotRunning")
+    r = h.run("unity_open", {"repo": "o/game", "branch": "main"})
+    assert r["ok"] and r["unity"]["scene"] == "Assets/Scenes/Island.unity"         # first ENABLED build scene, not ../evil
+    setup = (d / "Library" / "LastSceneManagerSetup.txt").read_text()
+    assert "- path: Assets/Scenes/Island.unity" in setup and "isActive: 1" in setup
+    r = h.run("unity_open", {"repo": "o/game", "branch": "main", "scene": "Assets/Scenes/Menu.unity"})
+    assert r["unity"]["scene"] == "Assets/Scenes/Menu.unity"                       # the owner's choice
+    assert h.run("unity_open", {"repo": "o/game", "branch": "main", "scene": "Assets/../../x.unity"})["unity"]["scene"] == "Assets/Scenes/Island.unity"
+    r = h.run("unity_scene", {"repo": "o/game", "branch": "main", "scene": "Assets/Scenes/Menu.unity"})
+    assert r["ok"] and ["launch", "-r"] in [c["args"] for c in uloop_calls(tmp)]
+
+
+def test_capture_both_views_in_play_mode_and_record(pc, monkeypatch):
+    h, origin, work, tmp = pc
+    h.run("unity_checkout", {"repo": "o/game", "branch": "main"})
+    r = h.run("unity_capture", {"repo": "o/game", "branch": "main", "views": ["game", "scene", "inspector"], "play": True})
+    assert r["ok"] and [c["view"] for c in r["captures"]] == ["game", "scene"]
+    import base64
+    assert base64.b64decode(r["captures"][1]["png"]).endswith(b"Scene") and r["screenshot"] == r["captures"][0]["png"]
+    args = [c["args"] for c in uloop_calls(tmp) if c["args"][0] in ("control-play-mode", "screenshot")]
+    assert args == [["control-play-mode", "--action", "Play"], ["screenshot", "--window-name", "Game", "--capture-mode", "rendering"],
+                    ["screenshot", "--window-name", "Scene"], ["control-play-mode", "--action", "Stop"]]
+    v = h.run("unity_record", {"repo": "o/game", "branch": "main", "seconds": 999})
+    assert v["ok"] and v["video"]["mime"] == "video/mp4" and base64.b64decode(v["video"]["data"])[4:8] == b"ftyp"
+    assert v["unity"]["seconds"] == 20.0                                              # clamped
+    monkeypatch.setenv("ULOOP_VIDEO_BYTES", str(11 * 1024 * 1024))
+    assert "10 MB" in h.run("unity_record", {"repo": "o/game", "branch": "main"})["detail"]
+    calls = [c["args"] for c in uloop_calls(tmp)]
+    assert calls[-1] == ["control-play-mode", "--action", "Stop"]                    # Play Mode always stopped again
+
+
+def test_try_with_capture_only_after_a_clean_compile(pc):
+    h, origin, work, tmp = pc
+    h.run("unity_checkout", {"repo": "o/game", "branch": "main"})
+    (work / "Assets" / "Scripts" / "Boat.cs").write_text("class Boat { int speed; }\n")
+    git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "good change")
+    sha = git(work, "rev-parse", "HEAD")
+    git(work, "push", "-q", str(origin), "HEAD:refs/heads/nova-dev/task-7")
+    r = h.run("unity_try", {"repo": "o/game", "branch": "main", "ref": "nova-dev/task-7", "sha": sha, "capture": True})
+    assert r["ok"] and r["unity"]["views"] == ["game", "scene"] and len(r["captures"]) == 2
+    h.run("unity_back", {"repo": "o/game", "branch": "main"})
+    (work / "Assets" / "Scripts" / "Boat.cs").write_text("class Boat { BROKEN }\n")
+    git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "bad change")
+    sha = git(work, "rev-parse", "HEAD")
+    git(work, "push", "-q", "-f", str(origin), "HEAD:refs/heads/nova-dev/task-7")
+    r = h.run("unity_try", {"repo": "o/game", "branch": "main", "ref": "nova-dev/task-7", "sha": sha, "capture": True})
+    assert not r["ok"] and "captures" not in r

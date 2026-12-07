@@ -1,0 +1,164 @@
+"""Game Studio Live Director (app/director.py): captures and recordings through the native development host, stored
+media checked by signature, a timeline, notes that reach the agent (waiting while it runs, sent when the run ends),
+automatic captures after an agent run only with the owner's switch, and the agent's own capture endpoint (runner secret,
+owner switch, rate limit). GitHub, the agent runner and the relay are faked; the relay module itself is tested with
+real git and a fake uloop in test_unity_host.py. Nothing here proves anything about the owner's real Unity Editor."""
+import base64
+import json
+import time
+
+from test_devhost import ADMIN, READY, U, project
+from test_gamestudio import WRITE, studio  # noqa: F401 — fixture
+from test_xbox import relay_pair
+
+READY14 = {**READY, "version": "1.4.0", "unity": {**READY["unity"], "projects": {"o/game": {
+    "present": True, "library": True, "editor": "Ready", "scenes": ["Assets/Scenes/Island.unity", "../x.unity"]}}}}
+PNG = b"\x89PNG\r\n\x1a\n" + b"pixels"
+MP4 = b"\0\0\0\x18ftypmp42" + b"\0" * 32
+RUNNER = {"X-Runner-Secret": "r" * 32}
+
+
+async def ready_host(client, version=READY14):
+    await client.put(U + "/host", headers=WRITE, json={"on": True})
+    relay = await relay_pair(client)
+    await client.post("/autopilot/api/xbox/relay/poll", headers=relay, json=version)
+    return relay
+
+
+def link_task(ctrl, pid, tid, state="running", ended=None):
+    db = ctrl.db
+    now = time.time()
+    if not db.one("SELECT id FROM tasks WHERE id=?", (tid,)):
+        db.x("INSERT INTO tasks(id,created,updated,state,repo,base,model,prompt,started,ended) VALUES(?,?,?,?,?,?,?,?,?,?)",
+             (tid, now, now, state, "o/game", "main", "vellur-coder", "make it pretty", now, ended))
+        k = db.x("INSERT INTO tickets(title,type,repo,base,status,created,updated,options) VALUES(?,?,?,?,?,?,?,?)",
+                 ("Game: water", "xbox", "o/game", "main", "in_progress", now, now, json.dumps({"studio": {"project_id": pid}}))).lastrowid
+        db.x("INSERT INTO ticket_runs(ticket_id,task_id,created) VALUES(?,?,?)", (k, tid, now))
+    else:
+        db.x("UPDATE tasks SET state=?, ended=? WHERE id=?", (state, ended, tid))
+
+
+async def finish_job(client, relay, jid, body):
+    r = await client.post(f"/autopilot/api/xbox/relay/jobs/{jid}/result", headers=relay, json=body)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+async def test_capture_record_and_timeline_with_checked_media(studio):  # noqa: F811
+    ctrl, mgr, gh, runner, client, svc = studio
+    pid = await project(client)
+    assert (await client.post(f"{U}/projects/{pid}/director/capture", headers=WRITE, json={})).status_code == 409   # fails closed
+    relay = await ready_host(client, {**READY14, "version": "1.3.0"})
+    r = await client.post(f"{U}/projects/{pid}/director/capture", headers=WRITE, json={})
+    assert r.status_code == 409 and "new home relay" in r.json()["message"]
+    await client.post("/autopilot/api/xbox/relay/poll", headers=relay, json=READY14)
+    view = (await client.get(f"{U}/projects/{pid}/director", headers=ADMIN)).json()
+    assert view["scenes"] == ["Assets/Scenes/Island.unity"] and view["settings"]["auto"] is False and view["settings"]["agent"] is False
+    s = (await client.put(f"{U}/projects/{pid}/director", headers=WRITE, json={"scene": "Assets/Scenes/Island.unity", "record_seconds": 99})).json()
+    assert s["scene"] == "Assets/Scenes/Island.unity" and s["record_seconds"] == 20
+    assert (await client.put(f"{U}/projects/{pid}/director", headers=WRITE, json={"scene": "../../etc/passwd"})).status_code == 400
+    cap = (await client.post(f"{U}/projects/{pid}/director/capture", headers=WRITE, json={"play": True})).json()
+    rec = (await client.post(f"{U}/projects/{pid}/director/record", headers=WRITE)).json()
+    jobs = {j["action"]: j for j in (await client.post("/autopilot/api/xbox/relay/poll", headers=relay, json=READY14)).json()["jobs"]}
+    assert jobs["unity_capture"]["unity"] == {"repo": "o/game", "branch": "main", "views": ["game", "scene"], "play": True,
+                                              "settle": 3, "scene": "Assets/Scenes/Island.unity"}
+    assert jobs["unity_record"]["unity"]["seconds"] == 20
+    b64 = lambda b: base64.b64encode(b).decode()  # noqa: E731
+    out = await finish_job(client, relay, cap["id"], {"ok": True, "detail": "captured game, scene", "captures": [
+        {"view": "game", "png": b64(PNG)}, {"view": "scene", "png": b64(b"GIF89a not a png")}, {"view": "game", "png": b64(PNG)}]})
+    assert out["captures"] == ["game"] and out["screenshot"] is True                   # the fake "PNG" was refused
+    await finish_job(client, relay, rec["id"], {"ok": True, "detail": "recorded", "video": {"mime": "video/mp4", "data": b64(MP4)}})
+    g = await client.get(f"/autopilot/api/xbox/jobs/{cap['id']}/capture/game", headers=ADMIN)
+    assert g.status_code == 200 and g.content == PNG
+    assert (await client.get(f"/autopilot/api/xbox/jobs/{cap['id']}/capture/scene", headers=ADMIN)).status_code == 404
+    v = await client.get(f"/autopilot/api/xbox/jobs/{rec['id']}/video", headers=ADMIN)
+    assert v.status_code == 200 and v.headers["content-type"] == "video/mp4" and v.content == MP4
+    assert (await client.get(f"/autopilot/api/xbox/jobs/{rec['id']}/video")).status_code in (401, 403)        # owner only
+    tl = (await client.get(f"{U}/projects/{pid}/director", headers=ADMIN)).json()["timeline"]
+    assert [(e["action"], e["captures"], e["video"]) for e in tl] == [("unity_record", [], "video/mp4"), ("unity_capture", ["game"], None)]
+
+
+async def test_notes_wait_while_the_agent_runs_and_go_with_the_capture_when_it_ends(studio, monkeypatch):  # noqa: F811
+    ctrl, mgr, gh, runner, client, svc = studio
+    pid = await project(client)
+    relay = await ready_host(client)
+    assert (await client.post(f"{U}/projects/{pid}/director/notes", headers=WRITE, json={"text": "bigger waves"})).status_code == 409
+    link_task(ctrl, pid, 41)
+    cap = (await client.post(f"{U}/projects/{pid}/director/capture", headers=WRITE, json={})).json()
+    await client.post("/autopilot/api/xbox/relay/poll", headers=relay, json=READY14)
+    await finish_job(client, relay, cap["id"], {"ok": True, "captures": [{"view": "game", "png": base64.b64encode(PNG).decode()}]})
+    sent = []
+
+    async def message(tid, text, **k):
+        sent.append((tid, text, k.get("attachments")))
+    monkeypatch.setattr(mgr, "message", message)
+    r = (await client.post(f"{U}/projects/{pid}/director/notes", headers=WRITE, json={
+        "text": "the boat is too dark", "job_id": cap["id"], "view": "game", "x": 0.25, "y": 0.5})).json()
+    assert r["waiting"] and not sent                                                  # the agent is still working
+    notes = (await client.get("/autopilot/api/agent/director/notes?task_id=41", headers=RUNNER)).json()["notes"]
+    assert notes[0]["text"] == "the boat is too dark" and notes[0]["x"] == 0.25 and notes[0]["job_id"] == cap["id"]
+    assert (await client.get("/autopilot/api/agent/director/notes?task_id=41")).status_code == 401           # runner secret
+    shot = await client.get(f"/autopilot/api/agent/director/jobs/{cap['id']}/capture/game?task_id=41", headers=RUNNER)
+    assert shot.status_code == 200 and shot.content == PNG
+    await client.post(f"{U}/projects/{pid}/director/notes", headers=WRITE, json={"text": "and slower camera", "job_id": cap["id"], "view": "game"})
+    link_task(ctrl, pid, 41, state="done", ended=time.time())
+    await svc.director.tick(force=True)
+    assert len(sent) == 1 and sent[0][0] == 41 and "slower camera" in sent[0][1] and "the boat is too dark" not in sent[0][1]
+    assert sent[0][2] and len(sent[0][2]) == 1                                        # the pinned capture is attached
+    assert ctrl.db.one("SELECT status FROM gs_notes WHERE text='and slower camera'")["status"] == "sent"
+
+
+async def test_automatic_capture_after_an_agent_run_only_when_switched_on(studio, monkeypatch):  # noqa: F811
+    ctrl, mgr, gh, runner, client, svc = studio
+    pid = await project(client)
+    relay = await ready_host(client)
+    link_task(ctrl, pid, 50, state="done", ended=time.time() - 100)                  # finished before the switch: ignored
+
+    async def files(tid):
+        return [{"path": "Assets/Scripts/Boat.cs", "content_b64": "Ly8gbmV3"}], None
+    monkeypatch.setattr(mgr, "task_files", files)
+    link_task(ctrl, pid, 51, state="done", ended=time.time())
+    await svc.director.tick(force=True)
+    assert "nova-dev/task-51" not in gh.repos["o/game"]["refs"]                       # off by default
+    await client.put(f"{U}/projects/{pid}/director", headers=WRITE, json={"auto": True})
+    await svc.director.tick(force=True)
+    assert "nova-dev/task-50" not in gh.repos["o/game"]["refs"]                       # only runs that end from now on
+    link_task(ctrl, pid, 52, state="running")
+    await svc.director.tick(force=True)
+    link_task(ctrl, pid, 52, state="done", ended=time.time())
+    await svc.director.tick(force=True)
+    assert "nova-dev/task-52" in gh.repos["o/game"]["refs"]
+    job = (await client.post("/autopilot/api/xbox/relay/poll", headers=relay, json=READY14)).json()["jobs"][0]
+    assert job["action"] == "unity_try" and job["unity"]["capture"] is True and job["unity"]["by"] == "auto"
+    await svc.director.tick(force=True)                                               # once per run, never repeated
+    assert len([j for j in ctrl.db.all("SELECT * FROM xbox_jobs WHERE action='unity_try'")]) == 1
+
+
+async def test_agent_capture_needs_the_owner_switch_and_is_rate_limited(studio, monkeypatch):  # noqa: F811
+    ctrl, mgr, gh, runner, client, svc = studio
+    pid = await project(client)
+    relay = await ready_host(client)
+    link_task(ctrl, pid, 60)
+
+    async def files(tid):
+        return [{"path": "Assets/Scripts/Boat.cs", "content_b64": "Ly8gbmV3"}], None
+    monkeypatch.setattr(mgr, "task_files", files)
+    assert (await client.post("/autopilot/api/agent/director/capture", json={"task_id": 60})).status_code == 401
+    r = await client.post("/autopilot/api/agent/director/capture", headers=RUNNER, json={"task_id": 60})
+    assert r.status_code == 403 and "not allowed" in r.json()["message"]
+    assert "nova-director" not in svc.request_prompt(pid, "make waves")
+    await client.put(f"{U}/projects/{pid}/director", headers=WRITE, json={"agent": True})
+    assert "nova-director capture" in svc.request_prompt(pid, "make waves")
+    job = (await client.post("/autopilot/api/agent/director/capture", headers=RUNNER, json={"task_id": 60})).json()
+    assert job["action"] == "unity_try" and job["params"]["by"] == "agent"
+    polled = (await client.post("/autopilot/api/xbox/relay/poll", headers=relay, json=READY14)).json()["jobs"][0]
+    await finish_job(client, relay, polled["id"], {"ok": False, "detail": "1 error(s)", "unity": {"messages": [
+        {"severity": "error", "file": "Assets/Scripts/Boat.cs", "line": 1, "message": "CS1002"}]}})
+    st = (await client.get(f"/autopilot/api/agent/director/jobs/{job['id']}?task_id=60", headers=RUNNER)).json()
+    assert st["status"] == "failed" and st["unity"]["messages"][0]["message"] == "CS1002"
+    assert (await client.get(f"/autopilot/api/agent/director/jobs/{job['id']}?task_id=999", headers=RUNNER)).status_code == 404
+    for _ in range(5):
+        ctrl.db.x("INSERT INTO xbox_jobs(build_id,action,status,created,params) VALUES(NULL,'unity_try','done',?,?)",
+                  (time.time(), json.dumps({"project_id": pid, "task_id": 60, "by": "agent"})))
+    r = await client.post("/autopilot/api/agent/director/capture", headers=RUNNER, json={"task_id": 60})
+    assert r.status_code == 429
