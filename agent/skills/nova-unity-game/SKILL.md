@@ -44,6 +44,11 @@ failing tests come back to you in the correction run. So: write code that compil
 9. **State for NOVA:** add `NovaProbe` to the player and key objects; implement `INovaState.NovaState(NovaJson j)` to add
    fields (`j.Int("health", hp)`). Live Game and NOVA's runtime check read them; NaN is flagged.
 
+10. **Never edit `.github/workflows/nova-unity.yml`** (nor NOVA's kit). It is generated from NOVA's pins and `check`
+   rejects any change; `nova-unity adopt .` rewrites it. If the CI fails for an infrastructure reason (Docker, image,
+   licence, runner, disk), do not work around it in the workflow: quote the error line NOVA gave you and finish with
+   `STATUS: BLOCKED`. Only compiler errors and failing tests in your code are yours to fix.
+
 ## Tests (game-ci runs them before any build)
 - EditMode tests (`Assets/Tests/EditMode`, editor-only asmdef with `UNITY_INCLUDE_TESTS`) for pure logic.
 - PlayMode tests (`Assets/Tests/PlayMode`) that build the world, drive the player from code (e.g. `Drive(Vector2)`)
