@@ -190,3 +190,27 @@ async def test_openrouter_errors_are_reported_not_raised(rig):
     router.update_provider("openrouter", {"api_key": "sk-or-v1-" + "z" * 40})
     o = [p for p in (await Billing(router).overview())["providers"] if p["name"] == "openrouter"][0]
     assert o["balance"] is None and any("cannot read" in e for e in o["errors"])
+
+
+async def test_cancel_reaches_a_task_that_is_recovering_after_a_restart(agents):
+    """Incident 2026-12-05: a task stuck in `recovering` (controller restart loop) was not running for the request's
+    Cancel, so the request said cancelled while the task kept going and blocked every release install."""
+    ctrl, router, mgr, runner, gh, admin = agents()
+    t = (await admin.post("/autopilot/api/tickets", headers=WRITE, json={"description": "Small fix", "repo": "o/r"})).json()
+    await wait_final(mgr, t["task_id"])
+    ctrl.db.x("UPDATE tasks SET state='recovering', ended=NULL WHERE id=?", (t["task_id"],))
+    await admin.post(f"/autopilot/api/tickets/{t['id']}/cancel", headers=WRITE, json={})
+    assert mgr.task(t["task_id"])["state"] == "cancelling"
+
+
+async def test_a_task_stopped_while_its_result_is_verified_stays_stopped(agents):
+    ctrl, router, mgr, runner, gh, admin = agents(quality=True)
+
+    def owner_presses_stop(spec):
+        ctrl.db.x("UPDATE tasks SET state='cancelling' WHERE state NOT IN ('done','failed','cancelled','timeout','over_budget')")
+        return {}
+    runner.verify_facts = owner_presses_stop
+    t = (await admin.post("/autopilot/api/tickets", headers=WRITE, json={"description": "Small fix", "repo": "o/r"})).json()
+    task = await wait_final(mgr, t["task_id"])
+    assert task["state"] == "cancelled" and task["outcome"] == "cancelled"
+    assert len(getattr(runner, "verify_specs", [])) == 1          # no correction run after the owner stopped it
