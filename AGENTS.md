@@ -413,6 +413,9 @@ what works and what is broken, and the acceptance checklist. Precision Studio wa
   nova-director). NOVA's gate judges only its own PC playtest (`pc_playtest`, `game_targets`); missing PC with declared
   targets is `unverified`. Skills `nova-unity-playtest/-ragdoll/-combat/-sandbox/-look`; captures seen by a vision
   model are advisory.
+- Presentation standard (owner decision 2026-12-07, "no more sketches"): new Unity games (or requests about the
+  look) get a mandatory criterion + check `unity_presentation` (runner `look_facts`: ≥ 3 imported models, one
+  character, nova-assets ledger; primitives counted). Exempt only when the request asks for a prototype/greybox.
 - Native-first (2026-12-07): the primary editing route is the real Unity Editor on the owner's PC (`app/devhost.py` +
   relay module `static/xbox-relay/nova_unity_host.py`, Unity CLI Loop, Sunshine/Moonlight); WebGL is an optional export.
   Fixed actions only, fail closed (owner authorisation + `unity-setup` + non-admin), agent changes only as approved

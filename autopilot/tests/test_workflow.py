@@ -239,3 +239,40 @@ def test_unity_game_requests_get_the_playtest_and_topic_skills_and_godot_ones_do
     assert "nova-unity-playtest" in menu["skills"] and "nova-unity-ragdoll" not in menu["skills"]
     assert "read tool" in playtest_vision_note(True) and "advisory" in playtest_vision_note(True)
     assert "does not accept images" in playtest_vision_note(False)
+
+
+def test_new_unity_games_must_not_be_a_greybox(tmp_path):
+    """Owner decision 2026-12-07: no more sketches. A new Unity game (or a request about its look) gets NOVA's
+    presentation standard; NOVA counts models, characters and primitives from the files and fails a greybox."""
+    import importlib.util
+    new = wf.classify(req("Create a new Unity 6 game for Xbox called PUNCH PARK with ragdoll dummies.", "xbox"))
+    assert new["presentation"]
+    crit = wf.operability_criteria(new)
+    assert any(c.get("source") == "presentation" for c in crit)
+    assert not wf.classify(req("A Unity 6 prototype: greybox arena to test movement.", "xbox"))["presentation"]
+    assert not wf.classify(req("Fix the jump bug in my Unity game.", "xbox"))["presentation"]
+    assert not wf.classify(req("Create a new Godot shooter.", "xbox"))["presentation"]
+
+    spec = importlib.util.spec_from_file_location("runner_look", RUNNER)
+    r = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(r)
+    game = tmp_path / "Assets" / "Game"
+    game.mkdir(parents=True)
+    (game / "Arena.cs").write_text("var p = GameObject.CreatePrimitive(PrimitiveType.Capsule);\n"
+                                   "var c = GameObject.CreatePrimitive (PrimitiveType.Cube);")
+    (tmp_path / "Assets" / "Nova").mkdir()
+    (tmp_path / "Assets" / "Nova" / "Kit.fbx").write_text("x")           # NOVA's kit never counts
+    grey = r.look_facts(str(tmp_path))
+    assert grey["models"] == 0 and grey["primitives"] == 2
+    bad = qa._presentation_checks(grey, True)[0]
+    assert bad["status"] == "failed" and bad["mandatory"] and "nova-assets" in bad["detail"]
+    assert qa._presentation_checks(grey, False)[0]["status"] == "warning"
+    models = tmp_path / "Assets" / "Resources" / "Models"
+    models.mkdir(parents=True)
+    for n in ("Characters/HumanPlayer.fbx", "Barrel.glb", "Crate.glb", "Rock.fbx"):
+        (models / n).parent.mkdir(parents=True, exist_ok=True)
+        (models / n).write_text("x")
+    (tmp_path / "assets.lock.json").write_text("{}")
+    real = r.look_facts(str(tmp_path))
+    assert real["models"] == 4 and real["character_models"] == 1 and real["ledger"]
+    assert qa._presentation_checks(real, True)[0]["status"] == "passed"

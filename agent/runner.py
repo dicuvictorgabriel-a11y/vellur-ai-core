@@ -1911,7 +1911,8 @@ def xbox_facts(t, repo, env, spec):
         # Unity (docs/UNITY.md): nothing Unity runs in this container. NOVA's static checks here; compiling, Unity's tests
         # and the browser / Xbox builds run in the project's GitHub Actions workflow, which the controller starts.
         res.update(engine="unity6", route="ci", unity_check=unity_check(proj, benv),
-                   assets=asset_facts(proj, benv), audio=audio_facts(proj, benv), game_targets=game_targets(proj))
+                   assets=asset_facts(proj, benv), audio=audio_facts(proj, benv), game_targets=game_targets(proj),
+                   look=look_facts(proj))
         return res
     if doc.get("engine") == "godot3":
         res["toolchain"]["godot3"] = (doc.get("godot3") or {}).get("editor")
@@ -2031,6 +2032,44 @@ def library_import(req):
         model = next((r for r in imported if r.lower().endswith((".fbx", ".obj"))), "") or \
             next((r for r in imported if r.lower().endswith((".glb", ".gltf"))), "")
         return 200, {"ok": True, "files": out, "model": model, "bytes": total, "imported": imported}
+
+
+MODEL_EXT = (".fbx", ".glb", ".gltf", ".obj", ".dae", ".blend")
+TEXTURE_EXT = (".png", ".jpg", ".jpeg", ".tga", ".psd", ".exr", ".hdr")
+CHARACTER_RE = re.compile(r"(character|human|player|hero|robot|mech|man\b|woman|knight|zombie|soldier|fighter|"
+                          r"creature|animal|npc|enemy|mannequin|dummy|astronaut|pirate|ninja)", re.I)
+
+
+def look_facts(proj):
+    """What a Unity game is made of (NOVA's presentation standard, quality: unity_presentation): imported model files
+    (and how many look like characters), textures, primitive shapes created in game code, and the nova-assets ledger.
+    NOVA's own kit and the tests are not counted."""
+    assets = os.path.join(proj, "Assets")
+    out = {"models": 0, "character_models": 0, "textures": 0, "primitives": 0,
+           "ledger": os.path.isfile(os.path.join(proj, "assets.lock.json")), "examples": []}
+    if not os.path.isdir(assets):
+        return out
+    for root, dirs, names in os.walk(assets):
+        rel = os.path.relpath(root, assets).replace("\\", "/")
+        dirs[:] = [d for d in dirs if not d.startswith(".") and not (rel == "." and d in ("Nova", "Tests", "WebGLTemplates"))]
+        for n in names:
+            low = n.lower()
+            if low.endswith(MODEL_EXT):
+                out["models"] += 1
+                path = os.path.join(rel, n)
+                if CHARACTER_RE.search(path):
+                    out["character_models"] += 1
+                if len(out["examples"]) < 6:
+                    out["examples"].append(path)
+            elif low.endswith(TEXTURE_EXT):
+                out["textures"] += 1
+            elif low.endswith(".cs"):
+                try:
+                    with open(os.path.join(root, n), encoding="utf-8", errors="replace") as f:
+                        out["primitives"] += len(re.findall(r"CreatePrimitive\s*\(", f.read(400_000)))
+                except OSError:
+                    pass
+    return out
 
 
 def game_targets(proj):

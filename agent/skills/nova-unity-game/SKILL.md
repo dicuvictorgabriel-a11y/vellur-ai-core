@@ -64,6 +64,21 @@ failing tests come back to you in the correction run. So: write code that compil
 - Test assemblies reference `Game`, `UnityEngine.TestRunner` (+ `UnityEditor.TestRunner` for EditMode) and
   `nunit.framework.dll` in `precompiledReferences` with `overrideReferences: true`.
 
+## Presentation standard: never a greybox (mandatory for new games)
+NOVA rejects a new Unity game built from `GameObject.CreatePrimitive` shapes (check `unity_presentation`: at least 3
+imported models, one of them a character, all imported with `nova-assets` so `assets.lock.json` records licences).
+Reuse first, from the first commit:
+- `nova-assets search WORDS --kind model` → `nova-assets fetch ID` → `nova-assets import ID MEMBER… --to
+  Assets/Resources/Models/<Group> --project .`. Characters: `quaternius-animated-human` (FBX with animations),
+  `quaternius-animated-robot`, `quaternius-animated-mechs`; props: `kenney-pirate-kit` (crates, barrels),
+  `kenney-nature-kit`, `quaternius-stylized-nature-megakit`; sci-fi: `quaternius-scifi-megakit`,
+  `quaternius-modular-scifi-2021`; textures and skies: `--online` (Poly Haven, ambientCG, CC0). `.glb` needs
+  `com.unity.cloud.gltfast`; `.fbx` imports natively.
+- Load with `Resources.Load<GameObject>("Models/<Group>/<Name>")` and `Instantiate`; put colliders on the model
+  (capsule/box colliders sized to its bounds). Primitives only for invisible colliders, triggers and blockout.
+- Put model files under a folder named for what they are (`Models/Characters/...`) so NOVA recognises characters.
+- If no pack fits, say so in the report and use the closest CC0 model; never ship the player as a capsule.
+
 ## Play-test in the owner's Editor (when Autonomous mode is on)
 - Load `nova-unity-playtest`: PlayMode tests driven by `NovaBot` (virtual Xbox controller), `NovaPlaytest.Capture`
   and `NovaMetrics`, targets in `nova-game.json`, run with `nova-director playtest` (compile errors, failures,
