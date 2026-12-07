@@ -312,6 +312,13 @@ def seed_demo_studio(db, data_dir: str) -> int:
                                               json.dumps({"kind": "link", "status": "ready"}), json.dumps(state), 3, "", wid, now, now)).lastrowid
     db.x("INSERT INTO gs_checkpoints(project_id,revision,message,commit_sha,blob_sha,state,created) VALUES(?,?,?,?,?,?,?)",
          (pid, 3, "loaded from GitHub", "6" * 40, "", json.dumps(state), now))
+    # a public project whose import job is still running (shows the "Finish import" notice)
+    db.x("INSERT INTO gs_projects(name,repo,branch,origin,state,base_revision,remote_sha,build_id,created,updated) "
+         "VALUES(?,?,?,?,?,?,?,?,?,?)", ("Imported (demo)", "demo/imported-studio", "nova-studio",
+                                        json.dumps({"kind": "imported", "status": "importing", "upstream": "demo/upstream",
+                                                    "licence": {"ok": True, "name": "MIT License"}}),
+                                        json.dumps({"schema": 1, "revision": 0, "objects": {}, "spawned": [], "deleted": []}),
+                                        0, "", None, now, now))
     return pid
 
 

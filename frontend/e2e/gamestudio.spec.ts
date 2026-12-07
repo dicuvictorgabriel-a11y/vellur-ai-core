@@ -114,3 +114,13 @@ test("game studio: phone layout puts the game first and the panels below", async
   await page.getByTestId("gs-hierarchy").getByRole("button", { name: /^Sun/ }).click();
   await expect(page.getByTestId("gs-inspector")).toContainText("Intensity");
 });
+
+test("game studio: an import in progress offers Finish import", async ({ page }) => {
+  await page.goto("/#/gamestudio");
+  const item = page.getByTestId("gs-projects").getByRole("button", { name: /Imported \(demo\)/ });
+  await expect(item).toContainText("Imported from demo/upstream");
+  await item.click();
+  const notice = page.getByTestId("gs-import");
+  await expect(notice).toContainText("Importing demo/upstream");
+  await expect(notice.getByRole("button", { name: "Finish import" })).toBeVisible();
+});
