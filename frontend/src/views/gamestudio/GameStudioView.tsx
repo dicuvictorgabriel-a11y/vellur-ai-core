@@ -61,7 +61,7 @@ function Projects() {
                 <button className="n-tile gs-project" onClick={() => navigate(`/gamestudio/${p.id}`)}>
                   <strong>{p.name}</strong>
                   <span>{p.repo} · {p.branch}</span>
-                  <span className="gs-muted">{p.origin?.kind === "import" ? `Imported from ${p.origin.upstream || "a public repository"}` : "Linked"}
+                  <span className="gs-muted">{p.origin?.kind === "imported" ? `Imported from ${p.origin.upstream || "a public repository"}` : "Linked"}
                     {p.origin?.status && p.origin.status !== "ready" ? ` · ${p.origin.status}` : ""}{p.build_id ? " · preview ready" : " · no preview build yet"}</span>
                 </button>
               </li>
@@ -412,7 +412,7 @@ function Workspace({ id }: { id: number }) {
 
   if (loadError) return <div className="gs-page"><LoadError message={loadError} onRetry={load} /></div>;
   if (!project) return <Loading label="Opening the project" />;
-  const importing = project.origin?.kind === "import" && project.origin.status !== "ready";
+  const importing = project.origin?.kind === "imported" && project.origin.status !== "ready";
 
   return (
     <div className="gs-work" data-testid="gs-workspace">
@@ -479,7 +479,7 @@ function Workspace({ id }: { id: number }) {
                 {project.build_id ? (
                   <button className="n-btn is-primary" onClick={start} data-testid="gs-start">Start the preview</button>
                 ) : (
-                  <p className="gs-muted">No browser build yet. Open <button className="n-btn is-ghost is-sm" onClick={() => setTab("builds")}>Builds</button> and build for the browser (about 10–20 minutes on GitHub, free).</p>
+                  <p className="gs-muted">No browser build yet. Open <button className="n-btn is-ghost is-sm" onClick={() => setTab("builds")}>Builds</button> and build for the browser on GitHub (free; a small game takes 10–20 minutes, a large project like Boat Attack up to about 80 the first time).</p>
                 )}
               </div>
             )}
