@@ -35,7 +35,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-VERSION = "1.6.0"
+VERSION = "1.6.1"
 CONFIG_DIR = Path(os.environ.get("NOVA_RELAY_HOME")
                   or (Path(os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA") or Path.home()) / "NOVA" / "xbox-relay"))
 CONFIG = CONFIG_DIR / "config.json"

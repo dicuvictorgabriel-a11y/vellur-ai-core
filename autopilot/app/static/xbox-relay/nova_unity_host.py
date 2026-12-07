@@ -112,6 +112,18 @@ def is_admin() -> bool:
         return hasattr(os, "geteuid") and os.geteuid() == 0
 
 
+
+def hidden_window() -> dict:
+    """The relay runs windowless (pythonw); every console program it starts (uloop/node, git) would otherwise open its
+    own cmd window — with fast polling a new window every few seconds made the owner's PC unusable (2026-12-07).
+    CREATE_NO_WINDOW gives the child, and the processes it starts, a hidden console instead."""
+    if os.name != "nt":
+        return {}
+    si = subprocess.STARTUPINFO()
+    si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    si.wShowWindow = 0                                  # SW_HIDE
+    return {"creationflags": subprocess.CREATE_NO_WINDOW, "startupinfo": si}
+
 class UnityHost:
     def __init__(self, cfg: dict, run=None):
         self.cfg = cfg.get("unity_host") or {}
@@ -186,7 +198,8 @@ class UnityHost:
         env = dict(os.environ, ULOOP_DISABLE_SELF_UPDATE="1", GIT_TERMINAL_PROMPT="0")
         t0 = time.time()
         try:
-            p = self._run(argv, cwd=str(cwd) if cwd else None, capture_output=True, text=True, timeout=timeout, env=env)
+            p = self._run(argv, cwd=str(cwd) if cwd else None, capture_output=True, text=True, timeout=timeout, env=env,
+                          **hidden_window())
         except FileNotFoundError:
             raise HostError(f"{argv[0]} is not installed on this PC")
         except subprocess.TimeoutExpired:
