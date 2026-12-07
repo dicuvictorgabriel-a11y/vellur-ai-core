@@ -1175,3 +1175,27 @@ def test_github_brief_outage_is_retried_only_where_repeating_is_safe():
     assert [c[1] for c in calls].count("/repos/o/r/git/trees") == 2
     assert [c[1] for c in calls].count("/repos/o/r/git/commits") == 2
     assert [c[1] for c in calls].count("/repos/o/r/pulls") == 1
+
+
+async def test_stop_interrupts_nova_s_verification_at_once(agents):
+    """Owner report 2026-12-07: a hung Unity CI kept a task "Stopping" for 1 h 32 min (and blocked a release)."""
+    ctrl, router, mgr, runner, gh, admin = agents()
+    ctrl.db.x("INSERT INTO tasks(created,updated,state,model,prompt) VALUES(1,1,'running','vellur-coder','p')")
+    tid = ctrl.db.one("SELECT id FROM tasks")["id"]
+    mgr.STOP_POLL_S = 0.02
+    started = asyncio.Event()
+
+    async def hung(*a, **k):
+        started.set()
+        await asyncio.sleep(3600)
+    mgr._verify = hung
+    job = asyncio.create_task(mgr._verify_unless_stopped(tid, 1, {}))
+    await started.wait()
+    await mgr.cancel(tid)
+    assert await asyncio.wait_for(job, 2) is False
+
+    async def quick(*a, **k):
+        return None
+    mgr._verify = quick
+    ctrl.db.x("UPDATE tasks SET state='running' WHERE id=?", (tid,))
+    assert await mgr._verify_unless_stopped(tid, 1, {}) is True

@@ -552,6 +552,7 @@ def playtest_vision_note(vision: bool) -> str:
             "contrast/frozen in the playtest output) and leave the visual judgement to the owner; do not claim you saw them.")
 
 class AgentManager:
+    STOP_POLL_S = 1.0
     def __init__(self, ctrl: Controller, router: Router, runner_transport=None, github_transport=None,
                  poll_seconds: float = 3.0):
         self.ctrl, self.db, self.env, self.router = ctrl, ctrl.db, ctrl.env, router
@@ -874,6 +875,22 @@ class AgentManager:
             if "nova-unity-playtest" in w.get("skills", []):
                 text += "\n" + playtest_vision_note(self._can_see((self.task(tid) or {}).get("model") or ""))
         return text
+
+    async def _verify_unless_stopped(self, tid: int, run: int, report: dict) -> bool:
+        """NOVA's verification can wait a long time (GitHub Actions, the owner's PC). "Stop the agent" must still stop
+        it at once (owner report 2026-12-07: a hung Unity CI kept a task "Stopping" for 1 h 32 min and blocked a
+        release). Returns False when the owner stopped it."""
+        job = asyncio.create_task(self._verify(tid, run, report))
+        while not job.done():
+            await asyncio.wait({job}, timeout=self.STOP_POLL_S)
+            if not job.done() and (self.task(tid) or {}).get("state") == "cancelling":
+                job.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await job
+                self._ev(tid, run, "notice", text="Verification stopped by the owner.")
+                return False
+        job.result()
+        return True
 
     async def _verify(self, tid: int, run: int, report: dict) -> None:
         """Run NOVA's gate after a run that ended normally and judge the delivery. Updates `report` in place."""
@@ -1338,7 +1355,10 @@ class AgentManager:
                           "steps, e.g. build or test one part at a time, and do not run the preview and a build together)")
         report = self._report(tid, run, final, error, files, self.router.tag_cost(tag) - cost0)
         if final == "done" and report["outcome"] in ("completed", "unverified", "partial", "needs_attention"):
-            await self._verify(tid, run, report)
+            if not await self._verify_unless_stopped(tid, run, report):
+                final = "cancelled"
+                report.update(outcome="cancelled", why="You stopped this run while NOVA was verifying it.",
+                              process="cancelled")
         state = "publishing" if final == "done" and report["outcome"] == "completed" else final
         self._set(tid, state=state, outcome=report["outcome"], report=json.dumps(report),
                   files_changed=len(files) or int(info.get("changed") or 0), ended=time.time(), error=error)
