@@ -152,7 +152,9 @@ The browser build is never evidence about the console.
   - The three game-ci images for 6000.3.10f1 with tag 3.2.2 exist on Docker Hub (checked 2026-12-06).
 - **Licence:** Personal licence activation in CI depends on Unity's licensing servers. game-ci documents the
   `.ulf` + e-mail/password route.
-- **GitHub machines:** the Windows UWP image is large. Pull time and runner disk space can push a run past the time
+- **GitHub machines:** the Linux images do not always fit on a standard ubuntu-24.04 runner (2026-12-07: "No space
+  left on device" while pulling linux-il2cpp; the run before had fitted). Both Linux jobs start with a shell step that
+  removes Android, .NET, GHC and CodeQL from the runner and prunes Docker images. The Windows UWP image is large too. Pull time and runner disk space can push a run past the time
   limit; raise `agent_unity_ci_minutes` (max 180).
 - **Packaging:**
   - Re-signing an msbuild `.appx` with openappx has not been tried yet (Godot packages work).

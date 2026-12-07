@@ -176,6 +176,9 @@ def test_workflow_is_generated_pinned_and_lints(tmp_path):
     # `…-linux-il2cpp-NaN`; the exact pinned images go in customImage instead
     images = pins["images"]
     assert "containerRegistryImageVersion" not in wf
+    # owner report 2026-12-07: the image pull hit "No space left on device" on ubuntu-24.04; both Linux jobs free disk
+    # first with a plain shell step (no third-party action)
+    assert wf.count("name: Free disk space for the Unity image") == 2 and "/usr/local/lib/android" in wf
     assert re.findall(r"customImage: (\S+)", wf) == [images["test"], images["webgl"], images["uwp"]]
     assert all(images[k].startswith("unityci/editor:") and images[k].endswith("-" + images["registry_version"])
                and pins["editor"]["version"] in images[k] for k in ("test", "webgl", "uwp"))
