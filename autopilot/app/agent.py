@@ -270,11 +270,33 @@ class GitHub:
         self.c = httpx.AsyncClient(base_url="https://api.github.com", headers=headers, transport=transport,
                                    timeout=timeout, follow_redirects=True)
 
-    async def _req(self, method: str, path: str, ok=(200, 201), **kw) -> httpx.Response:
-        try:
-            r = await self.c.request(method, path, **kw)
-        except httpx.HTTPError as e:
-            raise AgentError("github", f"GitHub unreachable ({e.__class__.__name__})", 502)
+    # A brief GitHub outage (500/502/503/504, or a dropped connection) is retried for requests that are safe to repeat:
+    # reads, ref moves, and git blobs/trees/commits (content-addressed: sending one twice creates nothing new).
+    # Never for other POSTs (pull requests, repositories, comments), where a retry could create a duplicate.
+    RETRY_DELAYS = (2.0, 6.0)
+    _RETRY_STATUS = (500, 502, 503, 504)
+    _SAFE_POST = re.compile(r"/git/(blobs|trees|commits)$")
+
+    def _repeatable(self, method: str, path: str) -> bool:
+        return method in ("GET", "HEAD", "PATCH") or (method == "POST" and bool(self._SAFE_POST.search(path)))
+
+    async def _req(self, method: str, path: str, ok=(200, 201), content_factory=None, **kw) -> httpx.Response:
+        """`content_factory` builds a fresh streamed body for every attempt (a stream can be sent only once)."""
+        delays = list(self.RETRY_DELAYS) if self._repeatable(method, path) else []
+        while True:
+            if content_factory is not None:
+                kw["content"] = content_factory()
+            try:
+                r = await self.c.request(method, path, **kw)
+            except httpx.HTTPError as e:
+                if delays:
+                    await asyncio.sleep(delays.pop(0))
+                    continue
+                raise AgentError("github", f"GitHub unreachable ({e.__class__.__name__})", 502)
+            if r.status_code in self._RETRY_STATUS and r.status_code not in ok and delays:
+                await asyncio.sleep(delays.pop(0))
+                continue
+            break
         if r.status_code in ok:
             return r
         try:
@@ -436,7 +458,7 @@ class GitHub:
         async def body():
             for part in parts:
                 yield part
-        return (await self._req("POST", f"/repos/{repo}/git/blobs", content=body(),
+        return (await self._req("POST", f"/repos/{repo}/git/blobs", content_factory=body,
                                 headers={"content-type": "application/json",
                                          "content-length": str(sum(len(x) for x in parts))})).json()["sha"]
 

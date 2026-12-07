@@ -610,7 +610,7 @@ async def test_a_transient_github_error_never_leaves_an_unpublishable_task(agent
     tid = (await admin.post("/autopilot/api/agent/tasks", headers=WRITE, json={"prompt": "Add tests", "repo": "o/r"})).json()["id"]
     t = await wait_final(mgr, tid)
     assert t["state"] == "done" and t["base_sha"] == "base1"
-    gh.head_failures = 3
+    gh.head_failures = 9          # 3 attempts × (1 + 2 transient retries inside GitHub._req)
     runner.calls.clear()
     tid2 = (await admin.post("/autopilot/api/agent/tasks", headers=WRITE, json={"prompt": "Add more tests", "repo": "o/r"})).json()["id"]
     t2 = await wait_final(mgr, tid2)
@@ -1138,3 +1138,40 @@ async def test_task_detail_explains_why_publishing_is_unavailable(agents):
     mgr.set_github_token(token)
     r = await admin.get(f"/autopilot/api/agent/tasks/{tid}", headers=ADMIN)
     assert r.json()["can_publish"] is True and r.json()["publish_why"] == "" and token not in r.text
+
+
+def test_github_brief_outage_is_retried_only_where_repeating_is_safe():
+    """A one-off GitHub 500 (the 2026-12-07 Unity CI failure: "GitHub answered HTTP 500") no longer fails a commit;
+    streamed blobs are rebuilt per attempt; a pull request POST is never repeated."""
+    from app.agent import AgentError, GitHub
+    calls: list = []
+    fail = {"/repos/o/r/git/blobs": 1, "/repos/o/r/git/trees": 1, "/repos/o/r/git/commits": 1, "/repos/o/r/pulls": 1}
+
+    def handler(req: httpx.Request):
+        p = req.url.path
+        calls.append((req.method, p, len(req.content)))
+        if fail.get(p) and req.method == "POST":
+            fail[p] -= 1
+            return httpx.Response(500, text="")
+        if p == "/repos/o/r/git/commits/base":
+            return httpx.Response(200, json={"tree": {"sha": "t0"}})
+        if p == "/repos/o/r/pulls":
+            return httpx.Response(201, json={})
+        return httpx.Response(201, json={"sha": p.rsplit("/", 1)[1] + "-sha"})
+
+    async def go():
+        gh = GitHub("tok", httpx.MockTransport(handler))
+
+        async def fetch(path):
+            return b"x" * 10
+        sha = await gh._commit("o/r", "base", [{"path": "big.bin", "size": 10},
+                                               {"path": "a.txt", "content_b64": "eA=="}], "m", fetch)
+        assert sha == "commits-sha"
+        with pytest.raises(AgentError):
+            await gh._req("POST", "/repos/o/r/pulls", json={})
+    asyncio.run(go())
+    blobs = [c for c in calls if c[1].endswith("/git/blobs")]
+    assert len(blobs) == 3 and blobs[0][2] == blobs[1][2] > 0      # the streamed blob failed once and was re-sent whole
+    assert [c[1] for c in calls].count("/repos/o/r/git/trees") == 2
+    assert [c[1] for c in calls].count("/repos/o/r/git/commits") == 2
+    assert [c[1] for c in calls].count("/repos/o/r/pulls") == 1
