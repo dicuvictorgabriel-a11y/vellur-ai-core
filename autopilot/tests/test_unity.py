@@ -204,6 +204,26 @@ def test_kit_sources_and_live_flag():
     assert asm["includePlatforms"] == ["Editor"]
 
 
+
+def test_every_kit_file_is_installed_and_the_playtest_tools_are_safe():
+    """Every file of agent/unity/kit is in nova-unity's KIT_FILES (2026-12-07: NovaEditorLink.cs was not, so projects
+    never got the live link), and the playtest pieces stay inert in a normal game."""
+    import ast
+    kit = ROOT / "agent" / "unity" / "kit"
+    tree = ast.parse(TOOL.read_text())
+    node = next(n for n in tree.body if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "KIT_FILES")
+    listed = set(ast.literal_eval(node.value))
+    present = {str(f.relative_to(kit)) for f in kit.rglob("*") if f.is_file() and f.suffix != ".meta"}
+    assert present - listed == set(), "kit files nova-unity would never install"
+    bots = json.loads((kit / "Assets" / "Nova" / "Bots" / "Nova.Bots.asmdef").read_text())
+    assert bots["defineConstraints"] == ["NOVA_INPUT_SYSTEM"]                  # no Input System → not compiled at all
+    assert bots["versionDefines"][0]["name"] == "com.unity.inputsystem"
+    metrics = (kit / "Assets" / "Nova" / "Runtime" / "NovaMetrics.cs").read_text()
+    assert "SubsystemRegistration" in metrics and "HideAndDontSave" not in metrics   # reset per Play session, no leak
+    bot = (kit / "Assets" / "Nova" / "Bots" / "NovaBot.cs").read_text()
+    assert "EnableDevice" in bot and "Application.quitting += Remove" in bot          # the owner's pad comes back
+
+
 # ── nova-xbox knows the unity6 engine ──────────────────────────────────────────────────────────────────────────────
 def xbox(*args):
     e = env()

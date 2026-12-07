@@ -93,12 +93,62 @@
       "notes": "Pins in agent/unity/unity.json, API rules in agent/unity/rules.json; app/unity.py runs the CI and feeds compiler errors back. docs/UNITY.md."
     },
     {
+      "id": "nova-unity-playtest",
+      "category": "game development",
+      "source": {"repo": "this repository", "path": "agent/skills/nova-unity-playtest", "license": "same as NOVA"},
+      "integration": "NOVA skill: PlayMode playtests in the owner's real Unity Editor through the relay (`nova-director playtest`): NovaBot virtual Xbox controller, NovaPlaytest captures with image metrics, NovaMetrics feel/physics numbers, nova-game.json targets; vision review of captures is advisory",
+      "listing_chars": 418,
+      "activation": "Unity Xbox game requests (class xbox_game naming Unity, or any Game Studio request) (workflow.json contextual_skills)",
+      "conflicts": [],
+      "notes": "Kit: agent/unity/kit/Assets/Nova/{Runtime/NovaMetrics.cs,Runtime/NovaPlaytest.cs,Bots/NovaBot.cs}; targets app/gametargets.py; NOVA's verification runs its own playtest (unity.py pc_verify, quality pc_playtest/game_targets). docs/GAME-STUDIO.md \"Agent playtests\"."
+    },
+    {
+      "id": "nova-unity-ragdoll",
+      "category": "game development",
+      "source": {"repo": "this repository", "path": "agent/skills/nova-unity-ragdoll", "license": "same as NOVA"},
+      "integration": "NOVA skill: active ragdoll characters in Unity 6 (two rigs, ConfigurableJoint slerp drives following an animated pose, balance torque, knockdown/get-up states, stability rules) with playtest metrics",
+      "listing_chars": 282,
+      "activation": "Unity game requests about physics characters, ragdolls, knockdown or balance (contextual_skills with requires: Unity)",
+      "conflicts": [],
+      "notes": "Technique references read, not vendored: ashleve/ActiveRagdoll (MIT), sergioabreu-g/active-ragdolls (Apache-2.0); PuppetMaster is paid (owner decision)."
+    },
+    {
+      "id": "nova-unity-combat",
+      "category": "game development",
+      "source": {"repo": "this repository", "path": "agent/skills/nova-unity-combat", "license": "same as NOVA"},
+      "integration": "NOVA skill: Unity melee/weapon feel (attack data, active-frame hit detection, local hit-stop, impulses, Cinemachine Impulse, gamepad rumble with reset, layered hit audio) measured by playtests",
+      "listing_chars": 308,
+      "activation": "Unity game requests about combat, melee, weapons or impacts (contextual_skills with requires: Unity)",
+      "conflicts": [],
+      "notes": "Uses only pinned catalog packages (Input System, Cinemachine 3)."
+    },
+    {
+      "id": "nova-unity-sandbox",
+      "category": "game development",
+      "source": {"repo": "this repository", "path": "agent/skills/nova-unity-sandbox", "license": "same as NOVA"},
+      "integration": "NOVA skill: Unity sandbox systems (joint-based grab/throw, pooled fracture, NavMesh + C# state-machine NPCs, spawn menu, slow motion with fixedDeltaTime) with budgets and stress playtests",
+      "listing_chars": 269,
+      "activation": "Unity game requests about sandbox play, grabbing, destruction, NPCs, spawning or slow motion (contextual_skills with requires: Unity)",
+      "conflicts": [],
+      "notes": "Fracture references: sinanata/unity-mesh-fracture (MIT), OpenFracture (MIT). com.unity.behavior is not in the pinned catalog and is not added without the owner."
+    },
+    {
+      "id": "nova-unity-look",
+      "category": "game development",
+      "source": {"repo": "this repository", "path": "agent/skills/nova-unity-look", "license": "same as NOVA"},
+      "integration": "NOVA skill: premium presentation for Unity games on a TV (DESIGN.md art direction, light, PBR materials, URP Volumes from code when the project already uses URP, Cinemachine framing, audio mix) checked with capture metrics",
+      "listing_chars": 288,
+      "activation": "Unity game requests about graphics, lighting, polish, camera or a premium look (contextual_skills with requires: Unity)",
+      "conflicts": [],
+      "notes": "Never hand-writes pipeline assets; built-in projects get the look from light, materials and fog."
+    },
+    {
       "id": "nova-game-feel",
       "category": "game development",
       "source": {"repo": "this repository", "path": "agent/skills/nova-game-feel", "license": "same as NOVA"},
       "integration": "NOVA skill: runtime integrity before polish, controller feel, restrained damage feedback and event-driven measured audio for Godot 3.6 games; library extracted from NEXUS 0.4 (fps_motor.gd, audio.gd, integrity_monitor.gd) and a soak playtest template",
       "listing_chars": 260,
-      "activation": "native Xbox game requests (class xbox_game) whose text mentions movement, cameras, combat, vehicles or sound (workflow.json contextual_skills)",
+      "activation": "native Xbox game requests (class xbox_game) whose text mentions movement, cameras, combat, vehicles or sound and does not name Unity (workflow.json contextual_skills, unless: Unity)",
       "conflicts": [],
       "notes": "Verified lessons with eight fields live in app/intelligence/gamecraft.json; nova-xbox playtest samples runtime integrity and the quality gate reads it (xbox_runtime_integrity mandatory, xbox_audio advisory). Sources: agent/skills/nova-game-feel/REFERENCES.md."
     },

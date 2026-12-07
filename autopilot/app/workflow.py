@@ -114,7 +114,10 @@ def contextual_skills(text: str, cls: str) -> list[str]:
     nova-game-feel for Xbox games with movement, cameras, combat, vehicles or sound — not for a quiz or a menu demo."""
     c = next((c for c in load()["classes"] if c["id"] == cls), None)
     low = " " + re.sub(r"\s+", " ", (text or "").lower()) + " "
-    return [x["skill"] for x in (c or {}).get("contextual_skills", []) if any(_kw(k).search(low) for k in x["keywords"])]
+    hit = lambda words: any(_kw(k).search(low) for k in words)
+    # `requires`: also needs one of these words (e.g. Unity-only skills); `unless`: never with these (Godot-only ones)
+    return [x["skill"] for x in (c or {}).get("contextual_skills", [])
+            if hit(x["keywords"]) and (not x.get("requires") or hit(x["requires"])) and not hit(x.get("unless") or [])]
 
 
 def operability(cls: str, low: str, visual: bool, full: bool) -> Optional[dict]:

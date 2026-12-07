@@ -24,6 +24,11 @@ Simple controls: Start game = open Unity on the playable scene if needed (`uloop
 then Play (optionally filling the screen, through the link's play.json). Close Unity = Stop, then ask Unity to close
 like its own window button (`taskkill /PID <Unity's pid>` without /F, the pid read from Library/EditorInstance.json and
 checked to be Unity.exe), so Unity still asks to save unsaved changes.
+
+Agent playtests (docs/GAME-STUDIO.md, "Agent playtests"): an approved nova-dev/... commit is checked out like "try",
+compiled, and its EditMode/PlayMode tests run in the real Editor (`uloop run-tests`, regex/class filters only). The NOVA
+kit's NovaMetrics and NovaPlaytest write Library/NovaPlaytest/metrics.json and shots/*.png (cleared before each run);
+both come back to NOVA, size-capped, with the Console's errors.
 """
 from __future__ import annotations
 
@@ -39,7 +44,7 @@ from pathlib import Path
 
 ACTIONS = ("unity_status", "unity_checkout", "unity_open", "unity_compile", "unity_logs", "unity_tests",
            "unity_play", "unity_stop", "unity_screenshot", "unity_try", "unity_back", "unity_checkpoint",
-           "unity_capture", "unity_record", "unity_scene", "unity_live", "unity_start", "unity_close")
+           "unity_capture", "unity_record", "unity_scene", "unity_live", "unity_start", "unity_close", "unity_playtest")
 LIVE_CMDS = ("hello", "hierarchy", "inspect", "tunables", "set", "transform", "active", "report")
 LIVE_FRESH_S = 4.0           # state.json is rewritten every second while Play Mode runs
 REPO_RE = re.compile(r"^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}$")
@@ -50,6 +55,13 @@ VIEWS = {"game": "Game", "scene": "Scene"}
 MAX_PNG = 4 * 1024 * 1024           # NOVA keeps captures up to 4 MiB
 MAX_VIDEO = 10 * 1024 * 1024        # and recordings up to 10 MiB
 MAX_TEXT = 6000
+PLAYTEST_DIR = ("Library", "NovaPlaytest")
+MAX_PT_SHOTS = 6
+MAX_PT_PNG = 2 * 1024 * 1024
+MAX_METRICS = 256 * 1024
+SHOT_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,40}$")
+FILTER_TYPES = ("all", "regex", "class", "exact", "assembly")
+FILTER_RE = re.compile(r"^[A-Za-z0-9_.*^$|()\[\]+?\\ -]{1,200}$")
 TIMEOUTS = {"git": 900, "launch": 1800, "compile": 900, "tests": 1800, "short": 120}
 
 
@@ -214,7 +226,8 @@ class UnityHost:
             branch = str(p.get("branch") or "")
             if branch and not BRANCH_RE.match(branch):
                 raise HostError("bad branch name")
-            if action in ("unity_checkout", "unity_compile", "unity_tests", "unity_try", "unity_back", "unity_scene") and is_playing(d):
+            if action in ("unity_checkout", "unity_compile", "unity_tests", "unity_try", "unity_back", "unity_scene",
+                          "unity_playtest") and is_playing(d):
                 self._cache.pop("editor:" + str(p.get("repo")), None)
                 return {"ok": False, "playing": True, "unity": {"playing": True},
                         "detail": "the game is being played in Unity right now: nothing was changed (stop the game, then try again)"}
@@ -551,9 +564,9 @@ class UnityHost:
         return {"ok": ok, "detail": f"{sum(1 for r in replies if r.get('ok'))} of {len(rids)} live command(s) applied",
                 "live": [{"ok": bool(r.get("ok")), "error": str(r.get("error") or "")[:300], "result": r.get("result")} for r in replies]}
 
-    def _try(self, d: Path, p: dict, branch: str) -> dict:
-        """Check out a change NOVA pushed after the owner approved it (detached, the branch itself is untouched), then
-        compile. `unity_back` returns to the branch."""
+    def _approved(self, d: Path, p: dict):
+        """Check out the approved nova-dev/... commit (detached; the branch itself is untouched). Returns (sha, seconds)
+        or a refusal dict when the owner has unsaved changes."""
         self._need(d)
         ref, sha = str(p.get("ref") or ""), str(p.get("sha") or "")
         if not ref.startswith("nova-dev/") or not BRANCH_RE.match(ref) or not SHA_RE.match(sha):
@@ -568,7 +581,14 @@ class UnityHost:
         if got != sha:
             raise HostError("the fetched commit is not the one the owner approved; nothing changed")
         self._git(d, ["checkout", "--detach", sha])
-        synced = round(time.time() - t0, 1)
+        return sha, round(time.time() - t0, 1)
+
+    def _try(self, d: Path, p: dict, branch: str) -> dict:
+        """Check out a change NOVA pushed after the owner approved it, then compile. `unity_back` returns to the branch."""
+        got = self._approved(d, p)
+        if isinstance(got, dict):
+            return got
+        sha, synced = got
         res = self._compile_result(self._uloop(d, ["compile"], TIMEOUTS["compile"]))
         res["unity"].update(sync_seconds=synced, sha=sha)
         res["detail"] = f"change {sha[:10]} on this PC: " + res["detail"]
@@ -577,6 +597,67 @@ class UnityHost:
             res.update({k: cap[k] for k in ("captures", "screenshot") if k in cap})
             res["unity"]["views"] = (cap.get("unity") or {}).get("views", [])
             res["detail"] += "; " + cap["detail"]
+        return res
+
+    def _playtest(self, d: Path, p: dict, branch: str) -> dict:
+        """The agent's change, compiled and tested in the real Editor: EditMode and/or PlayMode tests, then the kit's
+        metrics and named captures. Nothing else runs; the filter only selects tests."""
+        ftype = str(p.get("filter_type") or "all")
+        fval = str(p.get("filter") or "")
+        if ftype not in FILTER_TYPES or (ftype != "all" and not FILTER_RE.match(fval)):
+            raise HostError("bad test filter")
+        modes = [m for m in (p.get("modes") or ["EditMode", "PlayMode"]) if m in ("EditMode", "PlayMode")] or ["PlayMode"]
+        tsec = int(max(60, min(1500, float(p.get("timeout") or 900))))
+        got = self._approved(d, p)
+        if isinstance(got, dict):
+            return got
+        sha, synced = got
+        comp = self._compile_result(self._uloop(d, ["compile"], TIMEOUTS["compile"]))
+        unity = {"sha": sha, "sync_seconds": synced, "messages": comp["unity"]["messages"]}
+        if not comp["ok"]:
+            return {"ok": False, "detail": f"change {sha[:10]}: " + comp["detail"] + "; no tests ran", "unity": unity}
+        out = d.joinpath(*PLAYTEST_DIR)
+        for f in (list((out / "shots").glob("*.png")) if (out / "shots").is_dir() else []) + [out / "metrics.json"]:
+            f.unlink(missing_ok=True)
+        self._uloop(d, ["clear-console"], TIMEOUTS["short"])
+        tests, ok, parts = {}, True, []
+        for mode in modes:
+            args = ["run-tests", "--test-mode", mode, "--filter-type", ftype, "--unsaved-changes", "discard",
+                    "--timeout-seconds", str(tsec)]
+            if ftype != "all":
+                args[5:5] = ["--filter-value", fval]
+            r = self._uloop(d, args, tsec + 120)
+            j = r.get("json") if isinstance(r.get("json"), dict) else {}
+            t = {k: j.get(k) for k in ("Status", "TestCount", "PassedCount", "FailedCount", "SkippedCount", "InconclusiveCount")}
+            t["Failed"] = [{"name": str(x.get("FullName") or "")[:200], "message": str(x.get("Message") or "")[:500],
+                            "file": str(x.get("File") or "")[:200], "line": x.get("Line") if isinstance(x.get("Line"), int) else None}
+                           for x in (j.get("FailedTests") or [])[:10] if isinstance(x, dict)]
+            if not j:
+                t["Status"] = "ExecutionFailed"
+                t["Message"] = (r["err"] or r["out"]).strip()[-400:]
+            passed = j.get("Success") is True or j.get("Status") == "NoTestsFound"
+            ok = ok and passed and r["code"] in (0, 1) and bool(j)
+            tests[mode] = t
+            parts.append(f"{mode} {t.get('PassedCount') or 0}/{t.get('TestCount') or 0}" + ("" if passed else f" ({t.get('Status')})"))
+        logs = self._uloop(d, ["get-logs", "--log-type", "Error", "--max-count", "20"], TIMEOUTS["short"])
+        unity["tests"] = tests
+        res = {"ok": ok, "detail": f"change {sha[:10]} tested on this PC: " + ", ".join(parts), "unity": unity,
+               "log": (logs["out"] or "")[-6000:]}
+        mf = out / "metrics.json"
+        if mf.is_file() and mf.stat().st_size <= MAX_METRICS:
+            try:
+                res["metrics"] = json.loads(mf.read_text(encoding="utf-8"))
+            except ValueError:
+                res["detail"] += "; metrics.json is not valid JSON"
+        shots, total = [], 0
+        for f in sorted((out / "shots").glob("*.png"), key=lambda f: f.stat().st_mtime)[:MAX_PT_SHOTS] if (out / "shots").is_dir() else []:
+            data = f.read_bytes()
+            if SHOT_NAME_RE.match(f.stem) and data[:8] == b"\x89PNG\r\n\x1a\n" and len(data) <= MAX_PT_PNG and total + len(data) <= 12 * 1024 * 1024:
+                shots.append({"name": f.stem, "png": base64.b64encode(data).decode()})
+                total += len(data)
+        if shots:
+            res["shots"] = shots
+            res["detail"] += f"; {len(shots)} capture(s)"
         return res
 
     def _back(self, d: Path, p: dict, branch: str) -> dict:

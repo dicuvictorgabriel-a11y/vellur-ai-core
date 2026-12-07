@@ -53,6 +53,8 @@ PAIRING_TTL = 15 * 60
 POLL_INTERVAL = 10
 MAX_PACKAGE = 512 * 1024 * 1024
 MAX_SHOT = 4 * 1024 * 1024
+SHOT_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,40}$")          # agent playtest captures (NovaPlaytest)
+METRIC_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,80}$")
 MAX_VIDEO = 10 * 1024 * 1024          # Live Director recordings (docs/GAME-STUDIO.md)
 KEEP_SHOTS, KEEP_VIDEOS = 600, 30      # newest media kept on the server (small VPS disk)
 VIDEO_MIME = {"video/mp4": ".mp4", "video/webm": ".webm"}
@@ -564,6 +566,7 @@ class Xbox:
                 "screenshot": bool(res.get("screenshot")), "probe": res.get("probe"), "unity": res.get("unity"),
                 "captures": res.get("captures") or (["game"] if res.get("screenshot") and j["action"].startswith("unity_") else []),
                 "video": res.get("video") or None, "live": res.get("live"),
+                "shots": res.get("shots") or [], "metrics": res.get("metrics"),
                 "params": {k: v for k, v in _loads(j.get("params"), {}).items() if k in ("project_id", "task_id", "sha", "by")}}
 
     def screenshot(self, jid: int) -> bytes:
@@ -581,6 +584,15 @@ class Xbox:
             if p.is_file():
                 return p
         raise XboxError("not_found", "no capture of that view for this job", 404)
+
+    def shot_path(self, jid: int, name: str) -> Path:
+        """A named capture taken by the game's own playtest (NovaPlaytest.Capture) during an agent playtest."""
+        if not SHOT_NAME_RE.match(name or ""):
+            raise XboxError("not_found", "unknown capture", 404)
+        p = self.root / "shots" / f"{int(jid)}-p-{name}.png"
+        if not p.is_file():
+            raise XboxError("not_found", "no such capture for this job", 404)
+        return p
 
     def video_path(self, jid: int) -> tuple[Path, str]:
         for mime, ext in VIDEO_MIME.items():
@@ -724,6 +736,23 @@ class Xbox:
             res["probe"] = _probe_clean(body["probe"])
         if j["action"].startswith("unity_") and isinstance(body.get("unity"), dict):
             res["unity"] = _unity_result_clean(body["unity"])
+        if j["action"] == "unity_playtest":
+            if isinstance(body.get("metrics"), dict):
+                res["metrics"] = _metrics_clean(body["metrics"])
+            names = []
+            for c in (body.get("shots") or [])[:6] if isinstance(body.get("shots"), list) else []:
+                name = str(c.get("name") or "") if isinstance(c, dict) else ""
+                if not SHOT_NAME_RE.match(name) or name in names:
+                    continue
+                try:
+                    png = base64.b64decode(str(c.get("png") or ""), validate=True)
+                except (ValueError, TypeError):
+                    continue
+                if png[:8] == b"\x89PNG\r\n\x1a\n" and len(png) <= MAX_SHOT:
+                    (self.root / "shots").mkdir(parents=True, exist_ok=True)
+                    (self.root / "shots" / f"{jid}-p-{name}.png").write_bytes(png)
+                    names.append(name)
+            res["shots"] = names
         if j["action"] == "unity_live" and isinstance(body.get("live"), list):
             res["live"] = [{"ok": x.get("ok") is True, "error": _redact(str(x.get("error") or ""))[:300],
                             "result": _plain(x.get("result"))} for x in body["live"][:30] if isinstance(x, dict)]
@@ -792,8 +821,36 @@ def _plain(v, depth: int = 0):
     return None
 
 
+def _metrics_clean(m: dict) -> dict:
+    """A playtest's metrics (NovaMetrics): {"metrics": {"name.stat": number}} → flat numbers only, bounded."""
+    src = m.get("metrics") if isinstance(m.get("metrics"), dict) else m
+    out = {}
+    for k, v in list(src.items())[:600]:
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not METRIC_RE.match(str(k)):
+            continue
+        if v != v or v in (float("inf"), float("-inf")):
+            out[str(k)] = None                    # NaN/inf from the game: kept as a fact (a failed threshold)
+        else:
+            out[str(k)] = round(float(v), 4)
+    return out
+
+
 def _unity_result_clean(u: dict) -> dict:
     out = {}
+    if isinstance(u.get("tests"), dict):
+        out["tests"] = {}
+        for mode, t in list(u["tests"].items())[:2]:
+            if mode not in ("EditMode", "PlayMode") or not isinstance(t, dict):
+                continue
+            c = {k: t[k] for k in ("TestCount", "PassedCount", "FailedCount", "SkippedCount", "InconclusiveCount")
+                 if isinstance(t.get(k), int)}
+            c["Status"] = str(t.get("Status") or "")[:30]
+            if t.get("Message"):
+                c["Message"] = _redact(str(t["Message"]))[:400]
+            c["Failed"] = [{"name": str(f.get("name") or "")[:200], "message": _redact(str(f.get("message") or ""))[:500],
+                            "file": str(f.get("file") or "")[:200], "line": f.get("line") if isinstance(f.get("line"), int) else None}
+                           for f in (t.get("Failed") or [])[:10] if isinstance(f, dict)]
+            out["tests"][mode] = c
     for k in ("seconds", "sync_seconds"):
         if isinstance(u.get(k), (int, float)):
             out[k] = float(u[k])
@@ -1096,6 +1153,14 @@ def register(app: FastAPI, ctrl, agent, admin, admin_write) -> Xbox:
     async def job_capture(jid: int, view: str):
         try:
             return FileResponse(svc.capture_path(jid, view), media_type="image/png",
+                                headers={"Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"})
+        except XboxError as e:
+            return err(e)
+
+    @app.get("/autopilot/api/xbox/jobs/{jid}/shot/{name}", dependencies=[Depends(admin)])
+    async def job_shot(jid: int, name: str):
+        try:
+            return FileResponse(svc.shot_path(jid, name), media_type="image/png",
                                 headers={"Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"})
         except XboxError as e:
             return err(e)

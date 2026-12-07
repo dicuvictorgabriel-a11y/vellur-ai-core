@@ -716,7 +716,7 @@ class GameStudio:
         locked = [CATEGORY_LABELS[c] for c in prot.get("categories") or []]
         rules = [g for _, g in protection_rules(prot)]
         st = p["state"]
-        return (description.strip() + "\n\n---\nNOVA Game Studio project “" + p["name"] + "” (branch " + p["branch"] + ").\n"
+        return (description.strip() + "\n\n---\nNOVA Game Studio project “" + p["name"] + "” (Unity 6, branch " + p["branch"] + ").\n"
                 "Protected parts (NOVA refuses to publish or build a change that touches them): "
                 + (", ".join(locked) if locked else "none besides the saved edits") + ".\n"
                 "Protected paths: " + ", ".join(rules[:40]) + ".\n"

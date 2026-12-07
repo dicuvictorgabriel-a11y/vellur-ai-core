@@ -116,6 +116,34 @@ at the top of a Game Studio project (`views/gamestudio/Director.tsx`), controlle
 * Tests: `test_unity_host.py` (link simulator, never-interrupt), `test_director.py` (fake model, keep/undo, deferred
   captures). **Not verified on a real PC yet.**
 
+### Agent playtests (relay 1.6.0)
+
+The agent tests its own change in the owner's real Unity Editor, autonomously, when the owner switched on
+**Autonomous mode** in Live Director (setting `agent`; off by default). Nothing reaches the PC otherwise.
+
+* **Loop.** `nova-director playtest [--class C | --regex R] [--modes EditMode,PlayMode]` → runner-secret route
+  `POST /autopilot/api/agent/director/playtest` → `devhost.try_task(by="playtest")` pushes the change set to
+  `nova-dev/task-<id>` and queues `unity_playtest`. The relay checks out exactly that approved commit, compiles
+  (errors come back first), clears `Library/NovaPlaytest`, runs `uloop run-tests` per mode (filter validated, timeout
+  ≤ 1500 s) and returns per-mode counts and failed tests (file:line), Console errors, `metrics.json` and up to six
+  captures (≤ 2 MiB each). At most 12 playtests per hour per task; refused while the owner plays.
+* **Kit** (`Assets/Nova`, installed by `nova-unity`): `NovaMetrics` (samples → count/mean/min/max/p50/p95/p99,
+  counters, values; when enabled also frame time, rigid-body NaN/explosions, Console errors/exceptions), `NovaPlaytest`
+  (`Begin/Finish`, `WaitUntil` with timing metric, `Capture(name)` → PNG + `shot.<name>.black/white/magenta/mean/
+  contrast/frozen`), `NovaBot` (assembly `Nova.Bots`, only with the Input System: a virtual Gamepad driven by
+  Press/Hold/Combo/Move/Look/MoveTo; the owner's controllers are disabled while it plays and re-enabled after).
+* **Targets.** `nova-game.json` next to `Assets/`: `{"targets": {"metric": {"min", "max"}}, "playtest": {...}}`,
+  `*` wildcards; NOVA's defaults always apply (no exceptions, no NaN/explosions, no black/white/magenta/frozen
+  captures). `app/gametargets.py` evaluates; `agent/nova-director` carries an identical copy (tested).
+* **NOVA's verification** (`unity.pc_verify`, alongside CI) runs its own playtest on the PC (waits up to 10 min while
+  the owner plays; `agent_unity_pc_minutes`, default 30) and the gate judges `pc_playtest` and `game_targets` from the
+  relay result only. With targets declared but no PC available the result is `unverified`, never passed.
+* **Skills:** `nova-unity-playtest` for every Unity request, plus `nova-unity-ragdoll`, `nova-unity-combat`,
+  `nova-unity-sandbox`, `nova-unity-look` by topic (workflow.json `contextual_skills` with `requires`). The prompt
+  says whether the model accepts images; a vision model may open the captures (advisory, never acceptance).
+* Tests: `test_unity_host.py` (fake uloop), `test_director.py` (route, verification, target agreement),
+  `test_unity.py` (kit files), `test_workflow.py` (skills). **Not verified on a real PC or with real Unity yet.**
+
 ## How it fits together
 
 ```

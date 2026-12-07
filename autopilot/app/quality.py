@@ -238,6 +238,8 @@ def _unity_checks(xf: dict) -> list:
     for k in ("assets", "audio"):
         if k in xf:
             out.extend((_asset_checks if k == "assets" else _audio_checks)(xf.get(k) or {}, None))
+    if isinstance(xf.get("pc"), dict):
+        out.extend(_pc_checks(xf["pc"]))
     ci = xf.get("ci") or {}
     errs = "; ".join((ci.get("errors") or [])[:6])
     where = f" ({ci.get('url')})" if ci.get("url") else ""
@@ -271,6 +273,47 @@ def _unity_checks(xf: dict) -> list:
                           "passed" if b.get("ok") else "failed",
                           f"{xf.get('package')} · {b.get('version')} · {int(b.get('package_bytes') or 0) // 1048576} MB"
                           if b.get("ok") else (b.get("error") or errs or f"uwp job: {jobs.get('uwp')}") + where))
+    return out
+
+
+def _pc_checks(pc: dict) -> list:
+    """NOVA's playtest in the owner's real Unity Editor (docs/GAME-STUDIO.md, "Agent playtests"): the task's commit,
+    compiled and tested there, NovaMetrics against nova-game.json. Facts from the relay only, never the agent's report.
+    When the game declares targets, a playtest that could not run is "unavailable" (never a pass); otherwise it is
+    reported without blocking."""
+    from .gametargets import describe
+    if not pc.get("ran"):
+        return [_check("pc_playtest", "Playtest in the owner's Unity Editor (NOVA)",
+                       "unavailable" if pc.get("required") else "skipped", pc.get("reason") or "did not run")]
+    out = []
+    if pc.get("errors"):
+        out.append(_check("pc_playtest", "Playtest in the owner's Unity Editor (NOVA)", "failed",
+                          "compile errors on the PC: " + "; ".join(f"{e.get('file')}:{e.get('line')} {e.get('message')}"
+                                                                    for e in pc["errors"][:6])))
+        return out
+    tests = pc.get("tests") or {}
+    fails = [f"{mode}: {f.get('name')} — {f.get('message')}" for mode, t in tests.items() for f in (t.get("Failed") or [])]
+    broken = [f"{mode}: {t.get('Status')} {t.get('Message') or ''}".strip() for mode, t in tests.items()
+              if t.get("Status") not in ("Passed", "NoTestsFound") and not t.get("Failed")]
+    summary = ", ".join(f"{m} {t.get('PassedCount', 0)}/{t.get('TestCount', 0)}" for m, t in tests.items())
+    if pc.get("shots"):
+        summary += f" · captures: `nova-director shots {pc.get('job')}`"
+    out.append(_check("pc_playtest", "Playtest in the owner's Unity Editor (NOVA)",
+                      "passed" if pc.get("ok") and not fails and not broken else "failed",
+                      (summary or pc.get("detail") or "") if pc.get("ok") and not fails and not broken
+                      else "; ".join((fails + broken)[:6]) + f" (NOVA playtest job {pc.get('job')}: `nova-director shots "
+                      f"{pc.get('job')}` downloads its captures; `nova-director playtest` reruns it)"))
+    rows = pc.get("targets") or []
+    if pc.get("metrics") is None:
+        out.append(_check("game_targets", "Game targets measured in the Editor (nova-game.json)",
+                          "unavailable" if pc.get("required") else "skipped",
+                          "no NovaMetrics from the playtest (call NovaPlaytest.Begin/Finish in the PlayMode tests)"))
+    elif rows:
+        bad = [r for r in rows if r["state"] != "ok"]
+        out.append(_check("game_targets", "Game targets measured in the Editor (nova-game.json)",
+                          "failed" if bad else "passed",
+                          "; ".join(describe(r) + (" — missing" if r["state"] == "missing" else "") for r in bad[:8])
+                          if bad else f"{len(rows)} targets met"))
     return out
 
 

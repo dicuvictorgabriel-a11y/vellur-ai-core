@@ -49,7 +49,10 @@ KIT_FILES = ("Assets/Nova/Editor/Nova.Editor.asmdef", "Assets/Nova/Editor/NovaBu
              "Assets/Nova/Runtime/NovaMiniJson.cs", "Assets/Nova/Runtime/NovaId.cs", "Assets/Nova/Runtime/NovaProps.cs",
              "Assets/Nova/Runtime/NovaStudioState.cs", "Assets/Nova/Editor/NovaStudioAssets.cs",
              "Assets/Nova/Studio/Nova.Studio.asmdef", "Assets/Nova/Studio/NovaStudioBridge.cs",
-             "Assets/Nova/Studio/NovaStudioTools.cs", "Assets/Nova/Studio/Plugins/WebGL/NovaStudio.jslib")
+             "Assets/Nova/Studio/NovaStudioTools.cs", "Assets/Nova/Studio/Plugins/WebGL/NovaStudio.jslib",
+             # Live Director (Editor only) and agent playtests (docs/GAME-STUDIO.md): metrics, captures, a virtual pad
+             "Assets/Nova/Studio/NovaEditorLink.cs", "Assets/Nova/Runtime/NovaMetrics.cs",
+             "Assets/Nova/Runtime/NovaPlaytest.cs", "Assets/Nova/Bots/Nova.Bots.asmdef", "Assets/Nova/Bots/NovaBot.cs")
 LIVE_DEST = "Assets/WebGLTemplates/Nova/nova-live.js"
 GITIGNORE = ["/[Ll]ibrary/", "/[Tt]emp/", "/[Oo]bj/", "/[Bb]uild/", "/[Bb]uilds/", "/[Ll]ogs/", "/[Uu]ser[Ss]ettings/",
              "/[Mm]emoryCaptures/", "/[Rr]ecordings/", "*.csproj", "*.sln", "*.suo", "*.user", "*.pidb", "*.booproj",

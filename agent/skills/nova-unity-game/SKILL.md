@@ -64,6 +64,15 @@ failing tests come back to you in the correction run. So: write code that compil
 - Test assemblies reference `Game`, `UnityEngine.TestRunner` (+ `UnityEditor.TestRunner` for EditMode) and
   `nunit.framework.dll` in `precompiledReferences` with `overrideReferences: true`.
 
+## Play-test in the owner's Editor (when Autonomous mode is on)
+- Load `nova-unity-playtest`: PlayMode tests driven by `NovaBot` (virtual Xbox controller), `NovaPlaytest.Capture`
+  and `NovaMetrics`, targets in `nova-game.json`, run with `nova-director playtest` (compile errors, failures,
+  Console errors, targets and captures come back in minutes instead of a CI round trip). Iterate until targets hold.
+- Feel values (speeds, forces, hit-stop, drive strengths) are `[Nova.NovaTunable]` fields so the owner tunes them.
+- Topic skills, loaded when the request is about them: `nova-unity-ragdoll` (physics characters),
+  `nova-unity-combat` (melee/weapons/impacts), `nova-unity-sandbox` (grab, fracture, NPCs, spawn, slow motion),
+  `nova-unity-look` (light, materials, camera, audio). Big games: one system at a time, each with its playtest.
+
 ## Report honestly
-You cannot compile here: say "nova-unity check ok; compile and tests run in GitHub Actions" — never "builds" or "runs on
+You cannot compile here: say "nova-unity check ok; compile and tests run in GitHub Actions" (or quote the playtest job) — never "builds" or "runs on
 Xbox". NOVA's verification decides; the console is confirmed only by the owner.

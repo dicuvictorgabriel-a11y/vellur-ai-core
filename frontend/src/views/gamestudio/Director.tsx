@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type MouseEvent } from "react";
 import { useAsync } from "../../hooks";
 import { errorMessage, timeAgo } from "../../utils";
-import { captureUrl, studioApi, videoUrl, type DirectorSettings, type LiveEntry, type StudioProject, type TimelineEntry, type View } from "./api";
+import { captureUrl, shotUrl, studioApi, videoUrl, type DirectorSettings, type LiveEntry, type StudioProject, type TimelineEntry, type View } from "./api";
 
 /* Live Director: supervise the agent's game from a phone. Real captures of the Unity Game and Scene views from the
    Editor on the owner's PC (no remote desktop), a timeline with before/after, notes pinned on a capture that go to the
@@ -187,6 +187,21 @@ export function Director({ project }: { project: StudioProject }) {
         </ol>
       ) : null}
 
+      {d.data.playtests?.length ? (
+        <ul className="gs-list" aria-label="Playtests in Unity" data-testid="gs-dir-playtests">
+          {d.data.playtests.slice(0, 5).map((p) => (
+            <li key={p.job}>
+              <strong>{p.status === "queued" || p.status === "claimed" ? "⏳" : p.ok ? "✓" : "✗"} {p.by === "verify" ? "NOVA's check" : "Agent playtest"}</strong>
+              {p.task_id ? <small className="gs-muted"> · task {p.task_id}</small> : null} <small className="gs-muted">· {timeAgo(p.created)}</small>
+              <div className="gs-muted">{p.detail}</div>
+              {p.shots.length ? <div className="gs-row gs-wrap">{p.shots.map((n) => (
+                <a key={n} href={shotUrl(p.job, n)} target="_blank" rel="noreferrer"><img className="gs-dir-shot" src={shotUrl(p.job, n)} alt={n} loading="lazy" /></a>
+              ))}</div> : null}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+
       {notes.length ? (
         <ul className="gs-list" aria-label="Notes to the agent" data-testid="gs-dir-notes">
           {notes.slice(0, 5).map((n) => (
@@ -200,7 +215,7 @@ export function Director({ project }: { project: StudioProject }) {
         <label className="gs-check"><input type="checkbox" checked={settings.auto} onChange={(e) => save({ auto: e.target.checked })} data-testid="gs-dir-set-auto" />
           After each agent run, try the change on my PC and capture it automatically</label>
         <label className="gs-check"><input type="checkbox" checked={settings.agent} onChange={(e) => save({ agent: e.target.checked })} data-testid="gs-dir-set-agent" />
-          Let the agent compile on my PC and look at the real captures while it works (a few times per hour)</label>
+          Autonomous mode: let the agent compile, play-test and capture the game on my PC while it works (it never interrupts my game)</label>
         <p className="gs-muted">Both run the agent's checked change (protected parts refused) in the Unity host folder on your PC, never anywhere else.</p>
         <label>Playable scene{" "}
           <select className="n-control" value={settings.scene} onChange={(e) => save({ scene: e.target.value })} aria-label="Playable scene" data-testid="gs-dir-scene">
