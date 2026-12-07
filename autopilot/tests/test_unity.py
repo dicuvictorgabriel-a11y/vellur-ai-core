@@ -652,3 +652,16 @@ async def test_an_infrastructure_failure_is_retried_once_and_never_blamed_on_the
     ctrl, mgr, gh, admin = unity_rig(ci3)
     xf3 = await mgr.unity.facts(5, static_ok(), "web")
     assert ci3.reruns == 0 and xf3["ci"]["failure"] == "compile"
+
+
+def test_adopt_refuses_a_kit_without_the_live_bridge(tmp_path):
+    """A Nova WebGL template without nova-live.js only fails after the whole Unity build: refuse at adopt time."""
+    proj = tmp_path / "game"
+    (proj / "ProjectSettings").mkdir(parents=True)
+    (proj / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 6000.3.10f1\n")
+    (proj / "Assets").mkdir()
+    env = dict(os.environ, NOVA_LIVE_JS=str(tmp_path / "missing.js"))
+    r = subprocess.run([sys.executable, str(TOOL), "adopt", str(proj)], capture_output=True, text=True, env=env)
+    assert r.returncode != 0
+    assert "nova-live.js" in (r.stderr + r.stdout)
+    assert not (proj / "Assets" / "WebGLTemplates" / "Nova" / "nova-live.js").exists()
