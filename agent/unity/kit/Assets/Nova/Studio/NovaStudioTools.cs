@@ -329,18 +329,19 @@ namespace Nova.Studio
         {
             var ray = editCamera.ScreenPointToRay(screen);
             GameObject best = null;
+            // Solid colliders first; visible objects whose collider is a trigger (pickups, zones with a mesh) or that
+            // have no collider are found by their renderer bounds when they are nearer than the solid hit.
+            float bestDist = float.MaxValue;
             if (Physics.Raycast(ray, out var hit, editCamera.farClipPlane, ~0, QueryTriggerInteraction.Ignore) && !Owns(hit.collider.gameObject))
             {
                 best = hit.collider.gameObject;
+                bestDist = hit.distance;
             }
-            else
+            foreach (var r in FindObjectsByType<Renderer>(FindObjectsSortMode.None))
             {
-                float bestDist = float.MaxValue;
-                foreach (var r in FindObjectsByType<Renderer>(FindObjectsSortMode.None))
-                {
-                    if (!r.enabled || Owns(r.gameObject) || r is ParticleSystemRenderer) continue;
-                    if (r.bounds.IntersectRay(ray, out float d) && d < bestDist && r.bounds.size.magnitude < 400f) { bestDist = d; best = r.gameObject; }
-                }
+                if (!r.enabled || !r.gameObject.activeInHierarchy || Owns(r.gameObject) || r is ParticleSystemRenderer) continue;
+                if (r.bounds.size.magnitude >= 400f) continue;
+                if (r.bounds.IntersectRay(ray, out float d) && d < bestDist - 0.01f) { bestDist = d; best = r.gameObject; }
             }
             Select(best);
             NovaStudioBridge.Emit("selected", new Dictionary<string, object> { ["id"] = best != null ? NovaIds.IdOf(best) : "" });
@@ -428,7 +429,11 @@ namespace Nova.Studio
         {
 #if ENABLE_INPUT_SYSTEM
             var m = Mouse.current;
-            return m == null ? 0f : Mathf.Clamp(m.scroll.ReadValue().y / 120f, -3f, 3f);
+            if (m == null) return 0f;
+            // Unity 6's Input System reports about ±1 per wheel notch (uniform range); older settings report ±120.
+            float y = m.scroll.ReadValue().y;
+            if (Mathf.Abs(y) > 10f) y /= 120f;
+            return Mathf.Clamp(y, -3f, 3f);
 #elif ENABLE_LEGACY_INPUT_MANAGER
             return Input.mouseScrollDelta.y;
 #else
