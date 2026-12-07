@@ -25,6 +25,11 @@ namespace Nova
         static Gamepad pad;
         static GamepadState state;
         static readonly List<InputDevice> disabled = new List<InputDevice>();
+        static bool focusForced, oldRunInBackground;
+        static InputSettings.BackgroundBehavior oldBackground;
+#if UNITY_EDITOR
+        static InputSettings.EditorInputBehaviorInPlayMode oldEditorInput;
+#endif
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         static void ResetOnPlay()
@@ -38,7 +43,38 @@ namespace Nova
             pad = null;
             state = default;
             disabled.Clear();
+            RestoreFocus();
             Application.quitting -= Remove;
+        }
+
+        // Batch-mode test runs (GitHub Actions) and an unfocused Editor have no keyboard focus, and the Input System
+        // then drops or resets device input by default: the game never saw the bot (task 53, every PlayMode test
+        // failed). While the bot plays, input is accepted regardless of focus; Remove() puts the settings back.
+        static void ForceFocus()
+        {
+            if (focusForced) return;
+            var s = InputSystem.settings;
+            oldRunInBackground = Application.runInBackground;
+            oldBackground = s.backgroundBehavior;
+            Application.runInBackground = true;
+            s.backgroundBehavior = InputSettings.BackgroundBehavior.IgnoreFocus;
+#if UNITY_EDITOR
+            oldEditorInput = s.editorInputBehaviorInPlayMode;
+            s.editorInputBehaviorInPlayMode = InputSettings.EditorInputBehaviorInPlayMode.AllDeviceInputAlwaysGoesToGameView;
+#endif
+            focusForced = true;
+        }
+
+        static void RestoreFocus()
+        {
+            if (!focusForced) return;
+            var s = InputSystem.settings;
+            Application.runInBackground = oldRunInBackground;
+            s.backgroundBehavior = oldBackground;
+#if UNITY_EDITOR
+            s.editorInputBehaviorInPlayMode = oldEditorInput;
+#endif
+            focusForced = false;
         }
 
         /// <summary>The bot's controller (created on first use and made Gamepad.current).</summary>
@@ -48,6 +84,7 @@ namespace Nova
             {
                 if (pad == null || !pad.added)
                 {
+                    ForceFocus();
                     pad = InputSystem.AddDevice<Gamepad>("NovaBotGamepad");
                     foreach (var g in Gamepad.all)
                         if (g != pad && g.enabled) { InputSystem.DisableDevice(g); disabled.Add(g); }
@@ -96,6 +133,7 @@ namespace Nova
             foreach (var d in disabled)
                 if (d != null && d.added) InputSystem.EnableDevice(d);
             disabled.Clear();
+            RestoreFocus();
         }
 
         public static IEnumerator Frames(int n)
