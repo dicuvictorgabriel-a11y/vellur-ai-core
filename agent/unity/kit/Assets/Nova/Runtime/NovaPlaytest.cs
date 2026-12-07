@@ -16,6 +16,7 @@
 // Capture(name) saves Library/NovaPlaytest/shots/<name>.png (≤ 960 px wide) and measures it: shot.<name>.black,
 // .white, .magenta (missing shaders), .mean, .contrast and .frozen (identical to the previous capture although time
 // passed). NOVA brings back the first six captures of a run. Names: lowercase letters, digits, - and _.
+// In batch-mode CI (no graphics) Capture returns at once and counts shot.skipped.
 using System;
 using System.Collections;
 using System.IO;
@@ -29,6 +30,10 @@ namespace Nova
         public const int MaxWidth = 960;
         static byte[] lastThumb;
         static float lastThumbTime = -1f;
+
+        /// <summary>Captures need a rendering Editor or player (the owner's PC); batch-mode CI has none.</summary>
+        public static bool CanCapture =>
+            !Application.isBatchMode && SystemInfo.graphicsDeviceType != UnityEngine.Rendering.GraphicsDeviceType.Null;
 
         /// <summary>The result of the last WaitUntil: true when the condition held before the timeout.</summary>
         public static bool LastWaitOk { get; private set; }
@@ -80,6 +85,13 @@ namespace Nova
         public static IEnumerator Capture(string name)
         {
             name = Safe(name);
+            if (!CanCapture)
+            {
+                // GitHub Actions runs tests with -batchmode -nographics: there is no Game view, and WaitForEndOfFrame
+                // never resumes there, so waiting would hang the test until Unity's timeout. Skip, never fail.
+                NovaMetrics.Count("shot.skipped");
+                yield break;
+            }
             yield return new WaitForEndOfFrame();
             Texture2D full = ScreenCapture.CaptureScreenshotAsTexture();
             Texture2D small = null;
