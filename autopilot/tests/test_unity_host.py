@@ -443,3 +443,17 @@ def test_agent_playtest_runs_the_approved_commit_s_tests_and_returns_metrics_and
     (d / "Library" / "NovaLive").mkdir(parents=True, exist_ok=True)
     (d / "Library" / "NovaLive" / "state.json").write_text("{}")                    # the owner plays: never interrupted
     assert h.run("unity_playtest", job)["playing"]
+
+
+def test_relay_child_processes_never_open_a_console_window(monkeypatch):
+    """Owner report 2026-12-07: a cmd window per uloop/git call made the PC unusable."""
+    monkeypatch.setattr(host_mod.os, "name", "posix")
+    assert host_mod.hidden_window() == {}
+    seen = {}
+
+    def run(argv, **kw):
+        seen.update(kw)
+        return type("P", (), {"returncode": 0, "stdout": "1.0", "stderr": ""})()
+    monkeypatch.setattr(host_mod, "hidden_window", lambda: {"creationflags": 0x08000000})
+    host_mod.UnityHost({"unity_host": {}}, run=run)._cmd(["uloop", "-v"], None, 5)
+    assert seen["creationflags"] == 0x08000000
