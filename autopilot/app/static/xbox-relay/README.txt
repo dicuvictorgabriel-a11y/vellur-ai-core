@@ -18,3 +18,12 @@ The relay never uninstalls apps, never deletes saved data and never changes cons
 Restart it after changes: run xbox-relay.ps1 again (it stops the old relay first).
 Stop it: close its window, or Unregister-ScheduledTask -TaskName 'NOVA Xbox relay'. Remove it: delete
 %LOCALAPPDATA%\NOVA\xbox-relay and revoke the relay in NOVA (Settings -> Xbox console).
+
+Optional: Unity development host for NOVA Game Studio (native editing, no browser build)
+-------------------------------------------------------------------------------------------
+Needs Unity (Unity Hub, your own licence), Git, Unity CLI Loop (uloop) and, to watch the Editor, Sunshine + Moonlight.
+Run it as a standard (non-administrator) Windows user. Then, once:
+  & "$env:LOCALAPPDATA\NOVA\xbox-relay\venv\Scripts\python.exe" "$env:LOCALAPPDATA\NOVA\xbox-relay\nova_xbox_relay.py" unity-setup --root D:\NovaUnity
+and run xbox-relay.ps1 again. NOVA can then only: get/update the project into that folder (your own Git login),
+open it in Unity, compile, read errors, run tests, Play/Stop, take a Game view screenshot, try an agent change you
+approved in NOVA, and save a checkpoint you asked for. No other commands. Turn it off: ... unity-setup --off

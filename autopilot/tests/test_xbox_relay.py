@@ -181,8 +181,8 @@ async def test_relay_kit_download_is_owner_only_and_has_no_secrets(agents):
     import io
     import zipfile
     names = zipfile.ZipFile(io.BytesIO(r.content)).namelist()
-    assert sorted(names) == ["nova-xbox-relay/README.txt", "nova-xbox-relay/nova_xbox_relay.py",
-                             "nova-xbox-relay/xbox-relay.ps1"]
+    assert sorted(names) == ["nova-xbox-relay/README.txt", "nova-xbox-relay/nova_unity_host.py",
+                             "nova-xbox-relay/nova_xbox_relay.py", "nova-xbox-relay/xbox-relay.ps1"]
 
 
 def test_pairing_explains_a_code_typed_as_the_address(relay):

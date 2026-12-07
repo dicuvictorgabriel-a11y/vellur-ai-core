@@ -64,7 +64,7 @@ la fiecare modificare. Detalii tehnice: `docs/GAME-STUDIO.md`.
 1. **Adaugi proiectul**: *Link a repository* (un joc Unity pe care NOVA îl construiește deja) sau *Import a public
    project* (de exemplu Boat Attack: NOVA verifică licența, face o copie **privată** în contul tău GitHub, originalul nu
    se atinge; apeși *Finish import* când jobul GitHub a terminat).
-2. **Builds → Build for the browser** o dată (10–20 minute pe GitHub, gratuit). Apoi **Start the preview**.
+2. Opțional: **Builds → Export browser build** (pe GitHub, gratuit; pentru Boat Attack până la ~80 de minute prima dată). Apoi **Start the preview**. Editarea nativă de mai jos nu are nevoie de build.
 3. **Edit**: atingi un obiect în joc sau îl alegi din listă; îl muți/rotești/scalezi (butoanele Move/Rotate/Scale sau
    câmpurile din dreapta) și schimbi valorile permise (viteză, lumină, masă etc.). **Play** ca să încerci jocul.
 4. **Undo/Redo** oricând. **Save** scrie modificările în repository; buildurile următoare (browser și Xbox) le includ.
@@ -75,6 +75,39 @@ la fiecare modificare. Detalii tehnice: `docs/GAME-STUDIO.md`.
 7. **Ask NOVA**: pentru schimbări care cer cod (comportament nou, setări noi editabile) se deschide o cerere în Service
    Desk, verificată ca orice cerere.
 8. **Build for Xbox** când ești mulțumit; pachetul ajunge pe consolă prin relay, ca până acum.
+
+### Editare nativă în Unity pe PC-ul tău (recomandat)
+
+Editorul Unity adevărat rulează pe PC-ul tău de acasă și îl vezi pe telefon, tabletă sau alt PC prin Moonlight. Nu mai
+aștepți un build pentru browser: deschizi proiectul, apeși Play, modifici și salvezi. Build-ul pentru browser rămâne
+opțional. NOVA nu rulează Unity pe server și nu primește parolele tale.
+
+**Configurare, o singură dată** (doar tu poți instala și accepta licențe):
+1. Pe PC: instalează **Unity Hub** + **Unity 6000.3.10f1** (cu licența ta Personal), **Git for Windows** (te autentifici
+   o dată la GitHub când îți cere) și **Sunshine** (https://github.com/LizardByte/Sunshine). Pe telefon/tabletă:
+   **Moonlight**.
+2. Recomandat pentru siguranță: un utilizator Windows separat, **fără drepturi de administrator** (de exemplu
+   „NovaUnity”). Relay-ul refuză editarea nativă dacă rulează ca administrator.
+3. Instalează **Unity CLI Loop** (în PowerShell, ca acel utilizator):
+   `irm https://raw.githubusercontent.com/hatayama/unity-cli-loop/main/scripts/install.ps1 | iex`, apoi
+   `setx ULOOP_DISABLE_SELF_UPDATE 1`.
+4. Din NOVA descarcă din nou kitul relay-ului (Setări → Xbox console) și rulează `xbox-relay.ps1`. Asocierea rămâne.
+5. Pornește editarea nativă, alegând un folder dedicat:
+   `& "$env:LOCALAPPDATA\NOVA\xbox-relay\venv\Scripts\python.exe" "$env:LOCALAPPDATA\NOVA\xbox-relay\nova_xbox_relay.py" unity-setup --root D:\NovaUnity`
+   și rulează din nou `xbox-relay.ps1`.
+6. În NOVA, Game Studio → proiectul → apasă **Allow NOVA to use my PC as the Unity development host**. La Settings →
+   Streaming scrie adresa PC-ului (de exemplu 192.168.1.20).
+7. În Moonlight adaugă PC-ul și asociază-l cu codul afișat de Sunshine (doar în rețeaua de acasă).
+
+**Folosire:** **Get project** (prima dată) → **Open native editor** (prima deschidere a Boat Attack durează mai mult;
+apoi e rapidă, cache-ul rămâne) → în Moonlight lucrezi direct în Unity (obiecte, materiale, lumini, valori) → **Play** /
+**Stop** → salvezi scena în Unity → **Save checkpoint** (NOVA salvează pe GitHub de pe PC-ul tău; părțile protejate
+sunt refuzate). Pentru schimbări cu AI: când agentul termină, scrii numărul task-ului și apeși **Try this agent change
+on my PC**. Erorile de compilare apar imediat și le trimiți agentului cu **Send these errors to the agent**, fără niciun
+build pe GitHub.
+
+NOVA poate face pe PC doar acțiunile de mai sus, în folderul ales. Nu poate rula alte comenzi, nu vede alte fișiere și
+nu primește parolele tale. Dezactivare: `... unity-setup --off`.
 
 ## Domenii
 

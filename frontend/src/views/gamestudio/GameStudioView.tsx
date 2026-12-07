@@ -20,6 +20,7 @@ import {
   type Value,
   type Vec3,
 } from "./api";
+import { NativeHost } from "./NativeHost";
 import "./gamestudio.css";
 
 /** NOVA Game Studio (docs/GAME-STUDIO.md): edit a Unity game's scene in its real WebGL build, without AI and without a
@@ -447,9 +448,10 @@ function Workspace({ id }: { id: number }) {
         </div>
       ) : null}
       {importing ? <ImportStatus project={project} onChange={setProject} /> : null}
+      {!importing ? <NativeHost project={project} /> : null}
 
       <div className="gs-main">
-        <section className="gs-stage n-panel" aria-label="Game preview">
+        <section className="gs-stage n-panel" aria-label="Browser preview (optional)">
           <div className="gs-stagebar">
             <div className="n-seg" role="group" aria-label="Mode">
               <button className={`n-btn is-sm${editing ? " is-primary" : ""}`} onClick={() => changeMode(true)} aria-pressed={editing}>Edit</button>
@@ -479,7 +481,7 @@ function Workspace({ id }: { id: number }) {
                 {project.build_id ? (
                   <button className="n-btn is-primary" onClick={start} data-testid="gs-start">Start the preview</button>
                 ) : (
-                  <p className="gs-muted">No browser build yet. Open <button className="n-btn is-ghost is-sm" onClick={() => setTab("builds")}>Builds</button> and build for the browser on GitHub (free; a small game takes 10–20 minutes, a large project like Boat Attack up to about 80 the first time).</p>
+                  <p className="gs-muted">Optional browser preview. Native editing happens in Unity on your PC (above) and needs no build. To share a browser version, open <button className="n-btn is-ghost is-sm" onClick={() => setTab("builds")}>Builds</button> → Export browser build (GitHub; a large project like Boat Attack takes up to about 80 minutes the first time).</p>
                 )}
               </div>
             )}
@@ -823,14 +825,19 @@ function BuildsPanel({ project, onBuilt }: { project: StudioProject; onBuilt: ()
       <p className="gs-muted">Builds run on GitHub Actions in the game's repository (free minutes) and include everything saved. Unsaved edits are not built: save first.</p>
       {project.dirty ? <p className="gs-error">You have unsaved edits.</p> : null}
       <div className="gs-row gs-wrap">
-        <button className="n-btn is-primary is-sm" onClick={() => build("web")} disabled={!!busy || running} data-testid="gs-build-web">Build for the browser</button>
         <button className="n-btn is-sm" onClick={() => build("xbox")} disabled={!!busy || running}>Build for Xbox</button>
+        <button className="n-btn is-sm" onClick={() => build("web")} disabled={!!busy || running} data-testid="gs-build-web">Export browser build</button>
+        {running ? <button className="n-btn is-ghost is-sm" disabled={!!busy} data-testid="gs-build-cancel" onClick={async () => {
+          setBusy("cancel"); setError("");
+          try { await studioApi.cancelBuilds(project.id); b.reload(); } catch (e) { setError(errorMessage(e)); } finally { setBusy(""); }
+        }}>Cancel build</button> : null}
       </div>
       {error ? <p className="gs-error" role="alert">{error}</p> : null}
       <ul className="gs-list" data-testid="gs-builds">
         {(b.data ?? []).map((x) => (
           <li key={x.id}>
-            <strong>{x.target === "web" ? "Browser" : "Xbox"}</strong> · {x.status} · {shortSha(x.commit)} <small className="gs-muted">{timeAgo(x.created)}</small>
+            <strong>{x.target === "web" ? "Browser" : "Xbox"}</strong> · {x.status}{x.status === "running" ? ` for ${Math.max(1, Math.round((Date.now() / 1000 - x.created) / 60))} min` : ""} · {shortSha(x.commit)} <small className="gs-muted">{timeAgo(x.created)}</small>
+            {x.status === "running" ? <> · <a href={`https://github.com/${project.repo}/actions`} target="_blank" rel="noreferrer">progress on GitHub</a></> : null}
             {x.facts?.ci?.url ? <> · <a href={x.facts.ci.url} target="_blank" rel="noreferrer">GitHub run</a></> : null}
             {x.facts?.ci?.reason || x.facts?.reason || x.facts?.error ? <div className="gs-muted">{x.facts.ci?.reason || x.facts.reason || x.facts.error}</div> : null}
             {x.target === "xbox" && x.xbox_build_id ? <> · <button className="n-btn is-ghost is-sm" onClick={() => navigate("/xbox")}>Send to the console</button></> : null}

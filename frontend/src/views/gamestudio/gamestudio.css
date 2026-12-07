@@ -67,3 +67,11 @@
   .gs-side { max-height: none; }
   .gs-work { padding: 6px; }
 }
+
+/* native development host (NativeHost.tsx) */
+.gs-host { padding: 12px 16px; margin-bottom: 12px; display: grid; gap: 8px; }
+.gs-host-head { align-items: center; gap: 8px; }
+.gs-task { width: 9rem; }
+.gs-diag { margin: 4px 0; padding-left: 1.2rem; font-size: 0.85em; }
+.gs-log { max-height: 10rem; overflow: auto; white-space: pre-wrap; font-size: 0.8em; background: var(--cds-layer-02); padding: 6px; border-radius: 6px; }
+.gs-shot { max-width: 100%; border-radius: 6px; margin-top: 4px; }

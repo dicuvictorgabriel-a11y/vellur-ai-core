@@ -398,3 +398,7 @@ what works and what is broken, and the acceptance checklist. Precision Studio wa
   compile/tests/infrastructure; infrastructure is re-run once, then a blocker (never a correction).
 - Tests: `autopilot/tests/test_gamestudio.py`, `frontend/e2e/gamestudio.spec.ts` (against `dev/studio-demo`, a stub, not
   Unity), the Unity starter's `StudioTests` in GitHub Actions.
+- Native-first (2026-12-07): the primary editing route is the real Unity Editor on the owner's PC (`app/devhost.py` +
+  relay module `static/xbox-relay/nova_unity_host.py`, Unity CLI Loop, Sunshine/Moonlight); WebGL is an optional export.
+  Fixed actions only, fail closed (owner authorisation + `unity-setup` + non-admin), agent changes only as approved
+  `nova-dev/task-<id>` commits (no Actions run). Never add a free-form command or `execute-dynamic-code` to the relay.

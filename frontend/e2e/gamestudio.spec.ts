@@ -124,3 +124,13 @@ test("game studio: an import in progress offers Finish import", async ({ page })
   await expect(notice).toContainText("Importing demo/upstream");
   await expect(notice.getByRole("button", { name: "Finish import" })).toBeVisible();
 });
+
+test("game studio: native editing explains clearly when no PC is connected", async ({ page }) => {
+  await page.goto("/#/gamestudio");
+  await page.getByTestId("gs-projects").getByRole("button", { name: /Boat Attack \(demo\)/ }).click();
+  const host = page.getByTestId("gs-host");
+  await expect(host.getByTestId("gs-host-state")).toHaveText("unavailable");
+  await expect(host.getByTestId("gs-host-reason")).toContainText("not switched on");
+  await host.getByTestId("gs-host-authorize").click();
+  await expect(host.getByTestId("gs-host-reason")).toContainText("relay is too old");
+});

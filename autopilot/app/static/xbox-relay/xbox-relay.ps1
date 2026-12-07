@@ -50,6 +50,7 @@ New-Item -ItemType Directory -Force -Path $Home_ | Out-Null
 if (-not (Test-Path $Py)) { & cmd /c "$python -m venv ""$Venv""" }
 & $Py -m pip install --disable-pip-version-check --quiet "openappx==$OpenAppxVersion"
 Copy-Item (Join-Path $Here "nova_xbox_relay.py") $Script -Force
+if (Test-Path (Join-Path $Here "nova_unity_host.py")) { Copy-Item (Join-Path $Here "nova_unity_host.py") (Join-Path $Home_ "nova_unity_host.py") -Force }
 $env:NOVA_RELAY_HOME = $Home_
 
 if (-not (Test-Path (Join-Path $Home_ "config.json"))) {

@@ -46,6 +46,7 @@ RELAY_ACTIONS = ACTIONS + ("install_cert", "trust_certificate")
 PROBE_RELAY_VERSION = (1, 2, 0)  # first relay with the read-only capability probe (docs/LIVE-GAME-STUDIO.md)
 TRUST_RELAY_VERSION = (1, 1, 0)  # first relay that can trust the console's new certificate when the owner approves it
 JOB_CLAIM_TTL = 15 * 60          # a claimed job without a result expires (no automatic retry)
+UNITY_CLAIM_TTL = 2 * 3600       # Unity host jobs: a cold project open (first import) can take an hour
 JOB_QUEUE_TTL = 24 * 3600        # a queued job nobody picked up expires (console or relay offline)
 RELAY_ONLINE_S = 90              # heartbeat age after which the relay counts as offline
 PAIRING_TTL = 15 * 60
@@ -539,6 +540,8 @@ class Xbox:
         now = time.time()
         for j in self.db.all("SELECT * FROM xbox_jobs WHERE (status='claimed' AND claimed<?) OR (status='queued' AND created<?)",
                              (now - JOB_CLAIM_TTL, now - JOB_QUEUE_TTL)):
+            if j["status"] == "claimed" and j["action"].startswith("unity_") and j["claimed"] > now - UNITY_CLAIM_TTL:
+                continue
             why = ("the relay took the job but never reported a result" if j["status"] == "claimed"
                    else "no relay picked the job up within 24 hours (PC or relay offline)")
             self.db.x("UPDATE xbox_jobs SET status='expired', finished=?, result=? WHERE id=?",
@@ -551,7 +554,8 @@ class Xbox:
         return {"id": j["id"], "build_id": j["build_id"], "action": j["action"], "status": j["status"],
                 "created": j["created"], "claimed": j["claimed"], "finished": j["finished"],
                 "ok": res.get("ok"), "detail": str(res.get("detail") or "")[:600], "log": str(res.get("log") or "")[-3000:],
-                "screenshot": bool(res.get("screenshot")), "probe": res.get("probe")}
+                "screenshot": bool(res.get("screenshot")), "probe": res.get("probe"), "unity": res.get("unity"),
+                "params": {k: v for k, v in _loads(j.get("params"), {}).items() if k in ("project_id", "task_id", "sha")}}
 
     def screenshot(self, jid: int) -> bytes:
         p = self.root / "shots" / f"{int(jid)}.png"
@@ -596,7 +600,7 @@ class Xbox:
         info = _loads(r.get("info"), {})
         return {"id": r["id"], "name": r["name"], "created": r["created"], "last_seen": r["last_seen"],
                 "online": bool(r["last_seen"] and time.time() - r["last_seen"] < RELAY_ONLINE_S),
-                "info": {k: info.get(k) for k in ("version", "platform", "openappx", "console", "cert_installed")}}
+                "info": {k: info.get(k) for k in ("version", "platform", "openappx", "console", "cert_installed", "unity")}}
 
     def poll(self, relay: dict, body: dict) -> dict:
         info = {k: body.get(k) for k in ("version", "platform", "openappx", "cert_installed")}
@@ -607,6 +611,7 @@ class Xbox:
         if not SHA_RE.match(str(info["console"].get("fingerprint") or "")):
             info["console"]["fingerprint"] = None
         info["console"]["detail"] = str(info["console"].get("detail") or "")[:300]
+        info["unity"] = _unity_clean(body.get("unity"))
         self.db.x("UPDATE xbox_relays SET last_seen=?, info=? WHERE id=?", (time.time(), json.dumps(info), relay["id"]))
         addr = str(info["console"].get("address") or "")
         if not self.console()["host"] and addr.count(":") == 1:   # paired before the address was saved in NOVA
@@ -623,6 +628,10 @@ class Xbox:
                          (time.time(), relay["id"], j["id"])).rowcount != 1:
                 continue
             job = {"id": j["id"], "action": j["action"], "console": self.console()}
+            if j["action"].startswith("unity_"):          # Game Studio development host (app/devhost.py)
+                job["unity"] = {k: v for k, v in _loads(j.get("params"), {}).items() if k != "project_id"}
+                jobs.append(job)
+                continue
             if j["action"] == "trust_certificate":
                 job["fingerprint"] = _loads(j.get("params"), {}).get("fingerprint", "")
                 jobs.append(job)
@@ -648,6 +657,8 @@ class Xbox:
                "package_full_name": str(body.get("package_full_name") or "")[:200], "running": body.get("running")}
         if j["action"] == "probe" and isinstance(body.get("probe"), dict):
             res["probe"] = _probe_clean(body["probe"])
+        if j["action"].startswith("unity_") and isinstance(body.get("unity"), dict):
+            res["unity"] = _unity_result_clean(body["unity"])
         shot = body.get("screenshot")
         if isinstance(shot, str) and shot:
             try:
@@ -677,6 +688,39 @@ class Xbox:
         self.db.event("info" if ok else "warning", "xbox", f"relay job {jid} {j['action']}: {'ok' if ok else 'failed'}",
                       detail=res["detail"][:200])
         return self._job_public(self.db.one("SELECT * FROM xbox_jobs WHERE id=?", (jid,)))
+
+
+def _unity_clean(u) -> dict:
+    """The Unity host's heartbeat: enabled flag, refusal reason, uloop version, per-project presence and Editor state."""
+    if not isinstance(u, dict):
+        return {"enabled": False}
+    projects = {}
+    for repo, info in list((u.get("projects") or {}).items())[:20] if isinstance(u.get("projects"), dict) else []:
+        if isinstance(info, dict) and re.match(r"^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}$", str(repo)):
+            projects[str(repo)] = {"present": info.get("present") is True, "library": info.get("library") is True,
+                                   "editor": str(info.get("editor") or "")[:30]}
+    return {"enabled": u.get("enabled") is True, "missing": u.get("missing") is True,
+            "refusal": _redact(str(u.get("refusal") or ""))[:300], "uloop": str(u.get("uloop") or "")[:40],
+            "root": str(u.get("root") or "")[:60], "projects": projects}
+
+
+def _unity_result_clean(u: dict) -> dict:
+    out = {}
+    for k in ("seconds", "sync_seconds"):
+        if isinstance(u.get(k), (int, float)):
+            out[k] = float(u[k])
+    for k in ("cache", "head", "sha"):
+        if isinstance(u.get(k), str):
+            out[k] = u[k][:60]
+    for k in ("changed", "protected"):
+        if isinstance(u.get(k), list):
+            out[k] = [str(x)[:200] for x in u[k][:100]]
+    if isinstance(u.get("messages"), list):
+        out["messages"] = [{"severity": str(m.get("severity") or "")[:10], "file": str(m.get("file") or "")[:200],
+                            "line": m.get("line") if isinstance(m.get("line"), int) else None,
+                            "message": _redact(str(m.get("message") or ""))[:300]}
+                           for m in u["messages"][:60] if isinstance(m, dict)]
+    return out
 
 
 def _probe_clean(pr: dict) -> dict:

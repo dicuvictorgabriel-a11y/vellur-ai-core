@@ -968,6 +968,37 @@ class GameStudio:
         self._row(pid)
         return [self._build_public(b) for b in self.db.all("SELECT * FROM gs_builds WHERE project_id=? ORDER BY id DESC LIMIT 30", (pid,))]
 
+    async def cancel_build(self, pid: int) -> dict:
+        """Stop the project's running builds: NOVA stops waiting and asks GitHub to cancel the workflow runs of the
+        project's CI branches (cancelling spends nothing; a finished run is left alone)."""
+        from .agent import GitHub
+        r = self._row(pid)
+        running = self.db.all("SELECT * FROM gs_builds WHERE project_id=? AND status='running'", (pid,))
+        if not running:
+            raise StudioError("nothing", "no build is running for this project", 409)
+        cancelled = []
+        gh = GitHub(self.agent.github_token(), self.agent.github_transport, timeout=60) if self.agent.github_token() else None
+        try:
+            for b in running:
+                job = self._jobs.pop(f"{pid}:{b['target']}", None)
+                if job and not job.done():
+                    job.cancel()
+                if gh:
+                    branch = f"nova-ci/{'xbox' if b['target'] == 'xbox' else 'web'}/studio-{pid}-{b['target']}"
+                    runs = (await gh._req("GET", f"/repos/{r['repo']}/actions/runs",
+                                          params={"branch": branch, "per_page": 5})).json().get("workflow_runs", [])
+                    for run in runs:
+                        if run.get("status") in ("queued", "in_progress", "waiting", "pending", "requested"):
+                            await gh._req("POST", f"/repos/{r['repo']}/actions/runs/{run['id']}/cancel")
+                            cancelled.append(run["id"])
+                self.db.x("UPDATE gs_builds SET status='cancelled', facts=?, updated=? WHERE id=?",
+                          (json.dumps({"cancelled": True, "runs": cancelled}), time.time(), b["id"]))
+        finally:
+            if gh:
+                await gh.c.aclose()
+        self.db.event("info", "studio", f"owner cancelled {len(running)} build(s)", project=pid)
+        return {"cancelled": len(running), "runs": cancelled, "builds": self.builds(pid)}
+
     def start_build(self, pid: int, target: str) -> dict:
         r = self._row(pid)
         if target not in ("web", "xbox"):
@@ -1304,4 +1335,10 @@ def register(app: FastAPI, ctrl, agent, tickets, admin, admin_write) -> GameStud
     async def studio_add_asset(pid: int, body: AssetBody):
         return await call(svc.add_asset, pid, body.id)
 
+    @app.post(P + "/projects/{pid}/builds/cancel", dependencies=[Depends(admin_write)])
+    async def studio_cancel_builds(pid: int):
+        return await call(svc.cancel_build, pid)
+
+    from . import devhost      # native development host on the owner's PC (relay + Unity CLI Loop)
+    devhost.register(app, svc, admin, admin_write, call)
     return svc

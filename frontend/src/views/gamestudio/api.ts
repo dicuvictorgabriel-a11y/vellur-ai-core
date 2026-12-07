@@ -19,7 +19,7 @@ export interface Category { key: string; label: string; paths?: string[] }
 export interface StudioBuild {
   id: number;
   target: "web" | "xbox";
-  status: "running" | "done" | "failed";
+  status: "running" | "done" | "failed" | "cancelled";
   commit: string;
   facts: { ci?: { url?: string; conclusion?: string; minutes?: number; errors?: string[]; reason?: string }; reason?: string; error?: string };
   xbox_build_id: number | null;
@@ -120,6 +120,13 @@ export const studioApi = {
   finishImport: (id: number) => request<StudioProject>(`${P}/${id}/import/finish`, { method: "POST" }),
   builds: (id: number) => request<StudioBuild[]>(`${P}/${id}/builds`),
   build: (id: number, target: "web" | "xbox") => request<StudioBuild>(`${P}/${id}/builds`, json({ target })),
+  cancelBuilds: (id: number) => request<{ cancelled: number; runs: number[] }>(`${P}/${id}/builds/cancel`, { method: "POST" }),
+  host: () => request<HostStatus>("studio/host"),
+  authorizeHost: (on: boolean) => request<HostStatus>("studio/host", json({ on }, "PUT")),
+  projectHost: (id: number) => request<ProjectHost>(`${P}/${id}/host`),
+  hostAction: (id: number, name: HostActionName) => request<HostJob>(`${P}/${id}/host/${name}`, { method: "POST" }),
+  hostTry: (id: number, taskId: number) => request<HostJob>(`${P}/${id}/host/try`, json({ task_id: taskId })),
+  hostSend: (id: number, jid: number) => request<{ sent: number; task_id: number }>(`${P}/${id}/host/jobs/${jid}/send`, { method: "POST" }),
   library: () => request<Library>("studio/library"),
   addAsset: (id: number, item: string) => request<{ asset: string; commit: string; files: string[]; bytes?: number }>(`${P}/${id}/library`, json({ id: item })),
   liveLink: (buildId: number) => request<{ url: string }>(`xbox/builds/${buildId}/live-link`, { method: "POST", body: "{}" }),
@@ -140,3 +147,24 @@ export interface Inspected {
 }
 export interface Hello { studio: number; schema: number; editing: boolean; scene: string; selected: string; tool: string; categories: string[];
   report: { revision?: number; applied?: number; missing?: string[]; refused?: string[] } }
+
+/** Native development host on the owner's PC (app/devhost.py, relay module nova_unity_host.py). */
+export type HostActionName = "get" | "open" | "compile" | "logs" | "tests" | "play" | "stop" | "screenshot" | "back" | "checkpoint";
+export interface HostStatus {
+  authorized: boolean;
+  state: "off" | "no_relay" | "offline" | "not_enabled" | "no_uloop" | "ready";
+  reason: string;
+  host: { relay: string; uloop: string; root: string; projects: Record<string, { present: boolean; library: boolean; editor: string }> } | null;
+}
+export interface HostMessage { severity: string; file: string; line: number | null; message: string }
+export interface HostJob {
+  id: number; action: string; status: string; created: number; finished: number | null; ok: boolean | null; detail: string; log: string;
+  screenshot: boolean; unity?: { seconds?: number; sync_seconds?: number; cache?: string; sha?: string; head?: string; changed?: string[];
+    protected?: string[]; messages?: HostMessage[] } | null;
+  params?: { project_id?: number; task_id?: number; sha?: string };
+}
+export interface ProjectHost {
+  status: HostStatus; repo: string; branch: string; checkout: { present?: boolean; library?: boolean; editor?: string };
+  jobs: HostJob[];
+  metrics: { open: { seconds: number; cache?: string }[]; compile: { seconds: number }[]; try: { seconds: number }[]; ci_runs_avoided: number };
+}
