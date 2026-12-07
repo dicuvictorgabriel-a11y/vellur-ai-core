@@ -106,7 +106,19 @@ def classify(prompt: str, criteria: int = 0, design: bool = True, ttype: Optiona
             "visual": visual, "scope": ("full" if full else "small") if visual else "", "large": large,
             "stages": [s for s in STAGE_ORDER if s in stages], "conditional": conditional,
             "skills": list(dict.fromkeys(skills)), "guidance": chosen["guidance"],
-            "operability": operability(chosen["id"], low, visual, full)}
+            "operability": operability(chosen["id"], low, visual, full),
+            "presentation": presentation(chosen["id"], skills, low)}
+
+
+def presentation(cls: str, skills: list, low: str) -> bool:
+    """A Unity game whose request creates a game or is about its look gets NOVA's presentation standard (real imported
+    models, no greybox; owner decision 2026-12-07) unless the request asks for a prototype or blockout."""
+    if cls != "xbox_game" or "nova-unity-game" not in skills:
+        return False
+    up = load().get("unity_presentation") or {}
+    if any(_kw(k).search(low) for k in up.get("exempt_keywords", [])):
+        return False
+    return any(_kw(k).search(low) for k in up.get("look_keywords", []))
 
 
 def contextual_skills(text: str, cls: str) -> list[str]:
@@ -139,7 +151,10 @@ def operability(cls: str, low: str, visual: bool, full: bool) -> Optional[dict]:
 def operability_criteria(w: dict) -> list[dict]:
     """Acceptance criteria NOVA adds by itself to significant new visual applications (mandatory, owner-visible)."""
     if w.get("class") == "xbox_game":    # console games: menus must work with the controller alone (2026-12-05)
-        return [dict(c) for c in load().get("xbox_criteria", [])]
+        out = [dict(c) for c in load().get("xbox_criteria", [])]
+        if w.get("presentation"):        # Unity games are never delivered as a greybox (2026-12-07)
+            out += [dict(c, source="presentation") for c in load()["unity_presentation"]["criteria"]]
+        return out
     op = w.get("operability")
     if not op or w.get("scope") != "full" or w.get("class") not in ("new_app", "visual_3d", "redesign"):
         return []

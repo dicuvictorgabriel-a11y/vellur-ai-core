@@ -31,6 +31,7 @@ Write the direction in DESIGN.md first (palette, mood, references, what must sta
   contrasted things on screen (rim light or a colour accent).
 
 ## Materials and assets
+- First the models: NOVA's presentation standard (see `nova-unity-game`) rejects a greybox of primitives.
 - PBR values from real materials (metallic 0 or 1, roughness varied), texture sets from the same source/style;
   CC0 sources (Kenney, Quaternius, Poly Haven) with licences recorded by `nova-assets`.
 - One `MaterialPropertyBlock` for per-object tints/flashes; never create materials per frame.

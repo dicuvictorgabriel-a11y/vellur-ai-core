@@ -1057,7 +1057,9 @@ class AgentManager:
             self.db.kv_set(f"task_workflow_{tid}", w)
             if w["class"] == "xbox_game":       # native Xbox game: NOVA builds it natively (docs/XBOX.md)
                 self.db.kv_set(f"task_xbox_{tid}", {"enabled": True})
-            qa.add_standard_criteria(checklist, wfi.operability_criteria(w))    # docs/intelligence/OPERABILITY.md
+            crit = wfi.operability_criteria(w)                                  # docs/intelligence/OPERABILITY.md
+            qa.add_standard_criteria(checklist, [c for c in crit if c.get("source") != "presentation"])
+            qa.add_standard_criteria(checklist, [c for c in crit if c.get("source") == "presentation"], "presentation")
         if st.get("agent_quality_gate", True):
             self._save_quality(tid, {"enabled": True, "checklist": checklist, "attempts": 0,
                                      "limit": int(st.get("agent_quality_corrections", 2)), "history": [], "budget_usd": 0})

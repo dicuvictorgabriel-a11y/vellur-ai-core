@@ -177,7 +177,7 @@ def verify_spec(checklist: dict, claims: dict, tools: bool, previous: Optional[d
     return spec
 
 
-def _xbox_checks(xf: Optional[dict]) -> list:
+def _xbox_checks(xf: Optional[dict], presentation: bool = False) -> list:
     """Native build facts → checks. They prove tests, compilation, PE rules and package structure; never execution on
     the console (that is the deployment's and the owner's part, tracked separately in app/xbox.py)."""
     if xf is None:
@@ -186,7 +186,7 @@ def _xbox_checks(xf: Optional[dict]) -> list:
         status = "unavailable" if xf.get("unavailable") else "failed"
         return [_check("xbox_build", "Native Xbox build (run by NOVA)", status, xf.get("reason", ""))]
     if xf.get("engine") == "unity6":
-        return _unity_checks(xf)
+        return _unity_checks(xf, presentation)
     out = []
     t = xf.get("tests") or {}
     if t.get("ran"):
@@ -222,7 +222,7 @@ def _xbox_checks(xf: Optional[dict]) -> list:
     return out
 
 
-def _unity_checks(xf: dict) -> list:
+def _unity_checks(xf: dict, presentation: bool = False) -> list:
     """Unity games (docs/UNITY.md): NOVA's static check in the workspace, then the project's GitHub Actions run (Unity
     compile + EditMode/PlayMode tests + WebGL build, and on request the UWP package). A CI run that could not happen is
     "unavailable" (never a pass); compiler errors are quoted so the correction run can fix them."""
@@ -238,6 +238,8 @@ def _unity_checks(xf: dict) -> list:
     for k in ("assets", "audio"):
         if k in xf:
             out.extend((_asset_checks if k == "assets" else _audio_checks)(xf.get(k) or {}, None))
+    if isinstance(xf.get("look"), dict):
+        out.extend(_presentation_checks(xf["look"], presentation))
     if isinstance(xf.get("pc"), dict):
         out.extend(_pc_checks(xf["pc"]))
     ci = xf.get("ci") or {}
@@ -424,6 +426,30 @@ def _audio_checks(a: dict, pt: Optional[dict]) -> list:
     return [_check("xbox_audio", label, "warning" if warn else "passed", detail + ". A person must listen.", mandatory=False)]
 
 
+def _presentation_checks(look: dict, required: bool) -> list:
+    """NOVA's presentation standard for Unity games (owner decision 2026-12-07: "no more sketches"): real imported 3D
+    models with a licence ledger, including a character model, instead of a world of primitive shapes. Mandatory when
+    the checklist carries the standard (new game or a request about its look), advisory otherwise. Counted from the
+    project's files by NOVA, never from the agent's report."""
+    label = "Presentation: real 3D models and characters, not a greybox of primitives (NOVA standard)"
+    models, chars, prims = int(look.get("models") or 0), int(look.get("character_models") or 0), int(look.get("primitives") or 0)
+    problems = []
+    if models < 3:
+        problems.append(f"only {models} imported 3D model file(s)" + (f" while the code creates {prims} primitive shape(s)" if prims else ""))
+    if not chars:
+        problems.append("no character model: the player and characters are primitive shapes")
+    if models and not look.get("ledger"):
+        problems.append("models are not imported with nova-assets (no assets.lock.json: licences not recorded)")
+    hint = ("import CC0 models with nova-assets (e.g. quaternius-animated-human for characters, kenney-pirate-kit or "
+            "kenney-nature-kit for props) into Assets/Resources/Models and use them instead of primitives")
+    if not problems:
+        return [_check("unity_presentation", label, "passed",
+                       f"{models} models ({chars} character), {look.get('textures', 0)} textures, licences recorded",
+                       mandatory=required)]
+    return [_check("unity_presentation", label, "failed" if required else "warning",
+                   "; ".join(problems) + ". Fix: " + hint, mandatory=required)]
+
+
 def _asset_checks(a: dict, pt: Optional[dict]) -> list:
     """Asset licences (docs/GAMECRAFT.md): with an assets.lock.json, `nova-assets check` must pass (mandatory). Without
     one, a game whose playtest draws imported models gets an advisory warning: their licences are not traced."""
@@ -484,7 +510,8 @@ def judge(checklist: dict, claims: dict, facts: dict, claim: str, tools: bool = 
         # browser build comes from GitHub Actions and nova-webcheck plays it (unity_web_build, web_runtime_health).
         browser_needed = False
     if xbox:
-        checks.extend(_xbox_checks(facts.get("xbox")))
+        presentation = any(c.get("source") == "presentation" for c in checklist.get("criteria", []))
+        checks.extend(_xbox_checks(facts.get("xbox"), presentation))
     br = facts.get("browser")
     if browser_needed:
         if br is None and "browser" in (facts.get("reused") or []):
