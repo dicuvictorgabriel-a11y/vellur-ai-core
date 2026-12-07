@@ -123,3 +123,10 @@ def rig(tmp_path):
         ctrl.backend, ctrl.mock, ctrl.manual, ctrl.fake_clock, ctrl.fake_tunnel = backend, mock, man, clock, tunnel
         return ctrl
     return build
+
+
+@pytest.fixture(autouse=True)
+def _instant_github_retries(monkeypatch):
+    """GitHub transient-error retries keep their behaviour in tests, without the real waiting."""
+    from app.agent import GitHub
+    monkeypatch.setattr(GitHub, "RETRY_DELAYS", (0.0, 0.0))
