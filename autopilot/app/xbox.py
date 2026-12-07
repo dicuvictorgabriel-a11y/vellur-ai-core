@@ -134,6 +134,7 @@ class Xbox:
         self.ctrl, self.agent, self.db = ctrl, agent, ctrl.db
         self.root = Path(ctrl.env.data_dir) / "xbox"
         self.poll_hooks: list = []
+        self.fast_until = 0.0
         self._hook_tasks: set = set()
         self.db._c.executescript(SCHEMA)   # additive tables, same pattern as tickets/selfdev
         if "params" not in {c["name"] for c in self.db.all("PRAGMA table_info(xbox_jobs)")}:
@@ -562,7 +563,7 @@ class Xbox:
                 "ok": res.get("ok"), "detail": str(res.get("detail") or "")[:600], "log": str(res.get("log") or "")[-3000:],
                 "screenshot": bool(res.get("screenshot")), "probe": res.get("probe"), "unity": res.get("unity"),
                 "captures": res.get("captures") or (["game"] if res.get("screenshot") and j["action"].startswith("unity_") else []),
-                "video": res.get("video") or None,
+                "video": res.get("video") or None, "live": res.get("live"),
                 "params": {k: v for k, v in _loads(j.get("params"), {}).items() if k in ("project_id", "task_id", "sha", "by")}}
 
     def screenshot(self, jid: int) -> bytes:
@@ -708,7 +709,9 @@ class Xbox:
             if cert:
                 job["certificate"] = {"thumbprint": cert["thumbprint"], "url": "/autopilot/api/xbox/relay/certificate"}
             jobs.append(job)
-        return {"jobs": jobs, "poll_interval": POLL_INTERVAL, "console": self.console()}
+        # Live Director: answer within seconds while the owner has the panel open or a live change is waiting
+        fast = time.time() < self.fast_until or any(j["action"] == "unity_live" for j in jobs)
+        return {"jobs": jobs, "poll_interval": 2 if fast else POLL_INTERVAL, "console": self.console()}
 
     def result(self, relay: dict, jid: int, body: dict) -> dict:
         j = self.db.one("SELECT * FROM xbox_jobs WHERE id=? AND relay_id=? AND status='claimed'", (jid, relay["id"]))
@@ -721,6 +724,9 @@ class Xbox:
             res["probe"] = _probe_clean(body["probe"])
         if j["action"].startswith("unity_") and isinstance(body.get("unity"), dict):
             res["unity"] = _unity_result_clean(body["unity"])
+        if j["action"] == "unity_live" and isinstance(body.get("live"), list):
+            res["live"] = [{"ok": x.get("ok") is True, "error": _redact(str(x.get("error") or ""))[:300],
+                            "result": _plain(x.get("result"))} for x in body["live"][:30] if isinstance(x, dict)]
         shot = body.get("screenshot")
         if isinstance(shot, str) and shot:
             try:
@@ -763,6 +769,7 @@ def _unity_clean(u) -> dict:
         if isinstance(info, dict) and re.match(r"^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}$", str(repo)):
             projects[str(repo)] = {"present": info.get("present") is True, "library": info.get("library") is True,
                                    "editor": str(info.get("editor") or "")[:30],
+                                   "playing": info.get("playing") is True, "link": info.get("link") is True,
                                    "scenes": [s for s in (info.get("scenes") or [])[:20] if isinstance(s, str) and SCENE_RE.match(s)]
                                    if isinstance(info.get("scenes"), list) else []}
     return {"enabled": u.get("enabled") is True, "missing": u.get("missing") is True,
@@ -770,11 +777,28 @@ def _unity_clean(u) -> dict:
             "root": str(u.get("root") or "")[:60], "projects": projects}
 
 
+def _plain(v, depth: int = 0):
+    """JSON from the game (live values, tunables): plain types only, bounded in size and depth."""
+    if v is None or isinstance(v, (bool, int, float)):
+        return v
+    if isinstance(v, str):
+        return _redact(v)[:300]
+    if depth >= 6:
+        return None
+    if isinstance(v, list):
+        return [_plain(x, depth + 1) for x in v[:400]]
+    if isinstance(v, dict):
+        return {str(k)[:80]: _plain(x, depth + 1) for k, x in list(v.items())[:60]}
+    return None
+
+
 def _unity_result_clean(u: dict) -> dict:
     out = {}
     for k in ("seconds", "sync_seconds"):
         if isinstance(u.get(k), (int, float)):
             out[k] = float(u[k])
+    if u.get("playing") is True:
+        out["playing"] = True
     for k in ("cache", "head", "sha"):
         if isinstance(u.get(k), str):
             out[k] = u[k][:60]

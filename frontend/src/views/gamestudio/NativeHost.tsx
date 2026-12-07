@@ -68,25 +68,28 @@ export function NativeHost({ project }: { project: StudioProject }) {
         <>
           <div className="gs-row gs-wrap">
             {btn("get", checkout.present ? "Update project" : "Get project", !checkout.present, false)}
-            {btn("open", "Open native editor", checkout.present)}
-            {btn("play", "Play")}
-            {btn("stop", "Stop")}
+            {btn("checkpoint", "Save my Unity edits")}
+          </div>
+          <details className="gs-host-more">
+          <summary className="gs-muted">More Unity tools</summary>
+          <div className="gs-row gs-wrap">
+            {btn("open", "Open Unity (no play)")}
             {btn("compile", "Compile")}
             {btn("logs", "View errors")}
             {btn("tests", "Run tests")}
             {btn("screenshot", "Screenshot")}
-            {btn("checkpoint", "Save checkpoint")}
             {btn("back", "Back to branch")}
           </div>
           <p className="gs-muted">
             {stream?.host ? <>Watch and edit in the Unity Editor with Moonlight: PC <strong>{stream.host}</strong>, app <strong>{stream.app || "Desktop"}</strong>. </> :
               <>Set your PC's address in Settings → Streaming to watch the Editor with Moonlight. </>}
-            Edit in Unity itself (scenes, materials, lighting, values), save the scene, then Save checkpoint: NOVA commits it from your PC and protected parts are refused.
+            Edit in Unity itself (scenes, materials, lighting, values), save the scene, then Save my Unity edits: NOVA commits it from your PC and protected parts are refused.
           </p>
           <form className="gs-row gs-wrap" onSubmit={(e) => { e.preventDefault(); const n = Number(task); if (n > 0) void run("try", () => studioApi.hostTry(project.id, n)); }}>
             <input className="n-control gs-task" inputMode="numeric" value={task} onChange={(e) => setTask(e.target.value.replace(/\D/g, ""))} placeholder="Agent task #" aria-label="Agent task number" />
             <button className="n-btn is-sm" disabled={!!busy || !task || !checkout.present} data-testid="gs-host-try">Try this agent change on my PC</button>
           </form>
+          </details>
         </>
       )}
       {error ? <p className="gs-error" role="alert">{error}</p> : null}

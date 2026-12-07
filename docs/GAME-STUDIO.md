@@ -85,6 +85,37 @@ at the top of a Game Studio project (`views/gamestudio/Director.tsx`), controlle
   **Not verified on a real PC yet**: uloop's capture and recording output paths, Unity honouring
   `LastSceneManagerSetup.txt` on 6000.3, recording sizes and timings — the owner's first run decides.
 
+### Playing and live values (relay 1.5.0)
+
+* **One button per intent** (top of the Live Director panel): **▶ Start game** (`unity_start`: open Unity on the
+  playable scene when it is closed, `uloop launch` also brings the Editor to the front so a controller plugged into the
+  PC drives the game, then Play; retried while Unity finishes compiling), **■ Stop game**, **⏻ Close Unity**
+  (`unity_close`: Stop, then `taskkill /PID <pid>` *without* /F — the same as Unity's window close button, so Unity
+  still asks to save — only for the pid in `Library/EditorInstance.json` and only when `tasklist` says it is
+  `Unity.exe`). **Fill the screen (for the TV)** (setting `fill`, default on) makes the kit's link maximize and focus
+  the Game view for that Play session and restore it on Stop (needs the NOVA kit). The status line says in words whether
+  Unity is closed, open, or the game is running. The older host buttons are under *More Unity tools*.
+
+* **Never interrupt the owner's game.** The relay knows the Editor is in Play Mode when the kit's `NovaEditorLink`
+  heartbeat `Library/NovaLive/state.json` is fresh (< 4 s) or Unity's `Temp/__Backupscenes` exists. While playing,
+  checkout / compile / tests / try / back / scene refuse with "the game is being played…" and change nothing; Capture
+  and Record use the running game without Play/Stop. Automatic captures and `nova-director capture` wait (409
+  "playing") until the owner stops.
+* **Live values while playing.** The owner types what to change ("make the boat faster, the sun warmer") and presses
+  **⚡ Change it now**. NOVA reads the running game's tunables (`tunables` bridge command: render settings plus every
+  object's `NovaProps` float/int/bool/color/enum, max 300), makes ONE `vellur-chat` call that may only pick from that
+  list (no code, no new objects), validates and clamps each value, and the relay delivers `set` commands to the Editor
+  through file IPC `Library/NovaLive/inbox → outbox` (no ports, no network; only hello/hierarchy/inspect/tunables/set/
+  transform/active/report). Values change in the running game in seconds, without recompiling.
+* Play Mode changes vanish on Stop. **Keep** stores them as Game Studio edits (protected paths and Save unchanged);
+  **Undo** sets the previous values in the running game. The log (`studio_live_log_<pid>`, 30 entries) is in the panel.
+* While the Director panel is open (or a live call runs) the relay polls every 2 s instead of 10 s for 120 s; uloop's
+  version and Editor state are cached so fast polling stays cheap.
+* Needs the NOVA kit in the Unity project (the link is in `NovaStudioBridge`'s object, Editor only, never in builds).
+  Logic changes (method bodies) still go through the agent; uloop `hot-reload` is a possible later step.
+* Tests: `test_unity_host.py` (link simulator, never-interrupt), `test_director.py` (fake model, keep/undo, deferred
+  captures). **Not verified on a real PC yet.**
+
 ## How it fits together
 
 ```

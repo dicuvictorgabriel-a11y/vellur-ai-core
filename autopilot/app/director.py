@@ -12,12 +12,18 @@ pinned on a capture that go to the agent working on the game. Built entirely on 
   automatic and agent-requested captures each need the owner's own switch, and agent requests are rate limited.
 * Notes to a running agent wait (the agent reads them with `nova-director notes`); whatever is left when the run ends
   is sent as one follow-up in the same session, with the pinned capture attached.
+* Live values: while the owner plays in the Editor, "Change it now" turns one sentence into value changes (one small
+  model call that may only pick from the game's own editable values, validated here) and applies them to the running
+  game within seconds through the NOVA kit's Editor link. Nothing is compiled; "Keep" records them as Game Studio edits.
+* The owner's game is never interrupted: while Unity is in Play Mode, automatic and agent captures wait.
 """
 from __future__ import annotations
 
 import asyncio
 import hmac
 import json
+import math
+import re
 import time
 
 from fastapi import HTTPException, Request
@@ -35,7 +41,14 @@ CREATE TABLE IF NOT EXISTS gs_notes (
 );
 CREATE INDEX IF NOT EXISTS gs_notes_task ON gs_notes(task_id, status);
 """
-DEFAULTS = {"auto": False, "agent": False, "scene": "", "views": ["game", "scene"], "record_seconds": 8}
+DEFAULTS = {"auto": False, "agent": False, "scene": "", "views": ["game", "scene"], "record_seconds": 8, "fill": True}
+LIVE_TTL = 120               # seconds the game's list of editable values is reused
+LIVE_SYSTEM = (
+    "You change values in a Unity game that is running right now. The owner says what they want; you may ONLY use the "
+    "editable values listed (by their index i). Answer with JSON only: "
+    '{"changes":[{"i":<index>,"value":<new value>}],"say":"<one short sentence in the owner\'s language>"}. '
+    "Numbers stay within min/max; colors are [r,g,b,a] from 0 to 1; enums use one of opt. Change as few values as "
+    "needed (at most 10). If nothing listed fits, return no changes and say what would need a code change instead.")
 LABELS = {"unity_capture": "Capture", "unity_record": "Recording", "unity_try": "Agent change", "unity_screenshot": "Screenshot"}
 
 
@@ -66,6 +79,8 @@ class Director:
         if "views" in body:
             vs = [v for v in (body.get("views") or []) if v in ("game", "scene")]
             cur["views"] = list(dict.fromkeys(vs)) or ["game"]
+        if "fill" in body:
+            cur["fill"] = bool(body["fill"])
         if "record_seconds" in body:
             cur["record_seconds"] = max(2, min(20, int(body.get("record_seconds") or 8)))
         self.db.kv_set(f"studio_director_{pid}", cur)
@@ -133,6 +148,32 @@ class Director:
         return self.host._queue(pid, "unity_record", {"repo": r["repo"], "branch": r["branch"],
                                                       "seconds": s["record_seconds"], "scene": s["scene"]})
 
+    def _need_relay(self, st: dict, ver: tuple, what: str) -> None:
+        rel = next((x for x in st.get("relays") or [] if x["name"] == (st.get("host") or {}).get("relay")), {})
+        if tuple(int(x) for x in str(rel.get("version") or "0").split(".")[:3] if x.isdigit()) < ver:
+            raise StudioError("relay_old", f"{what} needs the new home relay: run xbox-relay.ps1 from a new relay kit once "
+                                           "(Settings → Xbox console; the pairing stays)", 409)
+
+    def _fast(self) -> None:
+        xb = getattr(self.studio.agent, "xbox", None)
+        if xb is not None:
+            xb.fast_until = time.time() + 120            # the relay answers within seconds while this runs
+
+    def start_game(self, pid: int) -> dict:
+        """One button: open Unity on the playable scene when needed, bring it to the front and play."""
+        r, st = self._ready_project(pid)
+        self._need_relay(st, (1, 5, 0), "Start game")
+        s = self.settings(pid)
+        self._fast()
+        return self.host._queue(pid, "unity_start", {"repo": r["repo"], "branch": r["branch"], "scene": s["scene"],
+                                                     "maximize": bool(s["fill"])})
+
+    def close_unity(self, pid: int) -> dict:
+        r, st = self._ready_project(pid)
+        self._need_relay(st, (1, 5, 0), "Close Unity")
+        self._fast()
+        return self.host._queue(pid, "unity_close", {"repo": r["repo"], "branch": r["branch"]})
+
     def load_scene(self, pid: int) -> dict:
         r, st = self._ready_project(pid)
         self._need_media(st)
@@ -163,10 +204,164 @@ class Director:
         return out
 
     def view(self, pid: int) -> dict:
+        xb = getattr(self.studio.agent, "xbox", None)
+        if xb is not None:
+            xb.fast_until = time.time() + 120            # the panel is open: the relay answers within seconds
         p = self.host.project(pid)
         here = p.get("checkout") or {}
         return {"settings": self.settings(pid), "host": p["status"], "checkout": here, "scenes": here.get("scenes") or [],
-                "tasks": self.tasks(pid), "timeline": self.timeline(pid), "notes": self.notes(pid)}
+                "tasks": self.tasks(pid), "timeline": self.timeline(pid), "notes": self.notes(pid),
+                "live": (self.db.kv_get(f"studio_live_log_{pid}", []) or [])[:20],
+                "control": next(({k: j[k] for k in ("id", "action", "status", "ok", "detail", "created")} for j in p.get("jobs") or []
+                                 if j["action"] in ("unity_start", "unity_close", "unity_play", "unity_stop", "unity_open")), None)}
+
+    # ── live values while the owner plays ─────────────────────────────────────────────────────────────────────────
+    async def _wait_job(self, jid: int, timeout: float) -> dict:
+        end = time.time() + timeout
+        while time.time() < end:
+            j = self.db.one("SELECT status FROM xbox_jobs WHERE id=?", (jid,))
+            if j and j["status"] in ("done", "failed", "expired"):
+                break
+            await asyncio.sleep(0.25)
+        return self.host._job(jid)
+
+    async def _live(self, pid: int, cmds: list, timeout: float = 25) -> dict:
+        r, st = self._ready_project(pid)
+        rel = next((x for x in st.get("relays") or [] if x["name"] == (st.get("host") or {}).get("relay")), {})
+        if tuple(int(x) for x in str(rel.get("version") or "0").split(".")[:3] if x.isdigit()) < (1, 5, 0):
+            raise StudioError("relay_old", "live values need the new home relay: run xbox-relay.ps1 from a new relay kit once", 409)
+        here = self._here(pid)
+        if not here.get("link"):
+            raise StudioError("not_playing", "press Play in Unity first: live values change the game while it runs in the Editor"
+                              + ("" if not here.get("playing") else " (this project has no NOVA link yet: it needs the NOVA kit)"), 409)
+        xb = getattr(self.studio.agent, "xbox", None)
+        if xb is not None:
+            xb.fast_until = time.time() + 120
+        job = self.host._queue(pid, "unity_live", {"repo": r["repo"], "branch": r["branch"], "cmds": cmds, "timeout": 8})
+        done = await self._wait_job(job["id"], timeout)
+        if done["status"] not in ("done", "failed"):
+            raise StudioError("timeout", "the PC did not answer in time (relay busy or offline)", 504)
+        return done
+
+    async def tunables(self, pid: int, fresh: bool = False) -> list:
+        cache = self.db.kv_get(f"studio_live_tunables_{pid}", {}) or {}
+        if not fresh and cache.get("items") and time.time() - cache.get("at", 0) < LIVE_TTL:
+            return cache["items"]
+        done = await self._live(pid, [{"cmd": "tunables", "args": []}])
+        live = done.get("live") or [{}]
+        if not live[0].get("ok"):
+            raise StudioError("live_failed", "the game did not list its values: " + (live[0].get("error") or done["detail"]), 502)
+        items = [x for x in (live[0].get("result") or []) if isinstance(x, dict) and x.get("id") and x.get("key")][:300]
+        self.db.kv_set(f"studio_live_tunables_{pid}", {"at": time.time(), "items": items})
+        return items
+
+    @staticmethod
+    def _coerce(item: dict, value):
+        """A value the game accepts for this editable item, or None (clamped to its range like the game itself)."""
+        t = item.get("type")
+        lo = item.get("min") if isinstance(item.get("min"), (int, float)) else -math.inf
+        hi = item.get("max") if isinstance(item.get("max"), (int, float)) else math.inf
+        if t in ("float", "int"):
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+                return None
+            v = min(max(float(value), lo), hi)
+            return float(round(v)) if t == "int" else round(v, 4)
+        if t == "bool":
+            return value if isinstance(value, bool) else None
+        if t == "enum":
+            return value if isinstance(value, str) and value in (item.get("options") or []) else None
+        if t == "color":
+            if not isinstance(value, list) or len(value) not in (3, 4) or not all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in value):
+                return None
+            c = [min(max(float(x), 0.0), 16.0) for x in value]
+            return c + [1.0] if len(c) == 3 else c
+        return None
+
+    async def _ask(self, text: str, items: list) -> tuple[list, str]:
+        router = getattr(self.studio.agent, "router", None)
+        if router is None:
+            raise StudioError("unavailable", "no model is configured for live changes", 503)
+        listing = [{"i": i, "o": x.get("object"), "l": x.get("label"), "k": x.get("key"), "c": x.get("category"), "t": x.get("type"),
+                    **({"min": x["min"]} if "min" in x else {}), **({"max": x["max"]} if "max" in x else {}),
+                    **({"opt": x["options"]} if x.get("options") else {}), "v": x.get("value")} for i, x in enumerate(items)]
+        body = {"model": "vellur-chat", "stream": False, "max_tokens": 700, "messages": [
+            {"role": "system", "content": LIVE_SYSTEM},
+            {"role": "user", "content": "Editable values:\n" + json.dumps(listing, separators=(",", ":")) + "\n\nOwner: " + text}]}
+        try:
+            resp = await router.handle("POST", "chat/completions", "", {}, json.dumps(body).encode(), "director")
+            data = b"".join([c async for c in resp.stream]) if resp.stream is not None else (resp.content or b"")
+        except Exception as e:  # noqa: BLE001
+            raise StudioError("model", f"the model could not be reached ({e.__class__.__name__})", 502)
+        try:
+            answer = str(json.loads(data)["choices"][0]["message"].get("content") or "") if resp.status == 200 else ""
+            m = re.search(r"\{.*\}", answer, flags=re.S)
+            parsed = json.loads(m.group(0)) if m else {}
+        except (ValueError, KeyError, IndexError, TypeError):
+            parsed = {}
+        if resp.status != 200 or not isinstance(parsed, dict):
+            raise StudioError("model", "the model did not answer with changes; try again or send it to the agent", 502)
+        changes = []
+        for c in (parsed.get("changes") or [])[:10] if isinstance(parsed.get("changes"), list) else []:
+            i = c.get("i") if isinstance(c, dict) else None
+            if not isinstance(i, int) or isinstance(i, bool) or not 0 <= i < len(items):
+                continue
+            v = self._coerce(items[i], c.get("value"))
+            if v is not None and all(x["i"] != i for x in changes):
+                changes.append({"i": i, "value": v})
+        return changes, str(parsed.get("say") or "")[:300]
+
+    async def live(self, pid: int, text: str) -> dict:
+        text = (text or "").strip()
+        if not 1 <= len(text) <= 1000:
+            raise StudioError("invalid", "say what to change (up to 1000 characters)")
+        items = await self.tunables(pid)
+        if not items:
+            raise StudioError("no_values", "this game has no editable values yet: send the change to the agent instead", 409)
+        changes, say = await self._ask(text, items)
+        entry = {"at": time.time(), "text": text, "say": say, "changes": [], "kept": False}
+        if changes:
+            done = await self._live(pid, [{"cmd": "set", "args": [items[c["i"]]["id"], items[c["i"]]["key"], c["value"]]} for c in changes])
+            replies = done.get("live") or []
+            for n, c in enumerate(changes):
+                it, rep_ = items[c["i"]], (replies[n] if n < len(replies) else {})
+                res = rep_.get("result") if isinstance(rep_.get("result"), dict) else {}
+                entry["changes"].append({"id": it["id"], "key": it["key"], "object": it.get("object"), "label": it.get("label"),
+                                         "category": it.get("category") or "gameplay", "before": res.get("previous", it.get("value")),
+                                         "after": res.get("value", c["value"]), "ok": bool(rep_.get("ok")), "error": rep_.get("error") or ""})
+            self.db.kv_set(f"studio_live_tunables_{pid}", {})          # values changed: list them again next time
+        log = [entry] + (self.db.kv_get(f"studio_live_log_{pid}", []) or [])
+        self.db.kv_set(f"studio_live_log_{pid}", log[:30])
+        self.db.event("info", "studio", f"live change: {len([c for c in entry['changes'] if c['ok']])} value(s)", project=pid)
+        return entry
+
+    async def undo_live(self, pid: int, index: int) -> dict:
+        log = self.db.kv_get(f"studio_live_log_{pid}", []) or []
+        if not 0 <= index < len(log):
+            raise StudioError("not_found", "no such live change", 404)
+        ok = [c for c in log[index]["changes"] if c["ok"] and c.get("before") is not None]
+        if not ok:
+            raise StudioError("nothing", "nothing to undo", 409)
+        done = await self._live(pid, [{"cmd": "set", "args": [c["id"], c["key"], c["before"]]} for c in ok])
+        log[index]["undone"] = True
+        self.db.kv_set(f"studio_live_log_{pid}", log)
+        return {"undone": sum(1 for x in done.get("live") or [] if x.get("ok")), "entry": log[index]}
+
+    def keep_live(self, pid: int, index: int) -> dict:
+        """Record a live change as Game Studio edits (applied in every build once saved), protection included."""
+        log = self.db.kv_get(f"studio_live_log_{pid}", []) or []
+        if not 0 <= index < len(log):
+            raise StudioError("not_found", "no such live change", 404)
+        kept = 0
+        for c in log[index]["changes"]:
+            if not c["ok"] or log[index].get("undone"):
+                continue
+            cat = c.get("category") if c.get("category") in ("world", "visual", "materials", "character", "physics", "camera", "gameplay", "ui") else "gameplay"
+            self.studio.apply(pid, {"kind": "prop", "id": c["id"], "key": c["key"], "value": c["after"], "previous": c.get("before"),
+                                    "category": cat})
+            kept += 1
+        log[index]["kept"] = True
+        self.db.kv_set(f"studio_live_log_{pid}", log)
+        return {"kept": kept, "project": self.studio.project(pid)}
 
     # ── notes to the agent ────────────────────────────────────────────────────────────────────────────────────────
     def notes(self, pid: int) -> list:
@@ -256,8 +451,8 @@ class Director:
                 for t in tasks:
                     if not t["running"]:
                         await self.deliver(t["id"])
-                if not self.settings(pid)["auto"]:
-                    continue
+                if not self.settings(pid)["auto"] or self._playing(pid):
+                    continue                     # the owner is playing: automatic captures wait until they stop
                 seen = self.db.kv_get(f"studio_director_seen_{pid}", None)
                 if seen is None:
                     self._mark_seen(pid)
@@ -286,6 +481,14 @@ class Director:
                 "in the command's output. A capture is a look at the game, never proof that it is finished.")
 
     # ── the agent's side (runner secret; `nova-director` in the agent image) ──────────────────────────────────────
+    def _here(self, pid: int) -> dict:
+        r = self.db.one("SELECT repo FROM gs_projects WHERE id=?", (pid,))
+        host = self.host.status().get("host") or {}
+        return ((host.get("projects") or {}).get(r["repo"]) or {}) if r else {}
+
+    def _playing(self, pid: int) -> bool:
+        return bool(self._here(pid).get("playing"))
+
     def _agent_project(self, tid: int) -> int:
         pid = self.project_of(tid)
         if not pid:
@@ -298,6 +501,8 @@ class Director:
         pid = self._agent_project(tid)
         st = self.host._need_ready()
         self._need_media(st)
+        if self._playing(pid):
+            raise StudioError("playing", "the owner is playing the game in Unity right now; capture again in a few minutes", 409)
         hour = [j for j in self.db.all("SELECT params FROM xbox_jobs WHERE action='unity_try' AND created>?", (time.time() - 3600,))
                 if _loads(j["params"], {}).get("task_id") == tid and _loads(j["params"], {}).get("by") == "agent"]
         if len(hour) >= AGENT_PER_HOUR:
@@ -336,6 +541,7 @@ class SettingsBody(BaseModel):
     scene: str | None = None
     views: list[str] | None = None
     record_seconds: int | None = None
+    fill: bool | None = None
 
 
 class NoteBody(BaseModel):
@@ -345,6 +551,10 @@ class NoteBody(BaseModel):
     view: str | None = None
     x: float | None = None
     y: float | None = None
+
+
+class LiveBody(BaseModel):
+    text: str
 
 
 class CaptureBody(BaseModel):
@@ -399,6 +609,26 @@ def register(app, svc, host, admin, admin_write, call) -> Director:
     @app.post(P + "/scene", dependencies=[Depends(admin_write)])
     async def director_scene(pid: int):
         return await call(d.load_scene, pid)
+
+    @app.post(P + "/start", dependencies=[Depends(admin_write)])
+    async def director_start(pid: int):
+        return await call(d.start_game, pid)
+
+    @app.post(P + "/close", dependencies=[Depends(admin_write)])
+    async def director_close(pid: int):
+        return await call(d.close_unity, pid)
+
+    @app.post(P + "/live", dependencies=[Depends(admin_write)])
+    async def director_live(pid: int, body: LiveBody):
+        return await call(d.live, pid, body.text)
+
+    @app.post(P + "/live/{index}/undo", dependencies=[Depends(admin_write)])
+    async def director_live_undo(pid: int, index: int):
+        return await call(d.undo_live, pid, index)
+
+    @app.post(P + "/live/{index}/keep", dependencies=[Depends(admin_write)])
+    async def director_live_keep(pid: int, index: int):
+        return await call(d.keep_live, pid, index)
 
     @app.post(P + "/notes", dependencies=[Depends(admin_write)])
     async def director_note(pid: int, body: NoteBody):

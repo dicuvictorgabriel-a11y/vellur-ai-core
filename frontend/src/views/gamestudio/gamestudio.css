@@ -79,6 +79,11 @@
 /* Live Director (Director.tsx): phone first, one column; the capture is the main thing on the screen. */
 .gs-dir { padding: 12px 16px; margin-bottom: 12px; display: grid; gap: 10px; }
 .gs-dir-head { align-items: center; gap: 8px; }
+.gs-play { display: grid; gap: 8px; padding-bottom: 10px; border-bottom: 1px solid var(--cds-border-subtle); }
+.gs-play-state { font-size: 1.05rem; font-weight: 600; }
+.gs-play-state.is-on { color: var(--cds-support-success); }
+.gs-play-buttons { display: grid; grid-template-columns: 2fr 1fr; gap: 8px; }
+.gs-play-big { min-height: 56px; font-size: 1.1rem; justify-content: center; }
 .gs-dir-stage { display: grid; gap: 6px; }
 .gs-dir-views { justify-self: start; flex-wrap: wrap; }
 .gs-dir-frame { position: relative; border-radius: 8px; overflow: hidden; background: var(--cds-layer-02); cursor: crosshair; touch-action: manipulation; }

@@ -115,6 +115,19 @@ lucrează, o citește din mers sau o primește la final, cu imaginea atașată. 
 Tot acolo alegi scena de joc (implicit prima scenă din Build Profiles). Ai nevoie de kitul nou al releului (versiunea
 1.4.0): descarcă-l din nou și rulează `xbox-relay.ps1` o dată.
 
+**Butoane simple pentru laptop (și TV):** sus, în Live Director: **▶ Start game** (deschide Unity pe scena jocului
+dacă e închis, îl aduce în față ca să meargă controllerul și pornește jocul), **■ Stop game** și **⏻ Close Unity**
+(închide Unity ca de la butonul X: dacă ai modificări nesalvate, Unity te întreabă pe laptop). Bifa **Fill the screen
+(for the TV)** pune jocul pe tot ecranul cât te joci (cu kitul NOVA în proiect). Celelalte butoane tehnice sunt la
+*More Unity tools*.
+
+**Schimbări în timp real cât te joci:** cât timp jocul rulează în Unity, NOVA **nu-l mai întrerupe** (schimbările
+agentului așteaptă până apeși Stop). În Live Director apare „▶ you are playing” și butonul **⚡ Change it now**: scrii
+de pe telefon ce vrei („barca mai rapidă”, „lumina mai caldă”) și valorile se schimbă în joc în câteva secunde, fără
+recompilare. La Stop, Unity le uită: apasă **Keep** ca să le păstrezi (apoi **Save**) sau **Undo** ca să revii.
+Merge pentru valori (viteză, lumini, culori, cameră), nu pentru logică nouă; aia rămâne la agent. Ai nevoie de releul
+1.5.0 și de kitul NOVA în proiectul Unity.
+
 NOVA poate face pe PC doar acțiunile de mai sus, în folderul ales. Nu poate rula alte comenzi, nu vede alte fișiere și
 nu primește parolele tale. Dezactivare: `... unity-setup --off`.
 
