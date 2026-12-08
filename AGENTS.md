@@ -13,6 +13,8 @@ OpenCode ─HTTPS─► ai.vellurdigital.com/v1 (Caddy: client key → master ke
           ─► gpu-tunnel container ═SSH (opened by the VPS)═► HyperAI workspace: vLLM on 127.0.0.1:8000
 ```
 
+Several development agents (Claude Code, OpenAI Codex) share this file; branches, worktrees and where each runs: `docs/DEV-AGENTS.md`.
+
 Read `README.md` (Romanian, owner-facing) and `docs/GPU-AND-MODELS.md` (HyperAI facts, model choice, costs) first.
 
 ## Files
