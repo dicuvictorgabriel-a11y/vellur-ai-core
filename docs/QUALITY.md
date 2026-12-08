@@ -113,7 +113,9 @@ on a second capture where everything except `<canvas>` is hidden, so a HUD or a 
    - `completed` therefore needs the agent's claim **and** NOVA's verification.
    - Human acceptance stays a separate step: the owner accepts or revises the request.
 6. **Correction loop** (`AgentManager._corrections`). Starts only when delivery is `failed`, the agent claimed
-   completion, and the run ended normally.
+   completion, and the run ended normally. Exception (2026-12-08, task 56): a Unity game whose code does not compile
+   (NOVA's static check failed, or GitHub Actions classified the failure as `compile`) is corrected even when the agent
+   wrote `STATUS: PARTIAL`; other PARTIAL results still wait for the owner.
    - It sends a specific correction prompt (~0.9 KB: failed checks, missing criteria, screenshots to open, "do not
      repeat research") through the same OpenCode session and workspace.
    - Limits:

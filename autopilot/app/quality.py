@@ -632,7 +632,12 @@ def judge(checklist: dict, claims: dict, facts: dict, claim: str, tools: bool = 
     else:
         delivery = "verified"
     blockers = [f"{c['label']}: {c['detail']}" for c in unavailable]
-    correctable = delivery == "failed" and claim in ("COMPLETE", "")
+    # A game that does not compile is never a meaningful partial delivery: task 56 wrote PARTIAL only because Unity
+    # cannot run in the workspace, and a one-line CS0102 then waited hours for the owner. Code the agent broke
+    # (NOVA's static Unity check, or a compile failure in GitHub Actions) is corrected whatever the STATUS word.
+    ci_compile = (((facts.get("xbox") or {}).get("ci") or {}).get("failure") == "compile")
+    code_broken = ci_compile or any(c["id"] == "unity_check" and c["status"] == "failed" for c in failed)
+    correctable = delivery == "failed" and (claim in ("COMPLETE", "") or (claim == "PARTIAL" and code_broken))
     return {"delivery": delivery, "checks": checks, "criteria": criteria, "blockers": blockers,
             "failed": [c["id"] for c in failed] + [c["id"] for c in crit_bad], "correctable": correctable,
             "browser_needed": browser_needed}
@@ -828,6 +833,12 @@ def correction_prompt(verdict: dict, attempt: int, limit: int, shots: list[str],
     if shots:
         lines.append("Screenshots NOVA took of the page: " + ", ".join(f".nova/verify/{s}" for s in shots[:4]) +
                      (" — open them with the read tool to see what is rendered." if vision else "."))
-    lines.append("Use the `playwright-cli` skill to check the page on $VELLUR_PREVIEW_URL before you report. End with "
-                 "the report, the ## Acceptance section (with exact citations) and the STATUS line.")
+    if any(c["id"] in ("unity_check", "xbox_tests", "unity_web_build") and c["mandatory"] and c["status"] in ("failed", "missing")
+           for c in verdict["checks"]):
+        lines.append("Unity: fix compiler errors first (they stop every test and build), run `nova-unity check .` until ok; "
+                     "NOVA then runs GitHub Actions again. Unity cannot run in your workspace: that is expected and is not "
+                     "a reason to report PARTIAL.")
+    else:
+        lines.append("Use the `playwright-cli` skill to check the page on $VELLUR_PREVIEW_URL before you report.")
+    lines.append("End with the report, the ## Acceptance section (with exact citations) and the STATUS line.")
     return "\n".join(lines)
