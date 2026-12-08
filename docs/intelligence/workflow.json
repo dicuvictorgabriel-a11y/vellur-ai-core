@@ -27,6 +27,23 @@
           "series x",
           "series s",
           "nova-xbox"
+        ],
+        "ignore": [
+          "xbox controller",
+          "xbox controllers",
+          "xbox gamepad",
+          "xbox pad",
+          "xbox wireless controller",
+          "xbox one controller",
+          "xbox series controller"
+        ],
+        "unless": [
+          "three.js",
+          "threejs",
+          "web game",
+          "browser game",
+          "mobile safari",
+          "webgl game"
         ]
       },
       "stages": [
