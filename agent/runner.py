@@ -1293,6 +1293,18 @@ PREVIEW_SHIM = (b"<script>(()=>{const B=%s;const f=u=>typeof u==='string'&&u[0]=
                 b"const F=window.fetch;window.fetch=(u,o)=>F(u instanceof Request?u:f(u),o);"
                 b"const X=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u,...r){return X.call(this,m,f(u),...r)};"
                 b"const E=window.EventSource;if(E){window.EventSource=function(u,c){return new E(f(u),c)};window.EventSource.prototype=E.prototype}"
+                b"})();"
+                # The owner's preview link is sandboxed (opaque origin, workspace.PREVIEW_HEADERS): reading localStorage,
+                # sessionStorage or document.cookie throws there, so a game that reads its settings at start showed a
+                # white page while the agent's own preview worked (task 61). Give such pages in-memory storage; it
+                # never reaches the dashboard and keeps the sandbox.
+                b"(()=>{const M=()=>{const m=new Map();return{get length(){return m.size},key:i=>[...m.keys()][i]??null,"
+                b"getItem:k=>m.has(String(k))?m.get(String(k)):null,setItem:(k,v)=>{m.set(String(k),String(v))},"
+                b"removeItem:k=>{m.delete(String(k))},clear:()=>m.clear()}};"
+                b"for(const n of['localStorage','sessionStorage']){try{window[n].length}catch(e){"
+                b"try{Object.defineProperty(window,n,{value:M(),configurable:true})}catch(_){}}}"
+                b"try{document.cookie}catch(e){try{let c='';Object.defineProperty(document,'cookie',"
+                b"{get:()=>c,set:v=>{c=String(v).split(';')[0]},configurable:true})}catch(_){}}"
                 b"})()</script>")
 
 

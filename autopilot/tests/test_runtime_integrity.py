@@ -169,3 +169,12 @@ def test_cleanup_never_removes_a_run_that_is_still_finishing(tmp_path, monkeypat
     runner.cleanup()
     assert 59 in runner.tasks and live.is_dir()
     assert sorted(runner.tasks) == [3, 4, 59]
+
+
+def test_preview_pages_get_in_memory_storage_inside_the_owners_sandbox():
+    """Task 61 (2026-12-08): the owner's preview link is sandboxed (no allow-same-origin), so `localStorage` threw at
+    start and the game showed a white page, while the agent's own (unsandboxed) preview worked. The preview shim gives
+    such pages in-memory storage; checked in real Chromium with the PREVIEW_HEADERS CSP when written."""
+    html = runner.in_preview(b"<html><head></head><body></body></html>", 5)
+    assert b"Object.defineProperty(window,n" in html and b"'localStorage','sessionStorage'" in html
+    assert b"document,'cookie'" in html and html.index(b"localStorage") < html.index(b"<body>")
