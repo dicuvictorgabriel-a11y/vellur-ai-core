@@ -54,7 +54,7 @@ failing tests come back to you in the correction run. So: write code that compil
 10. **Never edit `.github/workflows/nova-unity.yml`** (nor NOVA's kit). It is generated from NOVA's pins and `check`
    rejects any change; `nova-unity adopt .` rewrites it. If the CI fails for an infrastructure reason (Docker, image,
    licence, runner, disk), do not work around it in the workflow: quote the error line NOVA gave you and finish with
-   `STATUS: BLOCKED`. Only compiler errors and failing tests in your code are yours to fix.
+   `STATUS: BLOCKED`. Only compiler errors and failing tests in your code are yours to fix. Unity never runs in your workspace: that alone is no reason for `STATUS: PARTIAL`.
 
 11. **Game Studio (docs/GAME-STUDIO.md).** The owner edits scenes without AI; your job is to make that possible:
    mark tuning fields with `[Nova.NovaTunable("gameplay", 0, 100)]` (category, min, max) or list them in

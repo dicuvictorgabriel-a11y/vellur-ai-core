@@ -732,6 +732,27 @@ def test_unity_games_are_not_asked_for_a_preview_page():
     assert "browser" in {c["id"] for c in qa.judge({"criteria": [], "needs": {}}, {}, godot, "done", xbox=True)["checks"]}
 
 
+def test_a_compile_error_is_corrected_even_when_the_agent_wrote_partial():
+    """Task 56: the agent wrote STATUS: PARTIAL (Unity cannot run in its workspace) and a one-line CS0102 then waited
+    hours for the owner. Code that does not compile is corrected automatically; other PARTIAL results still wait."""
+    xf = static_ok()
+    xf.update(ci={"ran": True, "mode": "web", "failure": "compile",
+                  "errors": ["Assets/Game/PlaygroundWorld.cs(217,21): error CS0102: 'PlaygroundWorld' already contains 'Props'"],
+                  "jobs": [{"name": "test", "conclusion": "failure"}, {"name": "web", "conclusion": "skipped"}]})
+    broken = {"changed": ["game/Assets/Game/PlaygroundWorld.cs"], "xbox": xf}
+    v = qa.judge({"criteria": [], "needs": {}}, {}, broken, "PARTIAL", xbox=True)
+    assert v["delivery"] == "failed" and v["correctable"]
+    prompt = qa.correction_prompt(v, 1, 2, [], False)
+    assert "CS0102" in prompt and "nova-unity check" in prompt and "playwright-cli" not in prompt
+    tests_fail = static_ok()
+    tests_fail.update(ci={"ran": True, "mode": "web", "failure": "tests",
+                          "jobs": [{"name": "test", "conclusion": "failure"}, {"name": "web", "conclusion": "skipped"}]},
+                      tests={"ran": True, "ok": False, "failed": 1, "failures": ["MenuTests.Opens"]})
+    v = qa.judge({"criteria": [], "needs": {}}, {}, {"changed": [], "xbox": tests_fail}, "PARTIAL", xbox=True)
+    assert v["delivery"] == "failed" and not v["correctable"]       # a failing test in a PARTIAL result: the owner decides
+    assert qa.judge({"criteria": [], "needs": {}}, {}, broken, "COMPLETE", xbox=True)["correctable"]
+
+
 def test_a_verification_that_could_not_run_says_why():
     """Owner report 2026-12-06: Activity showed "NOVA verification: unverified — " with nothing after the dash."""
     v = {"delivery": "unverified", "checks": [], "criteria": [],
