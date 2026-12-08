@@ -416,6 +416,21 @@ def task_skills_dir(meta, t=None):
     return folder
 
 
+# OpenCode's own summariser prompt (1.19.5 agent/prompt/compaction.txt) plus what NOVA needs to survive a summary
+# (task 61): the evidence of finished checks, destructive clean-ups, and an explicit "only the report is left".
+COMPACTION_PROMPT = (
+    "You are a context summarization agent. You are given a conversation between a user and an agent. Your goal is to "
+    "produce a structured summary matching the format specified so another coding agent can continue the work.\n\n"
+    "Always follow the exact output structure requested by the user prompt. Keep every section, preserve exact file paths "
+    "and identifiers when known, and prefer terse bullets over paragraphs.\n\n"
+    "Also keep, under Completed: every verification the agent ran with its exact command and real exit code, and every "
+    "clean-up that removed files, dependencies or tools. Keep the open items of the agent's todo list under Active. If "
+    "everything is done and only the final report remains, the Next Move must be exactly: \"Write the final report now "
+    "from this summary and .nova/checks.md; do not re-run checks that are still valid there.\"\n\n"
+    "Do not continue the conversation. Do not respond to any questions in the conversation. Only output the structured "
+    "summary in the exact format requested by the user prompt. Respond in the same language as the conversation.")
+
+
 def opencode_config(meta, t=None):
     model = {"tool_call": True, "limit": {"context": 131072, "output": 16384}}
     if meta.get("vision"):      # the owner said this model accepts images: the agent can open its screenshots
@@ -429,6 +444,7 @@ def opencode_config(meta, t=None):
         "permission": {"edit": "allow", "bash": "allow", "webfetch": "allow"},
         "autoupdate": False, "share": "disabled",
     }
+    cfg["agent"] = {"compaction": {"prompt": COMPACTION_PROMPT}}
     skills = task_skills_dir(meta, t)
     if skills:
         cfg["skills"] = {"paths": [skills]}     # native OpenCode skills: only name + description until used
@@ -496,6 +512,7 @@ def clip(v):
 def save_state(t):
     keep = {k: t[k] for k in ("state", "started", "ended", "exit", "changed", "error", "session", "run")}
     keep["meta"] = {k: v for k, v in t["meta"].items() if k != "proxy_token"}
+    keep["checks"] = t.get("checks") or []              # the check ledger survives a workspace restart
     tmp = os.path.join(t["dir"], "state.json.tmp")
     with open(tmp, "w") as f:
         json.dump(keep, f)
@@ -543,6 +560,79 @@ def pump(t, stream, path):
                 with contextlib.suppress(Exception):
                     save_state(t)
             out.write((json.dumps(ev) + "\n").encode())
+            with contextlib.suppress(Exception):
+                note_check(t, ev)
+
+
+# ── Check ledger (2026-12-08, task 61) ─────────────────────────────────────────────────────────────────────────────
+# OpenCode compacts a long conversation into a summary and then sends "Continue if you have next steps…" by itself.
+# The summary keeps "verified" but not the evidence, so the agent re-ran builds and linters it had already passed (after
+# deleting their dependencies). The runner records every check the agent really ran, with its real exit code, in
+# `.nova/checks.md` (git-excluded, never published), and whether a file was edited since. The agent reads it after a
+# summary instead of repeating work; a check with an edit after it is stale and must be re-run.
+CHECK_RE = re.compile(r"\b(pytest|unittest|jest|vitest|mocha|playwright|cypress|tsc|eslint|ruff|mypy|flake8|go test|cargo test|"
+                      r"npm (run )?(test|check|lint|build|typecheck)|pnpm (run )?(test|check|lint|build)|yarn (test|check|lint|build)|"
+                      r"make (test|check)|(ba)?sh \S*tests?\.sh|\S*run[_-]?tests?\S*|node --check|python3? -m (pytest|unittest|py_compile)|"
+                      r"nova-xbox (test|build|playtest|web)|nova-unity check|nova-webcheck)\b")
+EDIT_TOOLS = ("edit", "write", "patch", "multiedit", "apply_patch")
+EXIT_ECHO_RE = re.compile(r"\b[A-Z][A-Z0-9_]*EXIT(?:_?CODE)?\s*[=:]\s*(-?\d+)\b")
+
+
+def masked_pipe(cmd):
+    """A check piped into another program (`npm run build | tail -12`) reports the exit code of the LAST program, so a
+    failed build looks like success unless the command sets pipefail or reads PIPESTATUS."""
+    return "|" in cmd.replace("||", "") and not re.search(r"pipefail|PIPESTATUS", cmd)
+
+
+def check_exit(cmd, exit_code, output):
+    """(exit, masked): the real exit code when the output reports one (`echo ESLINT_EXIT=$?` after a pipe), else the
+    tool's; masked = success that a pipe may hide."""
+    echoed = [int(x) for x in EXIT_ECHO_RE.findall(output or "")]
+    if any(echoed):
+        return next(x for x in echoed if x), False
+    return exit_code, bool(exit_code in (0, None) and masked_pipe(cmd) and not echoed)
+
+
+def note_check(t, ev):
+    if ev.get("type") != "tool_use":
+        return
+    part = ev.get("part") or {}
+    state = part.get("state") or {}
+    if state.get("status") not in ("completed", "error"):
+        return
+    led = t.setdefault("checks", [])
+    if part.get("tool") in EDIT_TOOLS:
+        for c in led:
+            c["stale"] = True
+    elif part.get("tool") == "bash":
+        cmd = str((state.get("input") or {}).get("command") or "")
+        if not CHECK_RE.search(cmd):
+            return
+        meta = state.get("metadata") or {}
+        out = state.get("output") if isinstance(state.get("output"), str) else ""
+        code, masked = check_exit(cmd, meta.get("exit") if isinstance(meta.get("exit"), int) else None, out)
+        led.append({"at": time.strftime("%H:%M:%S"), "run": t.get("run"), "command": " ".join(cmd.split())[:240],
+                    "exit": code, "masked": masked, "stale": False})
+        del led[:-40]
+    else:
+        return
+    write_ledger(t)
+
+
+def write_ledger(t):
+    rows = ["# Checks NOVA saw you run (written by NOVA from your real commands; do not edit)", "",
+            "Read this after a context summary. A row with result `passed` and `still valid` needs no re-run: cite it.",
+            "`stale` = a file was edited after it, so run it again before relying on it. `exit hidden` = the command "
+            "piped its output (`| tail`), so its exit code is not the check's: re-run it with `set -o pipefail`.", "",
+            "| time | result | still valid | command |", "|---|---|---|---|"]
+    for c in t.get("checks", []):
+        res = ("exit hidden" if c["masked"] else "passed" if c["exit"] == 0 else
+               "unknown" if c["exit"] is None else f"FAILED (exit {c['exit']})")
+        rows.append(f"| {c['at']} | {res} | {'stale' if c['stale'] else 'still valid'} | `{c['command'].replace('|', '¦')}` |")
+    d = os.path.join(t["dir"], "repo", ".nova")
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, "checks.md"), "w") as f:
+        f.write("\n".join(rows) + "\n")
 
 
 # Dependency, cache and tool folders never belong to a task's result. Kept in .git/info/exclude and re-applied before
