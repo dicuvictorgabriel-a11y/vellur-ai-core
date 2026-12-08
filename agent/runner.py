@@ -1412,7 +1412,12 @@ def auto_shots(tid, t):
 
 
 def cleanup():
-    done = sorted((t["ended"] or 0, tid) for tid, t in tasks.items() if t["state"] not in ("created", "running"))
+    # Only executions that have completely finished: `ended` is written last, in run_task's finally block. A run stopped
+    # by its time limit or by the owner is "timeout"/"cancelled" while its checkpoint is still being written (minutes on
+    # a repository with many assets); counting it as "ended at 0" made it the oldest task and deleted the workspace of
+    # the execution that was just running (owner report 2026-12-08, task 59 lost at its 30-minute limit).
+    done = sorted((t["ended"], tid) for tid, t in tasks.items()
+                  if t["state"] not in ("created", "running") and t.get("ended") and t.get("proc") is None)
     for _, tid in done[:-KEEP_TASKS]:
         print(f"cleanup: removed the workspace of task {tid} (only the latest {KEEP_TASKS} are kept)", flush=True)
         if preview["tid"] == tid:

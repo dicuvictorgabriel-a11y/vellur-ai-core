@@ -152,3 +152,20 @@ def test_webcheck_plays_a_real_page_and_finds_a_recurring_error(tmp_path, kind):
         [sig] = data["signatures"]
         assert sig["source"] == "game" and sig["count"] >= 20 and "res://player.gd:#" in sig["signature"]
         assert set(sig["phases"]) >= {"menu_idle", "gameplay"}
+
+
+def test_cleanup_never_removes_a_run_that_is_still_finishing(tmp_path, monkeypatch):
+    """Owner report 2026-12-08 (task 59): a run stopped at its time limit is "timeout" while its checkpoint is written,
+    with `ended` still empty. cleanup() counted it as the oldest task and deleted the live workspace."""
+    monkeypatch.setattr(runner, "tasks", {})
+    monkeypatch.setattr(runner, "KEEP_TASKS", 2)
+    for tid in range(1, 5):                                   # four old, completely finished executions
+        d = tmp_path / f"t{tid}"
+        d.mkdir()
+        runner.tasks[tid] = {"state": "done", "ended": 1000.0 + tid, "proc": None, "dir": str(d)}
+    live = tmp_path / "t59"
+    live.mkdir()
+    runner.tasks[59] = {"state": "timeout", "ended": None, "proc": object(), "dir": str(live)}
+    runner.cleanup()
+    assert 59 in runner.tasks and live.is_dir()
+    assert sorted(runner.tasks) == [3, 4, 59]
