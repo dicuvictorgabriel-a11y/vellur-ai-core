@@ -49,14 +49,19 @@ if (-not $python) {
 New-Item -ItemType Directory -Force -Path $Home_ | Out-Null
 if (-not (Test-Path $Py)) { & cmd /c "$python -m venv ""$Venv""" }
 & $Py -m pip install --disable-pip-version-check --quiet "openappx==$OpenAppxVersion"
-Copy-Item (Join-Path $Here "nova_xbox_relay.py") $Script -Force
-if (Test-Path (Join-Path $Here "nova_unity_host.py")) { Copy-Item (Join-Path $Here "nova_unity_host.py") (Join-Path $Home_ "nova_unity_host.py") -Force }
+# Run from the install folder itself (kit unzipped there): the files are already in place, copying them onto themselves fails.
+$SameFolder = (Resolve-Path $Here).Path.TrimEnd('\') -ieq (Resolve-Path $Home_).Path.TrimEnd('\')
+if (-not $SameFolder) {
+    Copy-Item (Join-Path $Here "nova_xbox_relay.py") $Script -Force
+    if (Test-Path (Join-Path $Here "nova_unity_host.py")) { Copy-Item (Join-Path $Here "nova_unity_host.py") (Join-Path $Home_ "nova_unity_host.py") -Force }
+}
 $env:NOVA_RELAY_HOME = $Home_
 
 if (-not (Test-Path (Join-Path $Home_ "config.json"))) {
     Write-Host ""
     Write-Host "Pairing. On the Xbox: Dev Home -> Remote Access settings shows the address and lets you set the"
     Write-Host "Device Portal username and password. In NOVA: Settings -> Xbox console -> Pair a relay gives the code."
+    Write-Host "No Xbox right now? Leave the console address empty: the relay is paired for Unity only."
     & $Py $Script pair
     if ($LASTEXITCODE -ne 0) { Write-Host "Pairing did not finish."; exit 1 }
 }

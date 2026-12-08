@@ -313,3 +313,48 @@ async def test_capability_probe_is_read_only_and_reports_what_the_console_answer
     assert eps["/ext/remoteinput/controllers"]["ok"] is False and eps["/ext/remoteinput/controllers"]["status"] == 404
     assert pr["screenshot_fps"] > 0 and len(pr["screenshots"]) == 5
     assert job["state"] == "online"
+
+
+async def test_pairing_without_a_console_keeps_the_code_and_serves_unity(agents, relay, monkeypatch):
+    """2026-12-08, owner's laptop: `pair` used the one-time code, then timed out on the switched-off Xbox and saved
+    nothing, so `unity-setup` refused (`not paired yet`). Pairing is saved before the console is contacted; without a
+    console the relay still polls NOVA and runs Unity jobs."""
+    ctrl, router, mgr, runner, gh, admin = agents()
+    loop = asyncio.get_running_loop()
+    opener = AsgiOpener(admin, loop)
+    real_nova = relay.Nova
+    monkeypatch.setattr(relay, "Nova", lambda url, token="", opener_=None: real_nova(url, token, opener=opener))
+
+    async def pair(**kw):
+        code = (await admin.post("/autopilot/api/xbox/pairing", headers=WRITE)).json()["code"]
+        a = SimpleNamespace(nova="https://ai.example", code=code, host=None, port=None, user=None, **kw)
+        return await asyncio.to_thread(relay.cmd_pair, a)
+
+    assert await pair(unity_only=True) == 0
+    cfg = relay.load_config()
+    assert cfg["console"] is None and cfg["relay_id"]
+    # an address that does not answer (console off): still paired, without a console
+    monkeypatch.setattr(relay, "device_fingerprint", lambda h, p, timeout=5: (_ for _ in ()).throw(TimeoutError()))
+    kw = {"unity_only": False}
+    code = (await admin.post("/autopilot/api/xbox/pairing", headers=WRITE)).json()["code"]
+    a = SimpleNamespace(nova="https://ai.example", code=code, host="192.168.1.143", port=None, user=None, **kw)
+    assert await asyncio.to_thread(relay.cmd_pair, a) == 0
+    cfg = relay.load_config()
+    assert cfg["console"] is None
+
+    class Host:
+        cfg = {}
+
+        def status(self):
+            return {"enabled": True, "root": "NovaUnity", "uloop": "1.0.0", "projects": {}}
+
+        def run(self, action, params):
+            return {"ok": True, "detail": f"{action} ran"}
+
+    nova = real_nova(cfg["nova"], relay.unseal(cfg["token"]), opener=opener)
+    _, res = await asyncio.to_thread(relay.cycle, nova, cfg, relay.Console, lambda c: Host())
+    assert res == []
+    sent = json.loads(opener.sent[-1][3])
+    assert sent["console"]["reachable"] is False and "Unity" in sent["console"]["detail"]
+    assert sent["unity"]["enabled"] is True
+    assert relay.trust_certificate(cfg, "ab" * 32)["ok"] is False
