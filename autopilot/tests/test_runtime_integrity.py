@@ -55,6 +55,24 @@ def test_runner_reports_unavailable_without_the_tool(tmp_path, monkeypatch):
     assert r["ran"] is False and r["unavailable"] is True
 
 
+def test_a_tool_that_runs_out_of_time_is_unverified_not_a_game_defect(tmp_path, monkeypatch):
+    """Task 56 (2026-12-08): the Unity WebGL build ran in software rendering, nova-webcheck was killed at 420 s and the
+    gate called the game "unresponsive", spending an automatic correction on something the agent cannot fix."""
+    fake = tmp_path / "slow-webcheck"
+    fake.write_text("#!/bin/sh\nsleep 5\n")
+    fake.chmod(0o755)
+    monkeypatch.setattr(runner, "WEBCHECK", str(fake))
+    monkeypatch.setattr(runner, "WEBCHECK_TIMEOUT", 0.5)
+    monkeypatch.setattr(runner, "browser_exe", lambda: "/bin/true")
+    monkeypatch.setattr(runner, "node_path", lambda: "")
+    monkeypatch.setattr(runner, "task_tmp", lambda t: str(tmp_path))
+    r = runner.web_runtime({"id": 1}, str(tmp_path), str(tmp_path / "web"), str(tmp_path / "out"))
+    assert r["ran"] is False and r["unavailable"] is True and "did not finish" in r["detail"]
+    [c] = quality._web_runtime_checks(_web(r))
+    assert c["status"] == "unavailable"
+    assert "budget_s" in TOOL.read_text()      # the tool stops its own script in time and reports what it played
+
+
 def test_runner_bounds_the_game_settings_and_keeps_only_the_summary(tmp_path, monkeypatch):
     seen = {}
     fake = tmp_path / "fake-webcheck"

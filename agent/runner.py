@@ -2190,7 +2190,11 @@ def web_runtime(t, proj, wdir, outdir):
                            timeout=WEBCHECK_TIMEOUT, start_new_session=True)
         data = json.loads(r.stdout.decode(errors="replace") or "{}")
     except subprocess.TimeoutExpired:
-        return {"ran": True, "ok": False, "verdict": "unresponsive", "problems": [f"nova-webcheck timed out after {WEBCHECK_TIMEOUT}s"]}
+        # The tool itself was stopped, so nothing was measured: unverified (a blocker, never corrected), not a game defect.
+        # A game that does not start is reported by nova-webcheck's own boot limit ("unresponsive").
+        return {"ran": False, "unavailable": True,
+                "detail": f"nova-webcheck did not finish within {WEBCHECK_TIMEOUT} s (software rendering too slow for this build): "
+                          "browser runtime health unverified"}
     except (OSError, ValueError) as e:
         return {"ran": False, "unavailable": True, "detail": f"nova-webcheck failed: {type(e).__name__}: {str(e)[:300]}"}
     keep = ("ok", "ran", "verdict", "detail", "error", "script", "idle_s", "play_s", "boot_s", "seconds", "errors",

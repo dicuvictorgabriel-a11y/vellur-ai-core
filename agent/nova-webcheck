@@ -204,8 +204,12 @@ async function main() {
       await sleep(1);
       await shot('boot');
       let used = 0;
+      // Time budget (the runner stops the tool at 420 s): a software-rendered Unity build can run at ~1 fps, where every
+      // press is stretched to 3 frames. Stop the script in time and report what was played instead of being killed.
+      const budget = Math.max(60, Number(opts.budget_s || 330));
       for (const step of script) {
         if (res.crashed) break;
+        if (now() > budget) { res.limitations.push(`time budget of ${budget} s reached in phase "${phase}": the remaining steps were not played`); break; }
         if (step.phase) mark(step.phase);
         if (step.wait === 'idle') { await sleep(idle); await shot(phase); continue; }
         if (step.wait === 'play_rest') { await sleep(Math.max(3, play - used)); await shot(phase); continue; }

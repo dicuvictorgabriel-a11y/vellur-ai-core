@@ -117,3 +117,10 @@ Each state is reported on its own. One never implies another:
 6. Native package
 7. Physical Xbox (owner only)
 8. Owner acceptance (owner only)
+
+## Time budget (2026-12-08, task 56)
+
+A software-rendered Unity WebGL build can run at about 1 fps. nova-webcheck now stops its script at its own budget
+(`budget_s`, default 330 s) and reports what it played, with a limitation. If the runner still has to stop the tool
+(420 s), nothing was measured: `web_runtime_health` is `unavailable` (unverified, a blocker that is never sent to the
+agent as a correction), not a game defect. A game that never starts is still reported by the tool's own boot limit.
