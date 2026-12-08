@@ -817,6 +817,12 @@
 .lv-stage:fullscreen { grid-template-rows: minmax(0, 1fr); }
 .lv-stage:fullscreen .lv-screen { grid-row: 1; }
 .lv-stage:fullscreen .lv-bar { grid-row: 1; align-self: start; margin: 8px; }
+/* iPhone: no Fullscreen API, so the stage covers the page (same layout as :fullscreen); rotate the phone for landscape */
+.lv-stage.is-full { position: fixed; inset: 0; z-index: 9000; margin: 0; background: #000; grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr); padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+.lv-stage.is-full .lv-screen { grid-row: 1; max-block-size: none; block-size: 100%; border-radius: 0; aspect-ratio: auto; }
+.lv-stage.is-full .lv-bar { grid-row: 1; align-self: start; justify-self: start; margin: 8px; }
+.lv-stage.is-full .lv-panel { position: absolute; inset-block: 8px; inset-inline-end: 8px; inline-size: min(360px, calc(100% - 16px)); z-index: 4; }
 .lv-title { display: grid; line-height: 1.2; margin-inline-end: auto; min-inline-size: 0; }
 .lv-title small { color: var(--n-ink-2); font-size: 0.75rem; overflow-wrap: anywhere; }
 .lv-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }

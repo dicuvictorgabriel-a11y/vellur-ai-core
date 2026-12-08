@@ -43,6 +43,8 @@ export function LiveView({ route }: { route: Route }) {
   const [running, setRunning] = useState(false);
   const [runKey, setRunKey] = useState(0);
   const [error, setError] = useState("");
+  // iPhone Safari has no Fullscreen API for a page element: the stage then covers the viewport instead (2026-12-08).
+  const [pseudoFull, setPseudoFull] = useState(false);
   const frame = useRef<HTMLIFrameElement>(null);
   const stage = useRef<HTMLDivElement>(null);
   const bridge = useGameBridge(frame, `${bid}:${runKey}:${link}`);
@@ -124,6 +126,12 @@ export function LiveView({ route }: { route: Route }) {
   const fullscreen = async () => {
     const el = stage.current;
     if (!el) return;
+    if (pseudoFull) { setPseudoFull(false); return; }
+    if (typeof el.requestFullscreen !== "function" && !document.fullscreenElement) {
+      setPseudoFull(true);
+      setBar(false);
+      return;
+    }
     try {
       if (document.fullscreenElement) await document.exitFullscreen();
       else {
@@ -131,8 +139,9 @@ export function LiveView({ route }: { route: Route }) {
         const o = screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> };
         await o.lock?.("landscape").catch(() => undefined);
       }
-    } catch (reason) {
-      setError(`Full screen is not available here: ${errorMessage(reason)}`);
+    } catch {
+      setPseudoFull(true);            // refused by the browser: cover the page instead of showing an error
+      setBar(false);
     }
   };
   const changeVolume = (v: number) => {
@@ -191,7 +200,7 @@ export function LiveView({ route }: { route: Route }) {
     <div className="lv-page" data-testid="live-game">
       {info.error ? <InlineNotification kind="error" lowContrast title="Live Game" subtitle={info.error} hideCloseButton /> : null}
       {error ? <InlineNotification kind="error" lowContrast title="Live Game" subtitle={error} onCloseButtonClick={() => setError("")} /> : null}
-      <div className={`lv-stage${panel ? " has-panel" : ""}`} ref={stage}>
+      <div className={`lv-stage${panel ? " has-panel" : ""}${pseudoFull ? " is-full" : ""}`} ref={stage} data-full={pseudoFull ? "page" : undefined}>
         <div className="lv-screen">
           {running && link ? (
             <iframe
