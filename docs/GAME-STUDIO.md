@@ -116,6 +116,12 @@ at the top of a Game Studio project (`views/gamestudio/Director.tsx`), controlle
 * Tests: `test_unity_host.py` (link simulator, never-interrupt), `test_director.py` (fake model, keep/undo, deferred
   captures). **Not verified on a real PC yet.**
 
+**Unity-only pairing (relay 1.6.2, 2026-12-08).** The Unity host does not need an Xbox. `pair` saves the pairing as
+soon as NOVA accepts the one-time code, before it contacts any console; an empty console address, `pair --unity-only`
+or a console that does not answer leaves the relay paired without a console (it reports "no console" and serves Unity
+jobs). Found on the owner's laptop: the code was used up, then the switched-off console timed out and nothing was saved.
+`xbox-relay.ps1` no longer copies the kit onto itself when it is unzipped straight into the install folder.
+
 ### Agent playtests (relay 1.6.0)
 
 The agent tests its own change in the owner's real Unity Editor, autonomously, when the owner switched on

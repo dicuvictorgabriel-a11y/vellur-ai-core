@@ -10,6 +10,7 @@ to NOVA, printed or written to logs.
   python nova_xbox_relay.py run       # keep working (Ctrl+C stops)
   python nova_xbox_relay.py check     # one console diagnosis, printed
   python nova_xbox_relay.py unity-setup --root D:\\NovaUnity   # optional: Unity development host (nova_unity_host.py)
+  python nova_xbox_relay.py pair --unity-only   # no Xbox: pair for the Unity development host only
 
 What it will do: trust NOVA's signing certificate on the console, install/update NOVA's packages, launch and stop
 them, read the process list and take a screenshot; when the owner approves it in NOVA, trust the console's new Device
@@ -35,7 +36,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-VERSION = "1.6.1"
+VERSION = "1.6.2"
 CONFIG_DIR = Path(os.environ.get("NOVA_RELAY_HOME")
                   or (Path(os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA") or Path.home()) / "NOVA" / "xbox-relay"))
 CONFIG = CONFIG_DIR / "config.json"
@@ -327,6 +328,8 @@ def run_job(job: dict, nova: Nova, console: Console, cfg: dict) -> dict:
 def trust_certificate(cfg: dict, wanted: str, console_factory=Console) -> dict:
     """Pin the console's new Device Portal certificate, approved by the owner in NOVA. Only the exact fingerprint the
     owner saw is accepted, and only if the same console (machine name) answers behind it; otherwise nothing changes."""
+    if not cfg.get("console"):
+        return {"ok": False, "detail": NO_CONSOLE["detail"]}
     c = cfg["console"]
     wanted = wanted.strip().lower()
     if not re.fullmatch(r"[0-9a-f]{64}", wanted):
@@ -354,6 +357,9 @@ def trust_certificate(cfg: dict, wanted: str, console_factory=Console) -> dict:
                                   f"({diag.get('machine_name') or 'console'}: {diag.get('auth') or 'no answer'})"}
 
 
+NO_CONSOLE = {"reachable": False, "detail": "no console on this relay (paired for the Unity development host only)"}
+
+
 def unity_host(cfg: dict):
     """The optional Unity development host (nova_unity_host.py next to this file), or None."""
     try:
@@ -367,8 +373,11 @@ def unity_host(cfg: dict):
 def cycle(nova: Nova, cfg: dict, console_factory=Console, host_factory=unity_host) -> tuple[int, list]:
     """One poll: heartbeat with a console diagnosis, then the jobs NOVA hands out. Returns (next interval, results)."""
     try:
-        console = console_factory(cfg)
-        diag = console.diagnose()
+        if not cfg.get("console"):
+            console, diag = None, dict(NO_CONSOLE)
+        else:
+            console = console_factory(cfg)
+            diag = console.diagnose()
     except Exception as e:  # noqa: BLE001
         console, diag = None, {"reachable": False, "detail": f"relay error: {str(e)[:200]}"}
     host = host_factory(cfg)
@@ -434,18 +443,31 @@ def cmd_pair(a) -> int:
     if re.fullmatch(r"[0-9A-F]{12}", code):
         code = "-".join(code[i:i + 4] for i in (0, 4, 8))
     reply = Nova(url).request("POST", "/autopilot/api/xbox/relay/pair", {"code": code, "name": socket.gethostname()[:40]})
+    cfg = {"nova": url, "token": seal(reply["token"]), "relay_id": reply["relay_id"], "console": None}
+    # The code is used up now: save the pairing first, so a console that is off never wastes it (Unity host works without).
+    save_config(cfg)
+    if a.unity_only:
+        print("Paired for the Unity development host only (no Xbox). Next: unity-setup --root <folder>.")
+        return 0
     c = reply.get("console") or {}
-    host = (a.host or c.get("host") or input("Console address (Dev Home shows it, e.g. 192.168.1.134): ")).strip()
+    host = (a.host or c.get("host") or input("Console address (Dev Home shows it, e.g. 192.168.1.134; empty = no Xbox now): ")).strip()
+    if not host:
+        print("Paired without a console (Unity development host only). Pair again later to add the Xbox.")
+        return 0
     port = int(a.port or c.get("port") or 11443)
-    fp = device_fingerprint(host, port)
+    try:
+        fp = device_fingerprint(host, port)
+    except OSError as e:
+        print(f"The console at {host}:{port} does not answer ({e.__class__.__name__}). Paired without a console: the Unity "
+              "development host works; pair again with the Xbox on to add it.")
+        return 0
     print(f"Device Portal certificate SHA-256: {fp}")
     if c.get("pin_sha256") and c["pin_sha256"] != fp:
         print("This does not match the fingerprint saved in NOVA. Stopping: check the console address.")
         return 1
     user = a.user or input("Device Portal username (set in Dev Home -> Remote Access): ").strip()
     password = os.environ.get("NOVA_RELAY_DEVICE_PASSWORD") or getpass.getpass("Device Portal password (stays on this PC): ")
-    cfg = {"nova": url, "token": seal(reply["token"]), "relay_id": reply["relay_id"],
-           "console": {"host": host, "port": port, "pin_sha256": fp, "user": user, "password": seal(password)}}
+    cfg["console"] = {"host": host, "port": port, "pin_sha256": fp, "user": user, "password": seal(password)}
     diag = Console(cfg).diagnose()
     if diag.get("auth") == "ok":
         cfg["console"]["identity"] = {"machine_name": diag.get("machine_name")}
@@ -457,6 +479,9 @@ def cmd_pair(a) -> int:
 def cmd_repin(a) -> int:
     """Trust the console's current Device Portal certificate after the owner confirms it (e.g. after Dev Home changes)."""
     cfg = load_config()
+    if not cfg.get("console"):
+        print(NO_CONSOLE["detail"])
+        return 1
     c = cfg["console"]
     fp = device_fingerprint(c["host"], int(c.get("port") or 11443))
     print(f"Saved:   {c.get('pin_sha256') or '(none)'}")
@@ -479,7 +504,8 @@ def cmd_repin(a) -> int:
 
 
 def cmd_check(a) -> int:
-    print(json.dumps(Console(load_config()).diagnose(), indent=1))
+    cfg = load_config()
+    print(json.dumps(Console(cfg).diagnose() if cfg.get("console") else NO_CONSOLE, indent=1))
     return 0
 
 
@@ -510,13 +536,13 @@ def cmd_run(a) -> int:
     seen = CONFIG.stat().st_mtime
     nova = Nova(cfg["nova"], unseal(cfg["token"]))
     backoff = 10
-    log(f"NOVA Xbox relay {VERSION} → {cfg['nova']} (console {cfg['console']['host']})")
+    log(f"NOVA Xbox relay {VERSION} → {cfg['nova']} (console {(cfg.get('console') or {}).get('host') or 'none: Unity host only'})")
     while True:
         try:
             if CONFIG.stat().st_mtime != seen:   # `repin` or a manual change: use it without a restart
                 cfg, seen = load_config(), CONFIG.stat().st_mtime
                 nova = Nova(cfg["nova"], unseal(cfg["token"]))
-                log(f"settings reloaded (console {cfg['console']['host']})")
+                log(f"settings reloaded (console {(cfg.get('console') or {}).get('host') or 'none: Unity host only'})")
             interval, _ = cycle(nova, cfg)
             backoff = 10
             time.sleep(max(5, interval))
@@ -563,6 +589,7 @@ def main(argv=None) -> int:
     for opt in ("--nova", "--code", "--host", "--user"):
         p.add_argument(opt)
     p.add_argument("--port", type=int)
+    p.add_argument("--unity-only", action="store_true", help="no Xbox: pair for the Unity development host only")
     sub.add_parser("check")
     sub.add_parser("repin").add_argument("--yes", action="store_true", help="do not ask (only on your home network)")
     r = sub.add_parser("run")

@@ -22,6 +22,7 @@ Stop it: close its window, or Unregister-ScheduledTask -TaskName 'NOVA Xbox rela
 Optional: Unity development host for NOVA Game Studio (native editing, no browser build)
 -------------------------------------------------------------------------------------------
 Needs Unity (Unity Hub, your own licence), Git, Unity CLI Loop (uloop) and, to watch the Editor, Sunshine + Moonlight.
+No Xbox needed for this part: when pairing, leave the console address empty (or run `pair --unity-only`).
 Run it as a standard (non-administrator) Windows user. Then, once:
   & "$env:LOCALAPPDATA\NOVA\xbox-relay\venv\Scripts\python.exe" "$env:LOCALAPPDATA\NOVA\xbox-relay\nova_xbox_relay.py" unity-setup --root D:\NovaUnity
 and run xbox-relay.ps1 again. NOVA can then only: get/update the project into that folder (your own Git login),
