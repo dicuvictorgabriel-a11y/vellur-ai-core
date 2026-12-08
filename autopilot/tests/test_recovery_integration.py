@@ -8,6 +8,7 @@ Scenario 2: the controller AND the runner are killed (SIGKILL) during a tool ope
 Everything is local (127.0.0.1); no model, GitHub or network is used.
 """
 import asyncio
+import contextlib
 import os
 import shutil
 import signal
@@ -188,3 +189,37 @@ async def test_recovery_stops_after_the_limit_and_says_why(rig, tmp_path):
         assert open(os.path.join(task_dir(work, tid), "invocations")).read().split() == ["first"]
     finally:
         runner.kill()
+
+
+async def test_publishing_fetches_changed_files_whose_names_have_spaces(tmp_path):
+    """Task 61 (2026-12-08): httpx sends a space as "+"; the runner decoded it literally, every such file answered 404,
+    and Publish told the owner the workspace no longer existed. Real runner process, real HTTP."""
+    work = str(tmp_path / "work")
+    repo = os.path.join(work, "t1", "repo")
+    os.makedirs(repo)
+    git = lambda *a: subprocess.run(["git", "-C", repo, *a], check=True, capture_output=True,
+                                    env=dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t",
+                                             GIT_COMMITTER_EMAIL="t@t"))
+    git("init", "-q")
+    git("commit", "-q", "--allow-empty", "-m", "base")
+    git("tag", "vellur-base")
+    with open(os.path.join(repo, "Rock Medium 1+a.glb"), "wb") as f:
+        f.write(b"glTF-bytes")
+    git("add", "-A")
+    import json as _json
+    with open(os.path.join(work, "t1", "state.json"), "w") as f:
+        _json.dump({"state": "done", "started": 1, "ended": 2, "exit": 0, "changed": 1, "error": "", "session": "s",
+                    "run": 1, "meta": {"id": 1}}, f)
+    runner = RunnerProcess(work, free_port())
+    runner.start()
+    try:
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{runner.port}", headers={"x-runner-secret": SECRET},
+                                     transport=httpx.AsyncHTTPTransport()) as c:     # local runner process only
+            r = await c.get("/tasks/1/blob", params={"path": "Rock Medium 1+a.glb"})
+            assert r.status_code == 200 and r.content == b"glTF-bytes"
+            r = await c.get("/tasks/1/blob", params={"path": "missing file.glb"})
+            assert r.status_code == 404
+    finally:
+        runner.kill()
+    from app.agent import _expired_message
+    assert "no longer exists" not in _expired_message(httpx.Response(404, json={"error": "not a changed file of this task"}))

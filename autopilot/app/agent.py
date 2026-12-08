@@ -70,6 +70,9 @@ def _expired_message(r: httpx.Response) -> str:
                 + ("found the task's folder without its saved state" if data.get("folder_exists")
                    else "the task's folder is not on its disk") + ". Files that were not published are lost; "
                 "Retry starts a new execution")
+    if data.get("error") and data["error"] not in ("unknown task", "not found"):
+        # a 404 about one file or action (e.g. "not a changed file of this task") is not a lost workspace
+        return f"the agent workspace answered: {data['error']}"
     return ("the workspace of this task no longer exists on the server (only the latest tasks are kept); "
             "start a new task")
 

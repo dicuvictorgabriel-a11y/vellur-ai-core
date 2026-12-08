@@ -27,7 +27,7 @@ import threading
 import time
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import unquote
+from urllib.parse import parse_qs, unquote
 
 WORK = os.environ.get("AGENT_WORK", "/work")
 SECRET = os.environ.get("AGENT_RUNNER_SECRET", "")
@@ -2736,8 +2736,10 @@ class H(BaseHTTPRequestHandler):
         if method == "GET" and action == "files":
             return self.send(200, {"files": changed_files(repo, lazy="lazy=1" in self.path.split("?", 1)[-1])})
         if method == "GET" and action == "blob":
-            q = dict(x.split("=", 1) for x in (self.path.split("?", 1) + [""])[1].split("&") if "=" in x)
-            data = changed_blob(repo, unquote(q.get("path", "")))
+            # parse_qs decodes "+" as a space, as httpx encodes it (2026-12-08, task 61: every changed file with a
+            # space in its name answered 404, and Publish said the workspace no longer existed)
+            q = parse_qs((self.path.split("?", 1) + [""])[1])
+            data = changed_blob(repo, (q.get("path") or [""])[0])
             if data is None:
                 return self.send(404, {"error": "not a changed file of this task"})
             return self.send(200, raw=data, ctype="application/octet-stream")
