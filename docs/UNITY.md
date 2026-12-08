@@ -178,3 +178,11 @@ The browser build is never evidence about the console.
 - **Size:** IL2CPP packages are large. Signing on the VPS streams the file, but memory has not been measured.
 - **Browser:** the Unity WebGL player inside Live Game's sandboxed frame has not been tried. Compression is off
   on purpose (flat files, no server headers needed).
+
+## Future: native iPhone build (owner request 2026-12-08, not built)
+
+Unity exports an Xcode project from any OS; compiling and signing need macOS (GitHub's macOS runners are free for public
+repositories). Installing on the owner's iPhone: free Apple ID with Sideloadly on Windows (expires after 7 days) or
+TestFlight with an Apple Developer account (99 $/year: the owner's decision, never bought by an agent). Expected gain over
+Live Game in Safari: full frame rate and quality, Bluetooth controller, real full screen. Do it after the laptop
+(Unity development host) works.
