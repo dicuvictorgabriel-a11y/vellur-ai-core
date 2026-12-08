@@ -152,3 +152,29 @@ def test_webcheck_plays_a_real_page_and_finds_a_recurring_error(tmp_path, kind):
         [sig] = data["signatures"]
         assert sig["source"] == "game" and sig["count"] >= 20 and "res://player.gd:#" in sig["signature"]
         assert set(sig["phases"]) >= {"menu_idle", "gameplay"}
+
+
+def test_cleanup_never_removes_a_run_that_is_still_finishing(tmp_path, monkeypatch):
+    """Owner report 2026-12-08 (task 59): a run stopped at its time limit is "timeout" while its checkpoint is written,
+    with `ended` still empty. cleanup() counted it as the oldest task and deleted the live workspace."""
+    monkeypatch.setattr(runner, "tasks", {})
+    monkeypatch.setattr(runner, "KEEP_TASKS", 2)
+    for tid in range(1, 5):                                   # four old, completely finished executions
+        d = tmp_path / f"t{tid}"
+        d.mkdir()
+        runner.tasks[tid] = {"state": "done", "ended": 1000.0 + tid, "proc": None, "dir": str(d)}
+    live = tmp_path / "t59"
+    live.mkdir()
+    runner.tasks[59] = {"state": "timeout", "ended": None, "proc": object(), "dir": str(live)}
+    runner.cleanup()
+    assert 59 in runner.tasks and live.is_dir()
+    assert sorted(runner.tasks) == [3, 4, 59]
+
+
+def test_preview_pages_get_in_memory_storage_inside_the_owners_sandbox():
+    """Task 61 (2026-12-08): the owner's preview link is sandboxed (no allow-same-origin), so `localStorage` threw at
+    start and the game showed a white page, while the agent's own (unsandboxed) preview worked. The preview shim gives
+    such pages in-memory storage; checked in real Chromium with the PREVIEW_HEADERS CSP when written."""
+    html = runner.in_preview(b"<html><head></head><body></body></html>", 5)
+    assert b"Object.defineProperty(window,n" in html and b"'localStorage','sessionStorage'" in html
+    assert b"document,'cookie'" in html and html.index(b"localStorage") < html.index(b"<body>")

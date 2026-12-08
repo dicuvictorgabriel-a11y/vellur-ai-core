@@ -70,6 +70,9 @@ def _expired_message(r: httpx.Response) -> str:
                 + ("found the task's folder without its saved state" if data.get("folder_exists")
                    else "the task's folder is not on its disk") + ". Files that were not published are lost; "
                 "Retry starts a new execution")
+    if data.get("error") and data["error"] not in ("unknown task", "not found"):
+        # a 404 about one file or action (e.g. "not a changed file of this task") is not a lost workspace
+        return f"the agent workspace answered: {data['error']}"
     return ("the workspace of this task no longer exists on the server (only the latest tasks are kept); "
             "start a new task")
 
@@ -88,12 +91,26 @@ TEST_RE = re.compile(r"\b(pytest|unittest|jest|vitest|mocha|playwright|cypress|t
                      r"npm (run )?(test|check|lint|build|typecheck)|pnpm (run )?(test|check|lint|build)|yarn (test|check|lint|build)|"
                      r"make (test|check)|(ba)?sh \S*tests?\.sh|\S*run[_-]?tests?\S*|node --check|python3? -m (pytest|unittest|py_compile))\b")
 SHOT_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}\.png$")
+EDIT_TOOLS = ("edit", "write", "patch", "multiedit", "apply_patch")
+EXIT_ECHO_RE = re.compile(r"\b[A-Z][A-Z0-9_]*EXIT(?:_?CODE)?\s*[=:]\s*(-?\d+)\b")
+
+
+def check_exit(cmd: str, exit_code, output: str) -> tuple:
+    """(exit, masked) of a check (same rule as the runner's `.nova/checks.md`, task 61): an exit code the command echoes
+    (`eslint . | tail; echo ESLINT_EXIT=$?`) wins over the tool's; a success piped into another program without pipefail
+    or PIPESTATUS is `masked` — it does not prove the check passed."""
+    echoed = [int(x) for x in EXIT_ECHO_RE.findall(output or "")]
+    if any(echoed):
+        return next(x for x in echoed if x), False
+    piped = "|" in cmd.replace("||", "") and not re.search(r"pipefail|PIPESTATUS", cmd)
+    return exit_code, bool(exit_code in (0, None) and piped and not echoed)
 
 AGENT_GUIDE = """You are an autonomous AI developer working for the owner of this repository through VELLUR AI Core.
 You run unattended in an isolated copy of the repository: nobody can answer questions during the run, so make
 reasonable decisions and mention them in your report.
 Never install tools, browsers or dependencies inside the repository (no node_modules, virtualenvs or Playwright
-browsers in the working tree): use your home directory or /tmp, and delete generated folders before you finish.
+browsers in the working tree): use your home directory or /tmp. Remove generated folders from the repository only;
+never delete dependencies or build folders outside it (NOVA cleans the workspace and its verification may use them).
 
 How to work:
 - Explore the relevant files first, then write a short plan with the todo tool and keep it updated.
@@ -103,6 +120,11 @@ How to work:
   tokens): create big files in several parts or edit existing files piece by piece.
 - After changing code, run lightweight code checks and functional tests, type checks, linters or build as appropriate,
   and fix what fails. HTTP 200 or a passing syntax check does not prove a page works.
+- A pipe hides a check's exit code (`npm run build 2>&1 | tail -12` succeeds when the build fails): start such commands
+  with `set -o pipefail;` or write the output to a file and show its end.
+- NOVA records every check you run, with its real exit code, in `.nova/checks.md`. After a context summary or an
+  automatic "Continue if you have next steps" message, read it first: a passed check marked "still valid" needs no
+  re-run. If only the final report is left, write it now instead of repeating work.
 - A headless Chromium is already installed (never install browsers). To check a web page yourself, use the
   `playwright-cli` skill: `playwright-cli open $VELLUR_PREVIEW_URL`, `snapshot`, `click`, `console`, `resize 390 844`,
   `screenshot`, then `playwright-cli close`. Prefer snapshots (text) over screenshots; open a screenshot with the read
@@ -1544,11 +1566,24 @@ class AgentManager:
         steps = [e["data"] for e in run_evs if e["kind"] == "step"]
         stop_reason = steps[-1].get("reason", "") if steps else ""
         commands, last_test, last_check = [], {}, None
+        passed_clean: set = set()           # checks that passed with no file edited since (task 61: repeated work)
+        repeated = 0
         for e in run_evs:
             d = e["data"]
+            if e["kind"] == "tool" and d.get("tool") in EDIT_TOOLS:
+                passed_clean.clear()
             if e["kind"] == "tool" and d.get("tool") == "bash":
                 cmd = (d.get("input") or {}).get("command", "")
                 c = {"command": cmd[:300], "exit": d.get("exit"), "status": d.get("status"), "test": bool(TEST_RE.search(cmd))}
+                if c["test"]:
+                    c["exit"], masked = check_exit(cmd, c["exit"], d.get("output") or "")
+                    if masked:
+                        c["masked"] = True
+                    key = " ".join(cmd.split())
+                    if key in passed_clean:
+                        repeated += 1
+                    if c["exit"] == 0 and not masked and c["status"] != "error":
+                        passed_clean.add(key)
                 commands.append(c)
                 if c["test"]:
                     last_test[cmd] = c
@@ -1582,8 +1617,11 @@ class AgentManager:
         elif last_failed:
             outcome, why = "needs_attention", f"The last check the agent ran failed: {last_check['command'][:200]}"
         elif claim == "COMPLETE":
+            hidden = [c for c in tests if c.get("masked")]
             outcome, why = "completed", ("The agent reports the task as complete" +
-                                         (" and the checks it ran passed." if tests else "; it ran no tests."))
+                                         ((f"; {len(hidden)} of its checks piped their output, so their exit code does "
+                                           "not prove they passed (NOVA's verification decides)." if hidden else
+                                           " and the checks it ran passed.") if tests else "; it ran no tests."))
         elif claim == "PARTIAL":
             outcome, why = "partial", "The agent reports that part of the task is still open (see “Not done”)."
         elif claim == "BLOCKED":
@@ -1601,7 +1639,8 @@ class AgentManager:
                                           "task is finished. Ask it to continue or to report what is left.")
         return {"run": run, "requested": requests[-1] if requests else "", "final_text": final_text.strip()[:20000],
                 "claim": claim, "sections": sections(final_text), "outcome": outcome, "why": why,
-                "process": final, "stop_reason": stop_reason, "files": files, "commands": commands[-60:], "tests": tests[-30:],
+                "process": final, "repeated_checks": repeated,
+                "masked_checks": sum(1 for c in tests if c.get("masked")), "stop_reason": stop_reason, "files": files, "commands": commands[-60:], "tests": tests[-30:],
                 "shots": shots, "errors": errors[-10:], "provider_credit": bool(credit), "cost_run_usd": round(run_cost, 4),
                 "cost_total_usd": round(self.router.tag_cost(f"task:{tid}"), 4), "tokens": {"input": tokens_in, "output": tokens_out},
                 "tool_calls": sum(1 for e in run_evs if e["kind"] == "tool")}

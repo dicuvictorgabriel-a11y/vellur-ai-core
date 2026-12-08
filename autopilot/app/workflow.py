@@ -76,7 +76,15 @@ def classify(prompt: str, criteria: int = 0, design: bool = True, ttype: Optiona
             m = c["match"]
             if m.get("max_chars") and len(body) > m["max_chars"]:
                 continue
-            hit = next((k for k in m.get("keywords", []) if _kw(k).search(low)), None)
+            # `ignore`: phrases that do not count (a web game "with Xbox controller support" is not a console game);
+            # `unless`: words that rule the class out (owner report 2026-12-08: FREEDOM, a Three.js game, got the
+            # native Xbox gate and no browser check because it mentioned an Xbox controller)
+            seen = low
+            for phrase in m.get("ignore", []):
+                seen = _kw(phrase).sub(" ", seen)
+            if any(_kw(k).search(low) for k in m.get("unless", [])):
+                continue
+            hit = next((k for k in m.get("keywords", []) if _kw(k).search(seen)), None)
             if hit:
                 chosen, reason = c, f"keyword “{hit.strip()}”"
                 break

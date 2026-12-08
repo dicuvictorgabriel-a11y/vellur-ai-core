@@ -276,3 +276,12 @@ def test_new_unity_games_must_not_be_a_greybox(tmp_path):
     real = r.look_facts(str(tmp_path))
     assert real["models"] == 4 and real["character_models"] == 1 and real["ledger"]
     assert qa._presentation_checks(real, True)[0]["status"] == "passed"
+
+
+def test_a_web_game_with_xbox_controller_support_is_not_a_console_game():
+    """Owner report 2026-12-08 (FREEDOM): a Three.js game that asked for Xbox controller support got the native Xbox
+    gate (nova-xbox.json build) and no browser check."""
+    web = wf.classify("Build an open-world game in the browser. Physical Xbox controller support, touch on phones.")
+    assert web["class"] != "xbox_game"
+    assert wf.classify("A Three.js sandbox for Xbox and phones")["class"] != "xbox_game"
+    assert wf.classify("A racing game for my Xbox Series X with the Xbox controller")["class"] == "xbox_game"

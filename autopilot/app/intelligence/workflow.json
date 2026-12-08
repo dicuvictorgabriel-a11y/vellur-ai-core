@@ -27,6 +27,23 @@
           "series x",
           "series s",
           "nova-xbox"
+        ],
+        "ignore": [
+          "xbox controller",
+          "xbox controllers",
+          "xbox gamepad",
+          "xbox pad",
+          "xbox wireless controller",
+          "xbox one controller",
+          "xbox series controller"
+        ],
+        "unless": [
+          "three.js",
+          "threejs",
+          "web game",
+          "browser game",
+          "mobile safari",
+          "webgl game"
         ]
       },
       "stages": [
@@ -685,8 +702,8 @@
     }
   ],
   "unity_presentation": {
-    "about": "A new Unity game (or one whose request is about its look) must not be delivered as a greybox: real imported 3D models with recorded licences, a character model for the player and characters, primitives only for colliders and blockout. Checked by NOVA from the files (quality: unity_presentation); exempt when the request asks for a prototype.",
-    "exempt_keywords": ["prototype", "greybox", "grey box", "graybox", "gray box", "blockout", "block-out", "placeholder", "primitives only", "schita", "schiță"],
+    "about": "A new Unity game (or one whose request is about its look) must not be delivered as a greybox: real imported 3D models with recorded licences, a character model for the player and characters, primitives only for colliders and blockout. Checked by NOVA from the files (quality: unity_presentation); exempt when the request asks for a prototype or is a benchmark that forbids external assets.",
+    "exempt_keywords": ["prototype", "greybox", "grey box", "graybox", "gray box", "blockout", "block-out", "placeholder", "primitives only", "schita", "schiță", "benchmark", "no external assets", "do not import external assets"],
     "look_keywords": ["new game", "create a", "create an", "build a", "make a", "graphics", "visual", "visuals", "look", "art", "models", "characters", "premium", "beautiful", "realistic", "polish", "joc nou"],
     "criteria": [
       {"text": "NOVA presentation standard: the game uses real imported 3D models (not primitive cubes, capsules and cylinders) for the player, characters and props, imported with nova-assets from CC0 packs so their licences are recorded; primitive shapes are allowed only for invisible colliders and level blockout", "needs": []}

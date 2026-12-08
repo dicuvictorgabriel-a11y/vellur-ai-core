@@ -1199,3 +1199,79 @@ async def test_stop_interrupts_nova_s_verification_at_once(agents):
     mgr._verify = quick
     ctrl.db.x("UPDATE tasks SET state='running' WHERE id=?", (tid,))
     assert await mgr._verify_unless_stopped(tid, 1, {}) is True
+
+
+# ── Task 61 (2026-12-08): OpenCode compacted the conversation and sent "Continue if you have next steps…"; the agent
+# re-ran builds and linters it had already passed, after deleting their dependencies. ─────────────────────────────────
+def _bash(mgr, tid, run, cmd, exit_code=0, output="", status="completed"):
+    mgr._ev(tid, run, "tool", tool="bash", status=status, input={"command": cmd}, output=output, exit=exit_code)
+
+
+async def test_task61_repeated_checks_after_a_summary_are_measured_and_hidden_exits_do_not_count(agents):
+    ctrl, router, mgr, runner, gh, admin = agents()
+    tid = (await mgr.create("Finish FREEDOM", "vellur-coder"))["id"]
+    await wait_final(mgr, tid)
+    run = 7
+    _bash(mgr, tid, run, "npx tsc --noEmit")
+    mgr._ev(tid, run, "tool", tool="edit", status="completed", input={"filePath": "a.ts"}, output="", exit=None)
+    _bash(mgr, tid, run, "npx tsc --noEmit")                      # after an edit: a needed re-run
+    _bash(mgr, tid, run, "npm run build 2>&1 | tail -12")         # pipe: the exit code is tail's
+    mgr._ev(tid, run, "text", text="Context summary: everything verified; next step is the final report.")
+    _bash(mgr, tid, run, "npx tsc --noEmit")                      # the repetition after the summary
+    _bash(mgr, tid, run, "npx eslint src | tail -5; echo ESLINT_EXIT=$?", output="3 problems\nESLINT_EXIT=1")
+    mgr._ev(tid, run, "text", text="## Summary\nok\n## Done\n- all\n## Not done\nnothing\n## Tests\nall\nSTATUS: COMPLETE")
+    rep = mgr._report(tid, run, "done", "", [], 0.0)
+    assert rep["repeated_checks"] == 1                              # only the one with no edit in between
+    assert rep["masked_checks"] == 1
+    assert rep["outcome"] == "needs_attention"                      # the echoed ESLINT_EXIT=1 is the real result
+    assert "ESLINT_EXIT" in rep["why"] or "eslint" in rep["why"]
+
+
+async def test_a_complete_report_whose_checks_piped_their_output_says_so(agents):
+    ctrl, router, mgr, runner, gh, admin = agents()
+    tid = (await mgr.create("Build it", "vellur-coder"))["id"]
+    await wait_final(mgr, tid)
+    _bash(mgr, tid, 8, "npm run build 2>&1 | tail -12")
+    mgr._ev(tid, 8, "text", text="## Summary\nok\n## Done\n- x\n## Not done\nnothing\n## Tests\nbuild\nSTATUS: COMPLETE")
+    rep = mgr._report(tid, 8, "done", "", [], 0.0)
+    assert rep["outcome"] == "completed" and "piped their output" in rep["why"]
+    _bash(mgr, tid, 9, "set -o pipefail; npm run build 2>&1 | tail -12")
+    mgr._ev(tid, 9, "text", text="## Summary\nok\n## Done\n- x\n## Not done\nnothing\n## Tests\nbuild\nSTATUS: COMPLETE")
+    rep = mgr._report(tid, 9, "done", "", [], 0.0)
+    assert rep["masked_checks"] == 0 and "checks it ran passed" in rep["why"]
+
+
+async def test_an_unfinished_task_still_reports_partial_and_a_cut_off_reply_still_continues(agents):
+    """The fix must not stop real work: PARTIAL stays partial, and a reply cut off at the output limit still gets
+    NOVA's automatic continuation (only OpenCode's post-summary message is answered by the ledger, not suppressed)."""
+    ctrl, router, mgr, runner, gh, admin = agents()
+    tid = (await mgr.create("Two features", "vellur-coder"))["id"]
+    await wait_final(mgr, tid)
+    _bash(mgr, tid, 5, "npx tsc --noEmit")
+    mgr._ev(tid, 5, "text", text="## Summary\nhalf\n## Done\n- one\n## Not done\n- two\n## Tests\ntsc\nSTATUS: PARTIAL")
+    assert mgr._report(tid, 5, "done", "", [], 0.0)["outcome"] == "partial"
+    mgr._ev(tid, 6, "step", reason="length", tokens={})
+    assert mgr._report(tid, 6, "done", "", [], 0.0)["outcome"] == "incomplete"
+
+
+def test_runner_check_ledger_marks_stale_hidden_and_failed_checks(tmp_path):
+    spec = importlib.util.spec_from_file_location("vellur_runner_l61", Path(__file__).resolve().parents[2] / "agent" / "runner.py")
+    r = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(r)
+    (tmp_path / "repo").mkdir()
+    t = {"dir": str(tmp_path), "run": 1}
+
+    def tool(name, cmd="", exit_code=0, output=""):
+        return {"type": "tool_use", "part": {"tool": name, "state": {"status": "completed", "input": {"command": cmd},
+                                                                       "output": output, "metadata": {"exit": exit_code}}}}
+    r.note_check(t, tool("bash", "npx tsc --noEmit"))
+    r.note_check(t, tool("bash", "ls -la"))                         # not a check: not recorded
+    r.note_check(t, tool("edit"))
+    r.note_check(t, tool("bash", "npm run build 2>&1 | tail -12"))
+    r.note_check(t, tool("bash", "npx eslint . | tail; echo ESLINT_EXIT=$?", output="ESLINT_EXIT=2"))
+    led = (tmp_path / "repo" / ".nova" / "checks.md").read_text()
+    rows = [x for x in led.splitlines() if x.startswith("| ") and "`" in x]
+    assert len(rows) == 3
+    assert "passed | stale" in rows[0] and "exit hidden | still valid" in rows[1] and "FAILED (exit 2)" in rows[2]
+    cfg = r.opencode_config({"model": "vellur-coder", "proxy_url": "http://p", "proxy_token": "x"})
+    assert "do not re-run checks that are still valid" in cfg["agent"]["compaction"]["prompt"]

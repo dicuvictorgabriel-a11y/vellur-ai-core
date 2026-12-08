@@ -325,7 +325,7 @@ function TicketWorkspace({ id }: { id: number }) {
   if (!["resolved", "closed", "cancelled"].includes(s)) {
     secondary.push(<button key="cancel" type="button" className="n-btn is-ghost is-sm" disabled={!!busy} onClick={() => void act("cancel", () => api.ticketAction(id, "cancel"), "Cancel this request? A running agent is stopped.")}>Cancel request</button>);
   }
-  secondary.push(<button key="note" type="button" className="n-btn is-ghost is-sm" onClick={() => setComposer("comment")}><Chat size={14} /> Add note</button>);
+  secondary.push(<button key="note" type="button" className="n-btn is-ghost is-sm" onClick={() => setComposer("comment")}><Chat size={14} /> Private note</button>);
 
   return (
     <div className="nova-view ws tk">
@@ -474,9 +474,10 @@ function Composer({ kind, ticket, onClose, onDone }: { kind: "revise" | "questio
   return (
     <section className="n-panel tk-composer" aria-label={label}>
       <div className="nova-sectiontitle">
-        <h2>{kind === "revise" ? "Request a revision" : kind === "question" ? "Ask a question" : "Add a note"}</h2>
+        <h2>{kind === "revise" ? "Request a revision" : kind === "question" ? "Ask a question" : "Private note"}</h2>
         <span><button type="button" className="n-btn is-ghost is-icon is-sm" onClick={onClose} aria-label="Close"><Close size={16} /></button></span>
       </div>
+      {kind === "comment" ? <p className="ws-note">Only for you: the agent never reads notes. To tell the agent something, use Revise.</p> : null}
       {kind === "revise" ? <p className="ws-note">The agent keeps the original request, earlier work and attachments; describe only what should change.</p> : null}
       <label className="ag-label" htmlFor="ticket-feedback">{label}</label>
       <textarea id="ticket-feedback" className="n-field tk-feedback" rows={4} value={text} onChange={(e) => setText(e.target.value)} autoFocus />
@@ -526,7 +527,7 @@ function eventLine(e: TicketEvent): { title: string; detail?: string; tone: stri
 function Timeline({ events, onComment }: { events: TicketEvent[]; onComment: () => void }) {
   return (
     <section className="n-panel ws-card">
-      <div className="nova-sectiontitle"><h2>Timeline</h2><span><button type="button" className="ws-link" onClick={onComment}>Add note</button></span></div>
+      <div className="nova-sectiontitle"><h2>Timeline</h2><span><button type="button" className="ws-link" onClick={onComment}>Private note</button></span></div>
       <ol className="tk-timeline">
         {[...events].reverse().map((e) => {
           const line = eventLine(e);

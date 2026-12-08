@@ -114,3 +114,51 @@ appears while the agent works, refreshes after a follow-up, sandbox isolation, a
 and its refusal when the branch moved, the updater's install / skip / restore logic with a fake installer. Not tested
 here: a real model, a preview that needs a dev server for a large app (memory limit of the agent container is 2 GB),
 the systemd timer on the VPS.
+
+## Context summaries and repeated work (2026-12-08, task 61)
+
+**Incident.** Task 61 (FREEDOM) had finished: checks passed, its report was ready, and its dependencies had been
+removed. OpenCode 1.19.5 then compacted the long conversation by itself. After an automatic compaction it always sends
+the synthetic message "Continue if you have next steps, or stop and ask for clarification if you are unsure how to
+proceed." (`session/compaction.ts`; it is not NOVA's continuation). The summary said "verified" but kept no evidence, so the agent
+re-ran the build, TypeScript and ESLint. Those failed without the removed dependencies, so it reinstalled them.
+
+**Not the cause.** NOVA's own automatic continuation (`AUTO_CONTINUE`, only when `stop_reason == "length"`), the
+runner lifecycle, and the completion detection (`status_claim` + the quality gate) were checked. They behaved as
+designed and are unchanged.
+
+**Fix (deterministic, no extra model call):**
+
+- **Check ledger.** The runner writes `.nova/checks.md` (git-excluded, never published) from the agent's real bash tool
+  events.
+  - For every check it records the command, the real exit code, `exit hidden` when a pipe masks the code, and `stale`
+    once any edit/write tool ran after it.
+  - The ledger survives a workspace restart (`state.json`) and is kept across the runs of a task.
+  - The agent guide tells the agent to read it after a summary and not to re-run checks still marked "still valid".
+- **Compaction prompt.** The runner passes `agent.compaction.prompt` in `opencode.json`: OpenCode's own summariser
+  prompt, plus three things to keep:
+  - each verification with its exact command and exit code;
+  - every destructive clean-up;
+  - an explicit Next Move, "Write the final report now…", when only the report is left.
+  - Verified with the real OpenCode 1.19.5 binary (`opencode debug agent compaction`).
+- **Exit codes.** `check_exit` (agent.py and runner.py, the same rule):
+  - An echoed `…EXIT=N` wins over the tool's exit code, so `eslint | tail; echo ESLINT_EXIT=$?` with a 1 is a failure
+    (`needs_attention`).
+  - A piped check without `pipefail`/`PIPESTATUS` is `masked`, and a COMPLETE report says that its exit code proves
+    nothing.
+  - The guide asks for `set -o pipefail;`. The shell itself is not changed globally: changing it would alter the
+    behaviour of every script.
+- **Clean-up rule.** The guide no longer says "delete generated folders before you finish". The agent removes
+  generated folders from the repository only, and never deletes dependencies or build folders outside it, because
+  NOVA's verification runs afterwards.
+- **Measurement.** Every run report has `repeated_checks` (a passed check re-run with no edit in between) and
+  `masked_checks`.
+
+Real continuation is untouched:
+- PARTIAL stays partial.
+- A reply cut off at the output limit still gets NOVA's continuation.
+- A stale check must be re-run.
+- Acceptance still comes only from NOVA's verification, and functional completeness never replaces the criteria.
+
+Tests: `test_task61_*`, `test_a_complete_report_whose_checks_piped_their_output_says_so`,
+`test_an_unfinished_task_still_reports_partial_*`, `test_runner_check_ledger_*` in `autopilot/tests/test_agent.py`.
