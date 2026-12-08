@@ -35,6 +35,9 @@
       companyName: {{{ JSON.stringify(COMPANY_NAME) }}},
       productName: {{{ JSON.stringify(PRODUCT_NAME) }}},
       productVersion: {{{ JSON.stringify(PRODUCT_VERSION) }}},
+      // Phones report a device pixel ratio of 3: Unity would render 9x the pixels of the CSS size (5-7 fps on an
+      // iPhone, task 56). Cap it; a desktop at ratio 1-1.5 keeps full sharpness.
+      devicePixelRatio: Math.min(window.devicePixelRatio || 1, 1.5),
       showBanner: function (text, type) { (type === "error" ? console.error : console.warn)("Unity: " + text); }
     };
     var loader = document.createElement("script");
