@@ -377,6 +377,7 @@ def test_infrastructure_work_is_not_treated_as_a_viewport_app():
 
 
 def test_game_visual_discovery_stays_selective():
+    assert "nova-game-visual" in wf.skill_ids()
     assert 'nova-game-visual' in wf.classify(req('Build an Xbox exploration game.', 'xbox'))['skills']
     for prompt in ('Build a browser racing game with boats.', 'Fix camera damping in a third-person game.'):
         assert 'nova-game-visual' in wf.classify(req(prompt))['skills']
