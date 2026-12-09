@@ -109,6 +109,8 @@ COPY nova-unity /usr/local/bin/nova-unity
 COPY nova-director /usr/local/bin/nova-director
 # nova-assets reads the curated CC0 index from /usr/local/share/nova/xbox/assets (copied with xbox/ below).
 COPY nova-assets /usr/local/bin/nova-assets
+COPY nova-capabilities /usr/local/bin/nova-capabilities
+COPY tools /usr/local/share/nova/tools
 COPY xbox /usr/local/share/nova/xbox
 COPY unity /usr/local/share/nova/unity
 COPY skills /usr/local/share/nova/skills

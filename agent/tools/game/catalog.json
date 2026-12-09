@@ -1,0 +1,30 @@
+[
+  {
+    "id": "gltf-transform",
+    "binary": "gltf-transform",
+    "kind": "tool",
+    "description": "Inspect and optimize glTF geometry, textures, materials and asset size. MIT, CLI 4.5.1, Node >=20.",
+    "instructions": "Optional local setup: copy /usr/local/share/nova/tools/game/{package.json,package-lock.json} into a task-local diagnostics directory, then npm ci --ignore-scripts --no-audit --no-fund there. This uses the reviewed dependency lock and npm cache, never changes project dependencies. Run node_modules/.bin/gltf-transform inspect ORIGINAL.glb. Use dedup ORIGINAL.glb OUTPUT.glb as a reversible first optimization. Inspect both, validate loader support and rendered fidelity, keep the original and update nova-assets ledger only after acceptance. Texture processing may need supported sharp optional binaries; unavailable is a blocker for that operation."
+  },
+  {
+    "id": "spector",
+    "binary": "spectorjs",
+    "kind": "tool",
+    "description": "WebGL GPU debugging: one-frame draw calls, state and shader capture with Spector.js 0.9.33 (MIT).",
+    "instructions": "Use the same optional task-local locked game diagnostics setup as gltf-transform. In an isolated local preview inject node_modules/spectorjs/dist/spector.bundle.js before renderer creation using the existing Playwright tooling. Create new SPECTOR.Spector(), attach onCapture.add(callback), and captureCanvas(canvas, 1). Save capture locally and release the browser after inspection. Capture can stall rendering and contains scene/shader data; keep it private. Capture structure explains draw/state costs, not GPU frame time. Never ship this bundle or time the instrumented run."
+  },
+  {
+    "id": "browser-quality",
+    "binary": "nova-browser-check",
+    "kind": "tool",
+    "description": "Existing gameplay screenshots, luminance, contrast, controls, frame pacing and renderer diagnostics.",
+    "instructions": "Reuse the existing NOVA verification report and playwright-cli. nova-browser-check --help describes local invocation. Preserve matching workspace fingerprints and use targeted rechecks after changes."
+  },
+  {
+    "id": "asset-library",
+    "binary": "nova-assets",
+    "kind": "tool",
+    "description": "Existing CC0 search, asset imports, licence ledger and ffmpeg audio measurements.",
+    "instructions": "nova-assets search WORDS --json; nova-assets check --project . --json. Reuse cached assets and preserve credits. No additional MCP server needed."
+  }
+]
