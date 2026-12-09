@@ -1,0 +1,53 @@
+#!/usr/bin/env python3
+"""Bounded, local skill/tool discovery. Prints data only; never installs or executes a discovered tool."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('action', choices=['search', 'show'])
+    parser.add_argument('query', nargs='+')
+    args = parser.parse_args()
+    root = Path(os.environ.get('NOVA_SHARE', '/usr/local/share/nova'))
+    if not root.is_dir():
+        root = Path(__file__).resolve().parent
+    records = []
+    for path in sorted((root / 'skills').glob('*/SKILL.md')):
+        text = path.read_text()
+        # Only metadata is indexed; reference bodies stay out of default context.
+        header = text.split('---', 2)[1] if text.startswith('---') else ''
+        desc = re.search(r'^description:\s*(.+)', header, re.M)
+        description = desc.group(1) if desc else ''
+        if description in ('>', '|', '>-', '|-'):
+            continuation = header[desc.end():].splitlines()
+            lines = []
+            for line in continuation:
+                if line and not line[0].isspace():
+                    break
+                lines.append(line.strip())
+            description = ' '.join(lines).strip()
+        records.append({'id': path.parent.name, 'kind': 'skill', 'description': description,
+                        'path': str(path), 'availability': 'installed'})
+    for tool in json.loads((root / 'tools/game/catalog.json').read_text()):
+        tool = dict(tool)
+        tool['availability'] = 'installed' if shutil.which(tool.get('binary', '')) else 'on-demand'
+        records.append(tool)
+    query = ' '.join(args.query).lower()
+    if args.action == 'show':
+        matches = [r for r in records if r['id'] == query]
+    else:
+        words = re.findall(r'[a-z0-9]+', query)
+        scored = [(sum(w in (r['id'] + ' ' + r['description']).lower() for w in words), r) for r in records]
+        matches = [r for score, r in sorted(scored, key=lambda x: -x[0]) if score][:8]
+        matches = [{k: v for k, v in r.items() if k != 'instructions'} for r in matches]
+    print(json.dumps({'results': matches, 'count': len(matches)}, indent=2))
+    return 0 if matches else 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

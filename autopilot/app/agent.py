@@ -1184,16 +1184,12 @@ class AgentManager:
         # Format context for agent prompt
         context_parts = []
         
-        if context["knowledge"]:
-            context_parts.append("=== PROJECT KNOWLEDGE (from NOVA Context Bridge) ===")
-            for k in context["knowledge"]:
-                title = k.get("title", "")
-                summary = k.get("summary", "")
-                if summary:
-                    context_parts.append(f"- {title}: {summary[:300]}")
-                else:
-                    context_parts.append(f"- {title}")
-        
+        # Search the authoritative Knowledge table by this request, including workspace owner decisions.
+        # Context Bridge's most recent records are not relevance-ranked and may be stale after an edit.
+        knowledge, _ = self.knowledge.for_task(prompt, repo)
+        if knowledge:
+            context_parts.append("=== PROJECT KNOWLEDGE ===\n" + knowledge)
+
         if context["recent_decisions"]:
             context_parts.append("\n=== RECENT DECISIONS & EVENTS ===")
             for d in context["recent_decisions"][:8]:

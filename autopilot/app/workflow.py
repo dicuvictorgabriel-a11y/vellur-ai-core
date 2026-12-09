@@ -104,7 +104,9 @@ def classify(prompt: str, criteria: int = 0, design: bool = True, ttype: Optiona
         GAME_CONTROLS.search(text) or GAMEPLAY.search(text)
     ) and (chosen["id"] != "xbox_game" or bool(re.search(r"\b(?:mobile|touch|phone|telefon)\b", text, re.I)))
     if gameplay:
-        skills.append("nova-operability")
+        skills.extend(["nova-operability", "nova-game-visual"])
+    if chosen["id"] == "xbox_game" and "nova-game-visual" not in skills:
+        skills.append("nova-game-visual")
     gameplay_motion = gameplay and bool(GAME_CONTROLS.search(text) or GAME_MOTION.search(text))
     stages = set(chosen["stages"])
     mods = wf["modifiers"]

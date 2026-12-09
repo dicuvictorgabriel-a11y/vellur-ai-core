@@ -455,6 +455,8 @@ class Tickets:
         row = self._row(tid)
         self._event(tid, "retry" if retry else "question" if question else "revision", "owner", text=feedback,
                     revision=row["revision"], attachments=len(attachments))
+        if not question and not retry:
+            self.agent.knowledge.record_feedback(row, feedback)
         task = self._latest_task(tid)
         try:
             lost = ""

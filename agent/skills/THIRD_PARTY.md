@@ -18,3 +18,10 @@ These skills are installed in the agent image at `/usr/local/share/nova/skills`.
 
 Not a skill, but installed beside them: `impeccable@4.13.2` (Apache-2.0, https://github.com/pbakaus/impeccable), whose
 detector NOVA runs. Telemetry is disabled with `IMPECCABLE_NO_TELEMETRY=1` and `DO_NOT_TRACK=1`.
+
+`nova-game-visual/references/lighting.md` is unchanged from sekaikx/ForgeSkills
+`cefbba0720b58b110a2e8ab36e71e46246ea1e29`, `skills/gamedev-lighting/SKILL.md` (Apache-2.0,
+`LICENSE-ForgeSkills`). `art-direction.md` is unchanged from gamedev-skills/awesome-gamedev-agent-skills
+`38c4a0267b7fc7e454a53186992ba30d209f04ac`, `skills/disciplines/create-game-assets/references/art-direction.md`
+(Apache-2.0, `LICENSE-awesome`, `NOTICE-awesome`). NOVA's adapter skill is original. Upstream engine-specific APIs,
+routers, agents, installation scripts and metric thresholds are excluded. Example lighting rigs are optional.

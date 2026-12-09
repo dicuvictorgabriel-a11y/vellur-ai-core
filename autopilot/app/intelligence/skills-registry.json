@@ -181,6 +181,20 @@
       "activation": "every visual task",
       "conflicts": [],
       "notes": "The agent's own browser. NOVA's gate uses nova-browser-check independently."
+    },
+    {
+      "id": "nova-game-visual",
+      "category": "game development",
+      "source": {
+        "repo": "this repository",
+        "path": "agent/skills/nova-game-visual",
+        "license": "NOVA adapter; Apache-2.0 references with notices"
+      },
+      "integration": "Native on-demand skill, existing Knowledge and QA, optional locked CLI diagnostics",
+      "listing_chars": 184,
+      "activation": "gameplay requests across task categories and native Xbox games",
+      "conflicts": [],
+      "notes": "Engine-neutral art direction, lighting, environment, camera/game feel and measured optimization. Upstream pins and notices in THIRD_PARTY.md. Tools are discovered locally and installed only on demand."
     }
   ],
   "tools": [

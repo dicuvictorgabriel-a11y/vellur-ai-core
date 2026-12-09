@@ -374,3 +374,34 @@ def test_infrastructure_work_is_not_treated_as_a_viewport_app():
     assert not real.get("infrastructure")
     assert real["viewport"] and real["workspace"] and real["orientation"] and real["touch"]
     assert wf.operability("infrastructure", low, False, True) is None   # not visual: no device checks at all
+
+
+def test_game_visual_discovery_stays_selective():
+    assert "nova-game-visual" in wf.skill_ids()
+    assert 'nova-game-visual' in wf.classify(req('Build an Xbox exploration game.', 'xbox'))['skills']
+    for prompt in ('Build a browser racing game with boats.', 'Fix camera damping in a third-person game.'):
+        assert 'nova-game-visual' in wf.classify(req(prompt))['skills']
+    for prompt in ('Fix Stripe checkout.', 'Deploy a gameplay test runner.'):
+        assert 'nova-game-visual' not in wf.classify(req(prompt))['skills']
+    result = subprocess.run([str(ROOT / 'agent/nova-capabilities'), 'search', 'lighting'],
+                            capture_output=True, text=True, check=True)
+    assert any(r['id'] == 'nova-game-visual' for r in json.loads(result.stdout)['results'])
+    assert 'instructions' not in result.stdout
+    result = subprocess.run([str(ROOT / 'agent/nova-capabilities'), 'show', 'gltf-transform'],
+                            capture_output=True, text=True, check=True)
+    assert 'npm ci --ignore-scripts' in result.stdout
+    assert subprocess.run([str(ROOT / 'agent/nova-capabilities'), 'show', '../../etc/passwd'],
+                          capture_output=True).returncode == 1
+
+
+def test_capability_discovery_reads_folded_skill_metadata(tmp_path):
+    skill = tmp_path / "skills" / "camera-test"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("---\nname: camera-test\ndescription: >\n  Tune camera damping\n  and framing.\n---\nPrivate reference body\n")
+    tools = tmp_path / "tools" / "game"
+    tools.mkdir(parents=True)
+    (tools / "catalog.json").write_text("[]")
+    result = subprocess.run([str(ROOT / "agent/nova-capabilities"), "search", "framing"],
+                            env={**os.environ, "NOVA_SHARE": str(tmp_path)}, capture_output=True, text=True, check=True)
+    assert json.loads(result.stdout)["count"] == 1
+    assert "Private reference body" not in result.stdout

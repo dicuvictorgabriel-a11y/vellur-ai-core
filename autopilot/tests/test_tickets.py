@@ -30,6 +30,8 @@ async def test_request_lifecycle_review_revision_accept_close_reopen(agents):
     # A revision continues the SAME agent session (no new task) and keeps the history.
     r = await admin.post(f"/autopilot/api/tickets/{t['id']}/revise", headers=WRITE, json={"text": "Use a darker hero image"})
     assert r.status_code == 200, r.text
+    feedback = mgr.knowledge.search("darker hero", project="o/r")
+    assert any(x["status"] == "proposed" and x["source"] == f"ticket:{t['id']} revision 2" for x in feedback)
     t2 = r.json()
     assert t2["task_id"] == t["task_id"] and t2["revision"] == 2 and t2["status"] == "in_progress"
     assert [x["mode"] for x in t2["runs"]] == ["new", "continued"]

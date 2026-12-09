@@ -176,13 +176,13 @@ class Knowledge:
         (gamecraft.SOURCE) are left out: they have their own path into game requests (gamecraft.lessons_for), and a
         single common word ("second") must not pull them into an unrelated chat."""
         picked: dict[int, dict] = {}
-        for r in self.db.all("SELECT * FROM knowledge WHERE (project=? OR project='') AND (locked=1 OR status='decided') "
+        for r in self.db.all("SELECT * FROM knowledge WHERE (project=? OR project='') AND status!='deprecated' AND (locked=1 OR status='decided') "
                              "ORDER BY updated DESC LIMIT ?", (project, limit)):
             picked[r["id"]] = r
         for r in self.search(prompt, project=project, limit=limit + 20, any_term=True):
             if len(picked) >= limit:
                 break
-            if (r.get("source") or "").startswith(GAME_LESSONS):
+            if r.get("status") == "deprecated" or (r.get("source") or "").startswith(GAME_LESSONS):
                 continue
             picked.setdefault(r["id"], r)
         if not picked:
@@ -204,7 +204,8 @@ class Knowledge:
     def record_run(self, task: dict, run: int, report: dict) -> Optional[dict]:
         """Persist a verified run (outcome completed and every reported check passed, at least one). Idempotent."""
         tests = report.get("tests") or []
-        if report.get("outcome") != "completed" or not tests or any(t.get("exit") != 0 for t in tests):
+        if ((report.get("quality") or {}).get("delivery", "verified") != "verified"
+                or report.get("outcome") != "completed" or not tests or any(t.get("exit") != 0 for t in tests)):
             return None
         source = f"task:{task['id']} run {run}"
         if self.db.one("SELECT id FROM knowledge WHERE source=?", (source,)):
@@ -212,6 +213,7 @@ class Knowledge:
         files = [f.get("path", "") for f in report.get("files") or []][:30]
         body = (f"Request: {' '.join((task.get('prompt') or '').split())[:600]}\n"
                 f"Result: {report.get('why') or 'completed'}\n"
+                f"Verification: {((report.get('quality') or {}).get('summary') or 'project checks passed')[:1200]}\n"
                 f"Files: {', '.join(files) or 'none reported'}\n"
                 f"Checks passed: {', '.join(t.get('command', '') for t in tests)[:600]}")
         try:
@@ -221,6 +223,16 @@ class Knowledge:
                                 "tags": "verified,agent"}, source=source)
         except KnowledgeError:
             return None          # e.g. the request text contained something that looks like a secret
+
+    def record_feedback(self, ticket: dict, feedback: str) -> None:
+        """Owner observations stay project-scoped and proposed until verified, searchable on future tasks."""
+        if not ticket.get("repo"):
+            return
+        self.ensure(f"ticket:{ticket['id']} revision {ticket['revision']}", {
+            "project": ticket["repo"], "namespace": "Known Issues", "status": "proposed",
+            "title": f"Owner feedback: {ticket['title'][:140]}",
+            "body": "Owner-reported observation or request. Verify the cause before treating it as a fact.\n" + feedback,
+            "tags": "owner-feedback"})
 
     def link_pr(self, task: dict, url: str) -> None:
         for r in self.db.all("SELECT id,body FROM knowledge WHERE source LIKE ?", (f"task:{task['id']} run %",)):

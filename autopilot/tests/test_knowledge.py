@@ -77,3 +77,37 @@ async def test_api_and_agent_prompt_use_knowledge(rig):
     assert "Small bakeries" in agent._first_prompt("Write copy for the bakeries landing page", "o/shop")
     assert "Small bakeries" not in agent._first_prompt("Write copy for the bakeries landing page", "o/other")
     assert (await c.delete(f"/autopilot/api/knowledge/{kid}", headers=WRITE)).json() == {"ok": True}
+
+
+def test_prompt_retrieves_relevant_shared_feedback_and_verified_history(rig):
+    ctrl = rig()
+    router = Router(ctrl, transport=httpx.MockTransport(lambda r: httpx.Response(500)))
+    agent = AgentManager(ctrl, router)
+    k = agent.knowledge
+    k.create({'namespace': 'Decisions', 'title': 'Boat camera readability',
+              'body': 'Owner feedback: the horizon must remain visible.', 'status': 'decided'})
+    k.create({'namespace': 'Known Issues', 'project': 'o/game', 'title': 'Boat camera old advice',
+              'body': 'Obsolete camera advice.', 'status': 'deprecated'})
+    for i in range(12):
+        k.create({'namespace': 'Operations', 'project': 'o/game', 'title': f'Unrelated deployment {i}', 'body': 'Nginx.'})
+    prompt = agent._first_prompt('Fix boat camera readability', 'o/game')
+    assert 'horizon must remain visible' in prompt
+    assert 'Obsolete camera advice' not in prompt
+    assert 'Unrelated deployment' not in prompt
+    report = {'outcome': 'completed', 'tests': [{'command': 'npm test', 'exit': 0}],
+              'quality': {'delivery': 'unverified', 'summary': 'browser unavailable'}}
+    assert k.record_run({'id': 42, 'repo': 'o/game'}, 1, report) is None
+    report['quality'] = {'delivery': 'verified', 'summary': 'Gameplay readable; p95 19ms in SwiftShader, emulation only'}
+    record = k.record_run({'id': 42, 'repo': 'o/game'}, 2, report)
+    assert 'p95 19ms' in record['body']
+    assert 'p95 19ms' not in agent._first_prompt('Fix boat camera', 'o/private-other')
+
+
+def test_feedback_is_scoped_searchable_and_never_promoted_to_fact(rig):
+    k = Knowledge(rig().db)
+    ticket = {"id": 71, "revision": 2, "repo": "o/game", "title": "Boat camera"}
+    k.record_feedback(ticket, "Boat camera shake is uncomfortable")
+    k.record_feedback(ticket, "Boat camera shake is uncomfortable")
+    records = k.search("uncomfortable", project="o/game")
+    assert len(records) == 1 and records[0]["status"] == "proposed"
+    assert k.search("uncomfortable", project="o/other") == []

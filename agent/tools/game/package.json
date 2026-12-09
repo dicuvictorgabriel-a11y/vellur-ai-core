@@ -1,0 +1,14 @@
+{
+  "name": "nova-game-diagnostics",
+  "private": true,
+  "version": "1.0.0",
+  "dependencies": {
+    "@gltf-transform/cli": "4.5.1",
+    "spectorjs": "0.9.33"
+  },
+  "overrides": {
+    "@donmccurdy/caporal": {
+      "glob": "15.0.3"
+    }
+  }
+}
