@@ -987,6 +987,7 @@ class AgentManager:
             verdict["fingerprints"] = facts.get("fingerprints") or {}
             vps = (facts.get("browser") or {}).get("viewports") or []
             verdict["shots"] = [v[k] for k in ("screenshot", "entry_screenshot") for v in vps if v.get(k)]
+            verdict["shots"] += [item["screenshot"] for v in vps for item in v.get("inventory") or [] if item.get("screenshot")]
         verdict.update(run=run, at=time.time())
         if xbox and facts is not None:
             try:

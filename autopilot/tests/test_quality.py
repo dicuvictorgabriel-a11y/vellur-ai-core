@@ -412,3 +412,32 @@ def test_real_browser_sees_webgl2_pixels_and_an_empty_canvas(rn, tmp_path):
     ok = qa.judge(c, claims, facts(browser=drawn, cites=cites, changed=["index.html"]), "COMPLETE")
     assert ok["delivery"] == "verified", (ok["failed"], ok["checks"])
     assert qa.judge(c, claims, facts(browser=empty, cites=cites, changed=["index.html"]), "COMPLETE")["delivery"] == "failed"
+
+
+def test_lighting_transition_coverage_and_unavailable_samples():
+    op = {'visual_states': True}
+    data = browser()
+    data['profile'] = 'game'
+    for v in data['viewports']:
+        v['gameplay'] = {'status': 'passed', 'visual': {'status': 'passed'}}
+    def judged():
+        return qa.judge(qa.build_checklist('Build a browser game'), {}, facts(browser=data), 'COMPLETE', operability=op)
+    assert 'gameplay_states' in judged()['failed']
+    for v in data['viewports']:
+        v['inventory'] = [{'viewport': v['name'], 'name': name, 'ok': True, 'why': 'measured',
+                           'visual': {'status': 'passed'}} for name in ['night', 'storm']]
+    assert 'gameplay_states' not in judged()['failed']
+    data['viewports'][0]['inventory'][0].update(ok=False, unavailable=True, why='capture unavailable')
+    checks = {c['id']: c for c in judged()['checks']}
+    assert checks['inventory']['status'] == 'unavailable'
+
+
+def test_browser_evidence_is_invalidated_by_a_verifier_update(rn, tmp_path, monkeypatch):
+    task = make_task(rn, tmp_path, {"index.html": "<canvas></canvas>"})
+    checker = tmp_path / "checker.js"
+    checker.write_text("version one")
+    monkeypatch.setattr(rn, "BROWSER_CHECK", str(checker))
+    first = rn.browser_fingerprint(task["dir"] + "/repo", {})
+    assert rn.browser_fingerprint(task["dir"] + "/repo", {}) == first
+    checker.write_text("version two with gameplay rotation checks")
+    assert rn.browser_fingerprint(task["dir"] + "/repo", {}) != first

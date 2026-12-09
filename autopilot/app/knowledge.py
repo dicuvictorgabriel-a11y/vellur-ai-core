@@ -262,6 +262,26 @@ def dumps(rows: list) -> str:
 # Records shipped with the recovery release (2026-11-16). Verified facts are "implemented"; the incident's root cause is
 # "proposed" until the server's logs confirm it (docs/RECOVERY.md lists the commands).
 RELEASE_RECORDS = [
+    ("release:blackwater-2026-12-09:coverage", {
+        "namespace": "Known Issues", "status": "implemented", "title": "Gameplay QA must cover rotation and changing light",
+        "tags": "gameplay,landscape,weather,night,benchmark", "paths": "docs/BLACKWATER-AUDIT.md",
+        "body": "BLACKWATER audit: the old rotation check measured the canvas and form state, not whether touch targets "
+                "survived rotation. Initial gameplay screenshots did not cover later night/weather. Regression fixtures now "
+                "exercise hidden landscape controls and a readable-day/crushed-night transition. Use existing .nova/controls.json "
+                "with expect.gameplay_visible for representative transitions; independent NOVA captures are the evidence. "
+                "Mark movement/action targets and the look surface for simultaneous touch tests. A missing measurement is "
+                "not verified functionality. Camera direction must match the actual world basis, not an arbitrary yaw sign."}),
+    ("release:blackwater-2026-12-09:presentation", {
+        "namespace": "Known Issues", "status": "proposed", "title": "Game presentation benchmark: coherence before feature count",
+        "tags": "gameplay,lighting,materials,water,composition,benchmark", "paths": "docs/BLACKWATER-AUDIT.md",
+        "body": "Owner BLACKWATER comparison (subjective, not a measured score): NOVA showed creative weather/story ideas "
+                "and low cost but less visual cohesion. Source/render audit found a stronger value hierarchy, near/mid/far "
+                "detail, shared palette, camera framing and shader output pipeline in the reference. Its camera sign was "
+                "also reported inverted; do not copy it. Inspect one representative gameplay view before multiplying content. "
+                "Three.js custom shaders authored in linear space need the matching tone-mapping/output conversion; "
+                "verify this per engine/version. Read nova-game-visual/references/rendering-review.md. "
+                "This observation does not establish that DeepSeek needs replacement or that a style fits other projects."}),
+
     ("release:3d-studio-handover-2026-11-16", {
         "namespace": "Architecture", "status": "implemented", "title": "3D Studio: read the handover before UI work",
         "tags": "3d,studio,ui,handover", "paths": "docs/agent-handover/3d-studio-ui.md, autopilot/app/static/3d/, autopilot/app/studio3d.py",

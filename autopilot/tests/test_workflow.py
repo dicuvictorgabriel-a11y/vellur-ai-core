@@ -405,3 +405,10 @@ def test_capability_discovery_reads_folded_skill_metadata(tmp_path):
                             env={**os.environ, "NOVA_SHARE": str(tmp_path)}, capture_output=True, text=True, check=True)
     assert json.loads(result.stdout)["count"] == 1
     assert "Private reference body" not in result.stdout
+
+
+def test_dynamic_gameplay_requires_lighting_transition_evidence():
+    for text in ['Build a browser game with weather and day-night progression.', 'Fix storm visibility in the racing game.']:
+        assert wf.classify(req(text))['operability']['visual_states']
+    assert not wf.classify(req('Build a browser chess game.'))['operability'].get('visual_states')
+    assert not (wf.classify(req('Deploy the weather API.', 'infrastructure'))['operability'] or {}).get('visual_states')
