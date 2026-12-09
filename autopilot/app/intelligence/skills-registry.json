@@ -5,12 +5,7 @@
     {
       "id": "verification-before-completion",
       "category": "verification",
-      "source": {
-        "repo": "https://github.com/obra/superpowers",
-        "path": "skills/verification-before-completion",
-        "revision": "22f0b46",
-        "license": "MIT"
-      },
+      "source": {"repo": "https://github.com/obra/superpowers", "path": "skills/verification-before-completion", "revision": "22f0b46", "license": "MIT"},
       "integration": "direct reuse (vendored unchanged)",
       "listing_chars": 225,
       "activation": "every code-changing task",
@@ -20,12 +15,7 @@
     {
       "id": "systematic-debugging",
       "category": "debugging",
-      "source": {
-        "repo": "https://github.com/obra/superpowers",
-        "path": "skills/systematic-debugging",
-        "revision": "22f0b46",
-        "license": "MIT"
-      },
+      "source": {"repo": "https://github.com/obra/superpowers", "path": "skills/systematic-debugging", "revision": "22f0b46", "license": "MIT"},
       "integration": "direct reuse (vendored unchanged)",
       "listing_chars": 91,
       "activation": "bug fixes, failing tests, infrastructure problems",
@@ -35,12 +25,7 @@
     {
       "id": "test-driven-development",
       "category": "testing",
-      "source": {
-        "repo": "https://github.com/obra/superpowers",
-        "path": "skills/test-driven-development",
-        "revision": "22f0b46",
-        "license": "MIT"
-      },
+      "source": {"repo": "https://github.com/obra/superpowers", "path": "skills/test-driven-development", "revision": "22f0b46", "license": "MIT"},
       "integration": "direct reuse (vendored unchanged)",
       "listing_chars": 79,
       "activation": "bug fixes and features in projects that have a test runner",
@@ -50,12 +35,7 @@
     {
       "id": "writing-plans",
       "category": "planning",
-      "source": {
-        "repo": "https://github.com/obra/superpowers",
-        "path": "skills/writing-plans",
-        "revision": "22f0b46",
-        "license": "MIT"
-      },
+      "source": {"repo": "https://github.com/obra/superpowers", "path": "skills/writing-plans", "revision": "22f0b46", "license": "MIT"},
       "integration": "reuse with NOVA run rules (plan file .nova/plan.md, executed inline, no subagents)",
       "listing_chars": 84,
       "activation": "large tasks only (new applications, large features)",
@@ -65,11 +45,7 @@
     {
       "id": "nova-design",
       "category": "design",
-      "source": {
-        "repo": "this repository",
-        "path": "agent/skills/nova-design",
-        "license": "same as NOVA"
-      },
+      "source": {"repo": "this repository", "path": "agent/skills/nova-design", "license": "same as NOVA"},
       "integration": "NOVA skill (short synthesis of the sources below)",
       "listing_chars": 262,
       "activation": "every task that changes a visual interface",
@@ -79,11 +55,7 @@
     {
       "id": "nova-operability",
       "category": "operability",
-      "source": {
-        "repo": "this repository",
-        "path": "agent/skills/nova-operability",
-        "license": "same as NOVA"
-      },
+      "source": {"repo": "this repository", "path": "agent/skills/nova-operability", "license": "same as NOVA"},
       "integration": "NOVA skill (rules from WCAG 2.2, WAI-ARIA APG, web.dev Learn Design, Playwright emulation docs)",
       "listing_chars": 233,
       "activation": "every task that changes a visual interface",
@@ -93,11 +65,7 @@
     {
       "id": "nova-xbox-game",
       "category": "game development",
-      "source": {
-        "repo": "this repository",
-        "path": "agent/skills/nova-xbox-game",
-        "license": "same as NOVA"
-      },
+      "source": {"repo": "this repository", "path": "agent/skills/nova-xbox-game", "license": "same as NOVA"},
       "integration": "NOVA skill (rules from the Xbox UWP docs: TV safe area, controller-first navigation, app vs game resources; the NOVA Xbox kit API)",
       "listing_chars": 230,
       "activation": "native Xbox game requests (workflow class xbox_game)",
@@ -107,11 +75,7 @@
     {
       "id": "nova-gamecraft",
       "category": "game development",
-      "source": {
-        "repo": "this repository",
-        "path": "agent/skills/nova-gamecraft",
-        "license": "same as NOVA"
-      },
+      "source": {"repo": "this repository", "path": "agent/skills/nova-gamecraft", "license": "same as NOVA"},
       "integration": "NOVA skill: order of work, CC0 asset import (nova-assets), Godot 3.6 gameplay library extracted from the NEXUS reference game, playtest scenario template",
       "listing_chars": 240,
       "activation": "native Xbox game requests (workflow class xbox_game), next to nova-xbox-game",
@@ -121,11 +85,7 @@
     {
       "id": "nova-unity-game",
       "category": "game development",
-      "source": {
-        "repo": "this repository",
-        "path": "agent/skills/nova-unity-game",
-        "license": "same as NOVA"
-      },
+      "source": {"repo": "this repository", "path": "agent/skills/nova-unity-game", "license": "same as NOVA"},
       "integration": "NOVA skill: Unity 6.3 LTS Xbox games with nova-unity (init/adopt/check), code-built worlds, Input System, NovaProbe state, tests that game-ci runs; Unity itself runs only in the project's GitHub Actions",
       "listing_chars": 240,
       "activation": "native Xbox game requests (class xbox_game) whose text names Unity (workflow.json contextual_skills)",
@@ -135,11 +95,7 @@
     {
       "id": "nova-unity-playtest",
       "category": "game development",
-      "source": {
-        "repo": "this repository",
-        "path": "agent/skills/nova-unity-playtest",
-        "license": "same as NOVA"
-      },
+      "source": {"repo": "this repository", "path": "agent/skills/nova-unity-playtest", "license": "same as NOVA"},
       "integration": "NOVA skill: PlayMode playtests in the owner's real Unity Editor through the relay (`nova-director playtest`): NovaBot virtual Xbox controller, NovaPlaytest captures with image metrics, NovaMetrics feel/physics numbers, nova-game.json targets; vision review of captures is advisory",
       "listing_chars": 418,
       "activation": "Unity Xbox game requests (class xbox_game naming Unity, or any Game Studio request) (workflow.json contextual_skills)",
@@ -149,11 +105,7 @@
     {
       "id": "nova-unity-ragdoll",
       "category": "game development",
-      "source": {
-        "repo": "this repository",
-        "path": "agent/skills/nova-unity-ragdoll",
-        "license": "same as NOVA"
-      },
+      "source": {"repo": "this repository", "path": "agent/skills/nova-unity-ragdoll", "license": "same as NOVA"},
       "integration": "NOVA skill: active ragdoll characters in Unity 6 (two rigs, ConfigurableJoint slerp drives following an animated pose, balance torque, knockdown/get-up states, stability rules) with playtest metrics",
       "listing_chars": 282,
       "activation": "Unity game requests about physics characters, ragdolls, knockdown or balance (contextual_skills with requires: Unity)",
@@ -163,11 +115,7 @@
     {
       "id": "nova-unity-combat",
       "category": "game development",
-      "source": {
-        "repo": "this repository",
-        "path": "agent/skills/nova-unity-combat",
-        "license": "same as NOVA"
-      },
+      "source": {"repo": "this repository", "path": "agent/skills/nova-unity-combat", "license": "same as NOVA"},
       "integration": "NOVA skill: Unity melee/weapon feel (attack data, active-frame hit detection, local hit-stop, impulses, Cinemachine Impulse, gamepad rumble with reset, layered hit audio) measured by playtests",
       "listing_chars": 308,
       "activation": "Unity game requests about combat, melee, weapons or impacts (contextual_skills with requires: Unity)",
@@ -177,11 +125,7 @@
     {
       "id": "nova-unity-sandbox",
       "category": "game development",
-      "source": {
-        "repo": "this repository",
-        "path": "agent/skills/nova-unity-sandbox",
-        "license": "same as NOVA"
-      },
+      "source": {"repo": "this repository", "path": "agent/skills/nova-unity-sandbox", "license": "same as NOVA"},
       "integration": "NOVA skill: Unity sandbox systems (joint-based grab/throw, pooled fracture, NavMesh + C# state-machine NPCs, spawn menu, slow motion with fixedDeltaTime) with budgets and stress playtests",
       "listing_chars": 269,
       "activation": "Unity game requests about sandbox play, grabbing, destruction, NPCs, spawning or slow motion (contextual_skills with requires: Unity)",
@@ -191,11 +135,7 @@
     {
       "id": "nova-unity-look",
       "category": "game development",
-      "source": {
-        "repo": "this repository",
-        "path": "agent/skills/nova-unity-look",
-        "license": "same as NOVA"
-      },
+      "source": {"repo": "this repository", "path": "agent/skills/nova-unity-look", "license": "same as NOVA"},
       "integration": "NOVA skill: premium presentation for Unity games on a TV (DESIGN.md art direction, light, PBR materials, URP Volumes from code when the project already uses URP, Cinemachine framing, audio mix) checked with capture metrics",
       "listing_chars": 288,
       "activation": "Unity game requests about graphics, lighting, polish, camera or a premium look (contextual_skills with requires: Unity)",
@@ -205,11 +145,7 @@
     {
       "id": "nova-game-feel",
       "category": "game development",
-      "source": {
-        "repo": "this repository",
-        "path": "agent/skills/nova-game-feel",
-        "license": "same as NOVA"
-      },
+      "source": {"repo": "this repository", "path": "agent/skills/nova-game-feel", "license": "same as NOVA"},
       "integration": "NOVA skill: runtime integrity before polish, controller feel, restrained damage feedback and event-driven measured audio for Godot 3.6 games; library extracted from NEXUS 0.4 (fps_motor.gd, audio.gd, integrity_monitor.gd) and a soak playtest template",
       "listing_chars": 260,
       "activation": "native Xbox game requests (class xbox_game) whose text mentions movement, cameras, combat, vehicles or sound and does not name Unity (workflow.json contextual_skills, unless: Unity)",
@@ -219,12 +155,7 @@
     {
       "id": "frontend-design",
       "category": "design",
-      "source": {
-        "repo": "https://github.com/anthropics/skills",
-        "path": "skills/frontend-design",
-        "revision": "6e83444",
-        "license": "Apache-2.0"
-      },
+      "source": {"repo": "https://github.com/anthropics/skills", "path": "skills/frontend-design", "revision": "6e83444", "license": "Apache-2.0"},
       "integration": "direct reuse (vendored unchanged)",
       "listing_chars": 204,
       "activation": "new visual products and redesigns (not small UI changes)",
@@ -234,12 +165,7 @@
     {
       "id": "ui-ux-pro-max",
       "category": "design-knowledge",
-      "source": {
-        "repo": "https://github.com/nextlevelbuilder/ui-ux-pro-max-skill",
-        "path": ".claude/skills/ui-ux-pro-max",
-        "revision": "b37ebc7",
-        "license": "MIT"
-      },
+      "source": {"repo": "https://github.com/nextlevelbuilder/ui-ux-pro-max-skill", "path": ".claude/skills/ui-ux-pro-max", "revision": "b37ebc7", "license": "MIT"},
       "integration": "direct reuse (vendored; local CSV database + BM25 search script, Python stdlib only)",
       "listing_chars": 497,
       "activation": "new visual products and redesigns; targeted --domain queries for specific UX questions",
@@ -249,11 +175,7 @@
     {
       "id": "playwright-cli",
       "category": "browser",
-      "source": {
-        "repo": "https://github.com/microsoft/playwright-cli",
-        "package": "@playwright/cli@0.1.25",
-        "license": "Apache-2.0"
-      },
+      "source": {"repo": "https://github.com/microsoft/playwright-cli", "package": "@playwright/cli@0.1.25", "license": "Apache-2.0"},
       "integration": "direct reuse (installed by the CLI at image build)",
       "listing_chars": 83,
       "activation": "every visual task",
@@ -278,36 +200,17 @@
   "tools": [
     {
       "id": "impeccable-detect",
-      "source": {
-        "repo": "https://github.com/pbakaus/impeccable",
-        "package": "impeccable@4.13.2 (+ @impeccable/cli-linux-x64 engine)",
-        "license": "Apache-2.0"
-      },
+      "source": {"repo": "https://github.com/pbakaus/impeccable", "package": "impeccable@4.13.2 (+ @impeccable/cli-linux-x64 engine)", "license": "Apache-2.0"},
       "integration": "direct reuse: deterministic detector run by NOVA's quality gate and available to the agent as `impeccable detect --json`",
       "model_calls": 0,
       "notes": "Telemetry disabled with DO_NOT_TRACK=1 and IMPECCABLE_NO_TELEMETRY=1. The full Impeccable skill is not auto-loaded: its interview/subagent flow conflicts with unattended runs."
     }
   ],
   "rejected": [
-    {
-      "id": "using-superpowers",
-      "reason": "bootstrap that forces skill invocation on every message ('1% chance → must invoke'): costs a skill load per turn; NOVA selects skills per task instead"
-    },
-    {
-      "id": "brainstorming",
-      "reason": "asks the human one question at a time; NOVA has no human in the loop during a run. Replaced by the deterministic checklist + written assumptions"
-    },
-    {
-      "id": "subagent-driven-development / dispatching-parallel-agents",
-      "reason": "multiplies model calls; NOVA runs one session"
-    },
-    {
-      "id": "impeccable (full skill)",
-      "reason": "interview, decision page and subagents by design (AUTONOMY_DIRECTIVE_CHECK); its detector and craft floor are reused instead"
-    },
-    {
-      "id": "OpenSpec CLI",
-      "reason": "a second change-tracking system next to Service Desk tickets; methodology reused (persistent PRODUCT.md/DESIGN.md/AGENTS.md)"
-    }
+    {"id": "using-superpowers", "reason": "bootstrap that forces skill invocation on every message ('1% chance → must invoke'): costs a skill load per turn; NOVA selects skills per task instead"},
+    {"id": "brainstorming", "reason": "asks the human one question at a time; NOVA has no human in the loop during a run. Replaced by the deterministic checklist + written assumptions"},
+    {"id": "subagent-driven-development / dispatching-parallel-agents", "reason": "multiplies model calls; NOVA runs one session"},
+    {"id": "impeccable (full skill)", "reason": "interview, decision page and subagents by design (AUTONOMY_DIRECTIVE_CHECK); its detector and craft floor are reused instead"},
+    {"id": "OpenSpec CLI", "reason": "a second change-tracking system next to Service Desk tickets; methodology reused (persistent PRODUCT.md/DESIGN.md/AGENTS.md)"}
   ]
 }
