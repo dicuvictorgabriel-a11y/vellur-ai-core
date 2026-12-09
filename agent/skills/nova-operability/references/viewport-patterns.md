@@ -63,7 +63,8 @@ ro.observe(canvas);
 ## Camera direction, independent inputs, and never-stuck pointers
 
 A skeleton that NOVA's `input_integrity` check rewards: look and movement are separate, every pointer is tracked by
-id, direction comes from the delta (so right then left undoes), and nothing stays stuck after release/cancel.
+id, and nothing stays stuck after release/cancel. The example uses a particular engine sign; validate the real view
+against an independent world landmark. Opposite drags cancelling does not prove direction.
 
 ```js
 const view = { yaw: 0, pitch: 0, sensitivity: 0.0035 };
@@ -97,13 +98,17 @@ addEventListener('keyup', () => { move.x = move.z = 0; });
 
 // Readback for NOVA's direction + simultaneous-input probes. Display-space sign: right drag => yaw up, up drag =>
 // pitch up. This app stores yaw the other way, so the probe negates it; otherwise NOVA would see "inverted".
-window.novaProbe = () => ({ yaw: -view.yaw, pitch: view.pitch, x: move.x, z: move.z,
+window.novaProbe = () => ({ yaw: -view.yaw, pitch: view.pitch, x: player.position.x, z: player.position.z,
                             action: actions, caps: ['look', 'move', 'action'] });
 ```
 
 Adaptive quality: measure the last frames and lower `renderer.setPixelRatio` (≤ 2 → 1.5 → 1) or disable shadows when
 the frame time is consistently above ~28 ms; raise it again when it recovers. Keep the loop on `requestAnimationFrame`
 and clamp `dt` (e.g. `Math.min(dt, 0.05)`) so a stalled tab cannot teleport the camera.
+
+For gameplay, keep the right swipe zone separate from the movement stick, actions and vehicle pedals.
+Use the [mobile control adapter](mobile-controls.mjs) with the actual engine motion; expose world position, never
+raw stick readings, in `novaProbe()`.
 
 ## Export, save, reset
 

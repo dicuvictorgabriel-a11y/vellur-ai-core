@@ -721,7 +721,12 @@ class Session {
                   vertical: 'not run', settle: 'not run', cancel: 'not run', after_pinch: 'not run' };
     if (!ws || ws.unoccluded < 0.02 || !this.vp.mobile) return res;
     if (!ws.point) return res;
-    const [cx, cy] = ws.point;
+    const zone = this.page.locator('[data-nova-look]:visible').first();
+    const look = await zone.count() ? await zone.boundingBox({ timeout: 500 }).catch(() => null) : null;
+    const [cx, cy] = look ? [
+      Math.round((Math.max(0, look.x) + Math.min(this.vp.width, look.x + look.width)) / 2),
+      Math.round((Math.max(0, look.y) + Math.min(this.vp.height, look.y + look.height)) / 2),
+    ] : ws.point;
     let cdp;
     try { cdp = await this.ctx.newCDPSession(this.page); } catch (e) { res.drag = res.pinch = 'unavailable (not Chromium)'; return res; }
     // Gestures are judged on the canvas alone (overlays hidden), so a HUD or a half-open panel cannot dilute the change.

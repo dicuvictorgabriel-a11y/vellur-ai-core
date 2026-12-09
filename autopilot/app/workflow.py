@@ -30,6 +30,11 @@ TYPE_LABELS = {
 GENERIC_TYPES = {"development", "feature", "general", "design"}     # decided by the text, not the type
 VISUAL_TYPES = {"design", "creative", "3d"}
 NON_VISUAL_CLASSES = {"research", "analysis", "xbox_game"}   # xbox: native, no web page to check
+GAMEPLAY = re.compile(r"\b(?:games?|gameplay|platformer|racing|shooter|joc(?:uri)?|FPS|TPS)\b", re.I)
+GAME_CONTROLS = re.compile(
+    r"\b(?:on[- ]foot|third[- ]person|first[- ]person|camera joystick|camera swipe|boat steering|"
+    r"vehicle steering|reverse steering|mobile controls|control(?:e|uri) mobile)\b", re.I)
+GAME_MOTION = re.compile(r"\b(?:movement|camera|steering|drive|driving|vehicles?|boats?|joystick|swipe)\b", re.I)
 TYPE_LINE = re.compile(r"^\s*Request NOVA-\d+ · ([^.\n]+)\.", re.M)
 
 
@@ -95,6 +100,12 @@ def classify(prompt: str, criteria: int = 0, design: bool = True, ttype: Optiona
                   (ttype in VISUAL_TYPES or chosen.get("visual") or qa.NEEDS["browser"].search(text)))
     full = visual and (chosen["id"] in ("new_app", "redesign", "visual_3d") or large)
     skills = list(chosen["skills"]) + contextual_skills(text, chosen["id"])
+    gameplay = chosen["id"] not in {"infrastructure", "research", "analysis"} and bool(
+        GAME_CONTROLS.search(text) or GAMEPLAY.search(text)
+    ) and (chosen["id"] != "xbox_game" or bool(re.search(r"\b(?:mobile|touch|phone|telefon)\b", text, re.I)))
+    if gameplay:
+        skills.append("nova-operability")
+    gameplay_motion = gameplay and bool(GAME_CONTROLS.search(text) or GAME_MOTION.search(text))
     stages = set(chosen["stages"])
     mods = wf["modifiers"]
     if large and chosen["id"] not in NON_VISUAL_CLASSES:
@@ -110,11 +121,16 @@ def classify(prompt: str, criteria: int = 0, design: bool = True, ttype: Optiona
     if not visual:
         stages.discard("design")
         conditional.pop("design", None)
+    op = operability(chosen["id"], low, visual, full)
+    if gameplay_motion and op and op["viewport"]:
+        op["touch"] = True
     return {"class": chosen["id"], "title": chosen["title"], "reason": reason, "ticket_type": ttype,
             "visual": visual, "scope": ("full" if full else "small") if visual else "", "large": large,
             "stages": [s for s in STAGE_ORDER if s in stages], "conditional": conditional,
             "skills": list(dict.fromkeys(skills)), "guidance": chosen["guidance"],
-            "operability": operability(chosen["id"], low, visual, full),
+            "gameplay_controls": gameplay,
+            "gameplay_motion": gameplay_motion,
+            "operability": op,
             "presentation": presentation(chosen["id"], skills, low)}
 
 
@@ -162,16 +178,20 @@ def operability(cls: str, low: str, visual: bool, full: bool) -> Optional[dict]:
 
 def operability_criteria(w: dict) -> list[dict]:
     """Acceptance criteria NOVA adds by itself to significant new visual applications (mandatory, owner-visible)."""
+    gameplay_test = "xbox_tests" if w.get("class") == "xbox_game" else "tests"
+    mobile = [{"text": "Apply the mobile gameplay control standard to the affected controls. "
+                       "Run focused tests for signed world movement, concurrent inputs and pointer recovery.",
+               "needs": ["input_integrity", gameplay_test]}] if w.get("gameplay_motion") else []
     if w.get("class") == "xbox_game":    # console games: menus must work with the controller alone (2026-12-05)
         out = [dict(c) for c in load().get("xbox_criteria", [])]
         if w.get("presentation"):        # Unity games are never delivered as a greybox (2026-12-07)
             out += [dict(c, source="presentation") for c in load()["unity_presentation"]["criteria"]]
-        return out
+        return out + mobile
     op = w.get("operability")
     if not op or w.get("scope") != "full" or w.get("class") not in ("new_app", "visual_3d", "redesign"):
-        return []
+        return mobile
     data = load()["operability"]
-    return [dict(c) for c in data["criteria"] + (data["viewport_criteria"] if op.get("viewport") else [])]
+    return [dict(c) for c in data["criteria"] + (data["viewport_criteria"] if op.get("viewport") else [])] + mobile
 
 
 RUN_RULES = ("Run rules: nobody answers questions during the run — where a skill says to ask your human partner, the "
@@ -192,6 +212,10 @@ def prompt_section(w: dict) -> str:
     if w["skills"]:
         lines.append("Skills chosen for this task (load each with the skill tool when you reach its step): " +
                      ", ".join(f"`{s}`" for s in w["skills"]) + ".")
+    if w.get("gameplay_controls"):
+        lines.append("Mobile gameplay is a default: apply the Mobile gameplay section of `nova-operability` "
+                     "where movement or vehicles exist. Exercise actual world directions, stationary swipe look, "
+                     "simultaneous inputs and pointer recovery with the project's existing tests and NOVA preview.")
     if w["visual"]:
         lines.append("Design: follow the project's DESIGN.md if it exists; "
                      + ("for new work or a redesign write PRODUCT.md and DESIGN.md first (see `nova-design`). "
