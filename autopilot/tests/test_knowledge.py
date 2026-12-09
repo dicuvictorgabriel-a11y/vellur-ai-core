@@ -112,3 +112,14 @@ def test_feedback_is_scoped_searchable_and_never_promoted_to_fact(rig):
     records = k.search("uncomfortable", project="o/game")
     assert len(records) == 1 and records[0]["status"] == "proposed"
     assert k.search("uncomfortable", project="o/other") == []
+
+
+def test_benchmark_lessons_seed_once_without_overwriting_owner_feedback(rig):
+    from app.knowledge import RELEASE_RECORDS
+    k = Knowledge(rig().db)
+    source, record = next((s, r) for s, r in RELEASE_RECORDS if s.endswith("blackwater-2026-12-09:presentation"))
+    k.ensure(source, record)
+    entry = k.search("coherence")[0]
+    k.update(entry["id"], {"body": "Owner reviewed the game: preserve its weather storytelling."}, entry["version"])
+    k.ensure(source, record)
+    assert k.get(entry["id"])["body"].startswith("Owner reviewed")

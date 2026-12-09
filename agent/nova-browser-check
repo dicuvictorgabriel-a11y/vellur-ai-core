@@ -81,7 +81,7 @@ const CONTROL_SEL = 'button, [role=button], [role=tab], [role=menuitem], [role=m
 const DANGER_RX = /\b(delete|remove|erase|wipe|destroy|drop|clear all|reset (all|account|everything|data)|log ?out|sign ?out|pay|buy|purchase|checkout|place order|order now|subscribe|unsubscribe|donate|send|publish|deploy|deactivate|close account|transfer)\b/i;
 const EXPORT_RX = /\b(export|download|save (as|image|png|jpe?g|file|snapshot)|snapshot|screenshot)\b/i;
 const TOGGLE_RX = /\b(hide|show|collapse|expand|toggle|close|open|panel|inspector|hud|sidebar|drawer|sheet|menu|more|settings|controls|tools|layers|properties|options)\b|[×✕☰⋮⋯]/i;
-const START_GAME = /^(?:(?:start|play|begin)(?: (?:the )?(?:game|mission|run))?|play now|new game|jouer|joc nou|începe(?: jocul)?)$/i;
+const START_GAME = /^(?:(?:start|play|begin)\b.{0,70}|play now|new game|jouer|joc nou|începe(?: jocul)?)$/i;
 
 // Decode a PNG inside a blank page (no extra npm dependency): visual information, a colour histogram and a coarse
 // luminance grid (to tell "something moved" from "colours changed").
@@ -372,7 +372,9 @@ class Session {
       if (label && !DANGER_RX.test(label)) return marked;
     }
     const buttons = this.page.getByRole('button', { name: START_GAME });
-    return await buttons.count() === 1 && await buttons.first().isVisible() ? buttons.first() : null;
+    if (await buttons.count() !== 1 || !await buttons.first().isVisible()) return null;
+    const label = await buttons.first().ariaSnapshot({ timeout: 500 }).catch(() => '');
+    return !label || DANGER_RX.test(label) ? null : buttons.first();
   }
 
   async enterGameplay() {
@@ -482,6 +484,8 @@ class Session {
       if (!v || typeof v !== 'object') return { error: 'novaProbe() did not return an object' };
       const n = (x) => (typeof x === 'number' && isFinite(x) ? Math.round(x * 1000) / 1000 : null);
       return { yaw: n(v.yaw), pitch: n(v.pitch), x: n(v.x), z: n(v.z), action: n(v.action),
+               forwardX: n(v.forwardX), forwardY: n(v.forwardY), forwardZ: n(v.forwardZ),
+               rightX: n(v.rightX), rightZ: n(v.rightZ),
                caps: Array.isArray(v.caps) ? v.caps.map(String).slice(0, 12) : [] };
     }).catch(() => null);
   }
@@ -516,7 +520,9 @@ class Session {
     if (!p0) return res;
     if (p0.error) { res.probe = 'error: ' + p0.error; return res; }
     res.probe = 'present';
-    const box = await this.wsBox();
+    const lookTarget = this.page.locator('[data-nova-look]:visible').first();
+    const designated = await lookTarget.count() ? await lookTarget.boundingBox() : null;
+    const box = designated || await this.wsBox();
     if (!box) { res.direction = 'no workspace'; return res; }
     await this.page.evaluate(() => { const a = document.activeElement; if (a && a.blur) a.blur(); }).catch(() => {});
     const cx = Math.round(box.x + box.width / 2), cy = Math.round(box.y + box.height / 2);
@@ -541,6 +547,12 @@ class Session {
       else if (dL >= 0) res.direction = `asymmetric: dragging left did not turn back (yaw ${Math.round(dL * 10) / 10}°)`;
       else if (res.sensitivity < 0.5 || res.sensitivity > 120) res.direction = `out of range: ${res.sensitivity}°/100px`;
       else res.direction = 'ok';
+    }
+
+    // Cross-check display-space angles against the camera's actual world basis when supplied.
+    if ([h0?.forwardX, h0?.forwardZ, h0?.rightX, h0?.rightZ, h1?.forwardX, h1?.forwardZ].every(Number.isFinite)) {
+      res.world_right = (h1.forwardX - h0.forwardX) * h0.rightX + (h1.forwardZ - h0.forwardZ) * h0.rightZ;
+      if (res.world_right < -0.01) res.direction = 'inverted: the actual camera forward vector turned toward world-left';
     }
 
     // 2. Vertical direction (informational without a pitch; wrong when inverted).
@@ -897,6 +909,67 @@ class Session {
     return res;
   }
 
+  async mobileGameplay() {
+    const before = await this.probeState();
+    const zones = [];
+    for (const selector of ['[data-nova-input="move"]', '[data-nova-look]', '[data-nova-input="action"]']) {
+      const el = this.page.locator(selector + ':visible').first();
+      if (selector.includes('action') && await el.count() && await el.isDisabled())
+        return { status: 'missing', reason: 'choose an available gameplay action for the simultaneous-input scenario; this action is disabled in the current state' };
+      const box = await el.count() ? await el.boundingBox() : null;
+      if (!box) return { status: 'missing', reason: 'mark move, look and action touch targets to measure simultaneous gameplay input' };
+      zones.push({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
+    }
+    if (!before || [before.x, before.z, before.yaw, before.action].some(x => !Number.isFinite(x)))
+      return { status: 'missing', reason: 'novaProbe needs x, z, yaw and action to measure touch outcomes' };
+    let cdp;
+    try {
+      cdp = await this.ctx.newCDPSession(this.page);
+      const points = zones.map((p, i) => ({ id: i + 1, ...p }));
+      await cdp.send('Input.dispatchTouchEvent', {type: 'touchStart', touchPoints: points.slice(0, 2)});
+      points[0].y -= 25;
+      points[1].x += 35;
+      await cdp.send('Input.dispatchTouchEvent', {type: 'touchMove', touchPoints: points.slice(0, 2)});
+      await this.page.waitForTimeout(200);
+      const during = await this.probeState();
+      await cdp.send('Input.dispatchTouchEvent', {type: 'touchStart', touchPoints: points});
+      await cdp.send('Input.dispatchTouchEvent', {type: 'touchEnd', touchPoints: points.slice(0, 2)});
+      await this.page.waitForTimeout(50);
+      const after = await this.probeState();
+      if (!during || !after || [during.x, during.z, during.yaw, after.action].some(x => !Number.isFinite(x)))
+        return { status: 'unavailable', reason: 'input readback disappeared while inputs were held' };
+      const moved = Math.hypot(during.x - before.x, during.z - before.z) > 0.001;
+      let looked = during.yaw - before.yaw > 0.1;
+      if ([before.forwardX, before.forwardZ, before.rightX, before.rightZ, during.forwardX, during.forwardZ].every(Number.isFinite)) {
+        looked = looked && (during.forwardX - before.forwardX) * before.rightX + (during.forwardZ - before.forwardZ) * before.rightZ > 0.01;
+      }
+      const acted = after.action !== before.action;
+      return { status: moved && looked && acted ? 'passed' : 'failed',
+               reason: `simultaneous touch: movement ${moved}, right look ${looked}, action ${acted}` };
+    } catch (e) { return {status: 'unavailable', reason: short(e.message, 180)}; }
+    finally {
+      if (cdp) {
+        await cdp.send('Input.dispatchTouchEvent', {type: 'touchCancel', touchPoints: []}).catch(() => {});
+        await cdp.detach().catch(() => {});
+      }
+    }
+  }
+
+  async rotationControls() {
+    return this.page.evaluate(() => {
+      const selector = 'button,[role="button"],[data-nova-input],[id*="joystick"],[id*="thumbstick"]';
+      return Array.from(document.querySelectorAll(selector)).filter(el => {
+        const r = el.getBoundingClientRect(), style = getComputedStyle(el);
+        if (r.width < 8 || r.height < 8 || style.visibility === 'hidden' || Number(style.opacity) === 0 ||
+            r.right <= 0 || r.bottom <= 0 || r.left >= innerWidth || r.top >= innerHeight) return false;
+        const x = Math.max(0, r.left) + Math.min(r.width, innerWidth - Math.max(0, r.left)) / 2;
+        const y = Math.max(0, r.top) + Math.min(r.height, innerHeight - Math.max(0, r.top)) / 2;
+        const hit = document.elementFromPoint(x, y);
+        return hit === el || el.contains(hit);
+      }).map(el => el.getAttribute('data-nova-input') || el.getAttribute('aria-label') || el.id || el.textContent.trim()).filter(Boolean);
+    });
+  }
+
   async orientation() {
     const res = { steps: [], ok: null, state_kept: null, errors: [] };
     const set = (w, h) => this.page.setViewportSize({ width: w, height: h });   // mobile context: also fires orientationchange
@@ -911,20 +984,32 @@ class Session {
     await this.page.waitForTimeout(250);
     const sig0 = (await this.page.evaluate(pageState).catch(() => ({}))).sig;
     const errs = this.out.page_errors.length;
+    const controls = this.game ? await this.rotationControls() : [];
     for (const [name, w, h, land] of [['landscape', H, W, true], ['portrait', W, H, false]]) {
       await set(w, h);
       await this.page.waitForTimeout(800);
       const ws = await this.workspace();
       const c = await this.canvas(ws).catch(() => null);
       const aspect = ws && ws.backing && ws.backing.h && ws.css.h ? Math.abs(ws.backing.w / ws.backing.h - ws.css.w / ws.css.h) / (ws.css.w / ws.css.h) : null;
-      res.steps.push({ name, viewport: `${w}×${h}`, workspace: ws ? { css: ws.css, backing: ws.backing, unoccluded: ws.unoccluded } : null,
+      const present = this.game ? await this.rotationControls() : [];
+      res.steps.push({ missing_controls: controls.filter(key => !present.includes(key)), name, viewport: `${w}×${h}`, workspace: ws ? { css: ws.css, backing: ws.backing, unoccluded: ws.unoccluded } : null,
                        aspect_error: aspect === null ? null : Math.round(aspect * 1000) / 1000, rendered: c && c.ws ? visible(c.ws) : null });
     }
     res.state_kept = (await this.page.evaluate(pageState).catch(() => ({}))).sig === sig0;
     res.errors = this.out.page_errors.slice(errs, errs + 3);
-    const bad = res.steps.filter((s) => !s.workspace || s.workspace.css.w < 2 || s.workspace.css.h < 2 || s.workspace.unoccluded < 0.2 ||
+    const bad = res.steps.filter((s) => s.missing_controls.length || !s.workspace || s.workspace.css.w < 2 || s.workspace.css.h < 2 || s.workspace.unoccluded < 0.2 ||
                                         (s.aspect_error !== null && s.aspect_error > 0.06) || s.rendered === false);
     res.ok = !bad.length && res.state_kept && !res.errors.length;
+    // Input actions may move the avatar or open a dialogue. Measure rotation preservation first, then play
+    // each orientation from fresh gameplay so QA's own action cannot create a false state-loss failure.
+    if (this.game && this.opts.touch && this.opts.gameplay_inputs) {
+      for (const [i, w, h] of [[0, H, W], [1, W, H]]) {
+        await set(w, h);
+        await this.goto();
+        res.steps[i].input = await this.mobileGameplay();
+      }
+      this.out.mobile_gameplay = res.steps[1].input;
+    }
     res.orientation_event = await this.page.evaluate(() => (screen.orientation || {}).type || '').catch(() => '');
     return res;
   }
@@ -934,7 +1019,7 @@ class Session {
     await this.goto(this.game);
     await this.noise();
     for (const it of items) {
-      const r = { name: short(it.name || 'control', 80), ok: false, why: '', viewport: this.vp.name };
+      const r = { name: short(it.name || 'control', 80), ok: false, why: '', viewport: this.vp.name, visual_state: !!it.expect?.gameplay_visible };
       try {
         if (this.game && it.initial_state) await this.goto(it.initial_state === 'entry');
         const before = await this.state();
@@ -961,6 +1046,20 @@ class Session {
           const want = typeof ex.download === 'string' ? ex.download.toLowerCase() : '';
           const good = files.filter((f) => f.valid && (!want || f.name.toLowerCase().endsWith(want)));
           r.ok = good.length > 0; r.why = r.ok ? `${good[0].name} (${good[0].bytes} bytes, valid)` : (files.length ? files.map((f) => `${f.name}: ${f.why || 'wrong type'}`).join('; ') : 'no file was downloaded');
+        } else if (ex.gameplay_visible) {
+          if (!this.game || await this.gameState() && await this.gameState() !== 'gameplay') {
+            r.unavailable = true; r.why = 'the declared lighting/weather scenario is not in gameplay';
+          } else {
+            await this.workspace();
+            r.visual = await gameplayVisuals(this);
+            r.unavailable = r.visual.status === 'unavailable';
+            r.ok = r.visual.status === 'passed';
+            const file = path.join(this.opts.outdir, `${this.opts.prefix}-${this.vp.name}-scenario-${out.length}.png`);
+            await this.page.screenshot({path: file, timeout: 3000});
+            r.screenshot = path.basename(file);
+            r.why = r.ok ? 'rendered gameplay remains readable' : r.visual.status === 'failed'
+              ? 'two rendered gameplay frames have crushed shadows / severe darkness' : r.visual.reason;
+          }
         } else if (ex.canvas) {
           const after = await this.state();
           r.ok = this.effects(before, after, []).includes('canvas'); r.why = r.ok ? 'the canvas changed' : 'the canvas did not change';
@@ -1045,12 +1144,18 @@ async function gameplayVisuals(s) {
   const sample = async () => {
     if (!clip) return null;
     const png = await s.page.screenshot({ clip, timeout: 3000 }).catch(() => null);
-    return png ? (await pixelStats(s.probe, png, []).catch(() => null))?.page?.luma : null;
+    if (!png) return null;
+    // HUD highlights can conceal a nearly black world in whole-frame percentiles. Inspect the central gameplay
+    // region too, using the same PNG and decoder; preserve the full image for visual judgement.
+    const stats = await pixelStats(s.probe, png, [{x: clip.width * 0.2, y: clip.height * 0.25,
+                                                 width: clip.width * 0.6, height: clip.height * 0.6}]).catch(() => null);
+    return stats ? { ...stats.page.luma, focus: stats.rects[0].luma } : null;
   };
   const l = await sample();
   if (!l) return { status: 'unavailable', reason: 'no gameplay canvas pixels could be sampled' };
   // Only flag severe darkness. Dark artwork with bright cues or a usable luminance range passes.
-  const dark = x => x.p90 <= 30 && x.p50 <= 12 && (x.p90 - x.p10 <= 22 || x.crushed >= 0.6);
+  const crushed = x => x.p90 <= 30 && x.p50 <= 12 && (x.p90 - x.p10 <= 22 || x.crushed >= 0.6);
+  const dark = x => crushed(x) || (x.p50 <= 20 && x.focus && x.focus.p50 <= 20 && x.focus.p90 <= 45);
   if (!dark(l)) return { status: 'passed', luma: l };
   await s.page.waitForTimeout(300);
   const second = await sample();
@@ -1175,6 +1280,10 @@ async function axe(s) {
       }
       await s.close();
       s.out.ms = timing;
+      if (s.game && opts.touch && opts.gameplay_inputs && isPhone && !opts.orientation) {
+        await s.goto();
+        s.out.mobile_gameplay = await s.mobileGameplay();
+      }
       result.viewports.push(s.out);
     }
     await probe.close();

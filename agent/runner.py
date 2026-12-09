@@ -1690,6 +1690,10 @@ def browser_fingerprint(repo, spec):
     """Web files + the declared controls (.nova/ is outside the workspace hash) + the operability profile asked for."""
     h = hashlib.sha256(fingerprint(repo, WEB_EXTS).encode())
     h.update(json.dumps(spec.get("operability") or {}, sort_keys=True).encode())
+    # A release can improve the verifier without changing project files. Old evidence must not bypass new checks.
+    with contextlib.suppress(OSError):
+        with open(BROWSER_CHECK, "rb") as f:
+            h.update(hashlib.sha256(f.read(MAX_FILE)).digest())
     with contextlib.suppress(OSError):
         with open(os.path.join(repo, CONTROLS_FILE), "rb") as f:
             h.update(f.read(70000))
@@ -1835,7 +1839,7 @@ MATRIX = {"baseline": ["desktop", "mobile"],
           "full": ["desktop", "mobile", "laptop", "tablet", "mobile-landscape", "narrow"]}
 CONTROLS_FILE = os.path.join(".nova", "controls.json")
 CONTROL_KEYS = {"click", "tap", "fill", "select", "press", "wait", "reload"}
-EXPECT_KEYS = {"download", "canvas", "visible", "hidden", "value", "text", "attr", "url", "workspace", "state"}
+EXPECT_KEYS = {"download", "canvas", "visible", "hidden", "value", "text", "attr", "url", "workspace", "state", "gameplay_visible"}
 
 
 def browser_matrix(matrix, responsive=True):
@@ -1869,7 +1873,7 @@ def read_controls(repo):
         vp = it.get("viewport", "desktop")
         good.append({"name": str(it.get("name") or "control")[:80], "steps": steps[:12], "expect": exp,
                      **({"initial_state": it["initial_state"]} if it.get("initial_state") in ("entry", "gameplay") else {}),
-                     "viewport": vp if vp in ("desktop", "mobile") else "desktop"})
+                     "viewport": vp if vp in ("desktop", "mobile", "mobile-landscape") else "desktop"})
     return good, (f"{dropped} entr{'y' if dropped == 1 else 'ies'} of {CONTROLS_FILE} had an unsupported shape and were ignored" if dropped else "")
 
 
@@ -1912,9 +1916,10 @@ def browser_facts(tid, t, spec, env):
     with contextlib.suppress(OSError):
         os.makedirs(own, exist_ok=True)
         for v in data.get("viewports") or []:
-            for key in ("screenshot", "entry_screenshot"):
-                name = v.get(key)
-                if name:
+            names = [v.get(key) for key in ("screenshot", "entry_screenshot")]
+            names += [item.get("screenshot") for item in v.get("inventory") or []]
+            for name in names:
+                if name and os.path.basename(name) == name:
                     shutil.copyfile(os.path.join(shots, name), os.path.join(own, name))
     return data
 
@@ -1934,7 +1939,7 @@ def browser_opts(tid, t, spec, exe):
         inv_note = f"no {CONTROLS_FILE}: the important controls and their outcomes were not declared, only the generic scan ran"
     opts = {"url": f"http://127.0.0.1:{os.environ.get('AGENT_PORT', '7070')}/tasks/{tid}/preview/", "outdir": shots,
             "prefix": prefix, "exe": exe, "interact": True, "axe": axe_path(), "wait_ms": 2500,
-            "gameplay": bool(op.get("gameplay")), "verification_profile": op.get("verification_profile", "auto"),
+            "gameplay": bool(op.get("gameplay")), "gameplay_inputs": bool(op.get("gameplay_inputs")), "verification_profile": op.get("verification_profile", "auto"),
             "viewports": browser_matrix(op.get("matrix", "baseline"), responsive),
             # Functional integrity on every browser check: each visible control is activated and its effect observed.
             "controls": ["desktop", "mobile"] if responsive else ["desktop"],

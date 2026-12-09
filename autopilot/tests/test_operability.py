@@ -333,3 +333,72 @@ def test_conventional_editor_does_not_get_gameplay_checks(rn, tmp_path):
     data = run_check(rn, tmp_path, "editor", {"matrix": "baseline", "workspace": True}, html=html)
     assert data.get("profile") != "game"
     assert next(v for v in data["viewports"] if v["name"] == "mobile").get("panels") is not None
+
+
+@pytest.mark.parametrize('defect', ['none', 'landscape-controls', 'night-darkness'])
+def test_game_rotation_and_lighting_scenarios(rn, tmp_path, defect):
+    if not _browser_ready(rn):
+        pytest.skip('needs Chromium with playwright-core')
+    html = (FIX / 'game-states.html').read_text().replace('>Play</button>', '>Begin the journey</button>')
+    html = html.replace('<section id="title"', '''<div id="joystick" data-nova-input="move" style="position:fixed;bottom:15px;left:15px;width:70px;height:70px;background:#888"></div>
+<button id="action" data-nova-input="action" style="position:fixed;bottom:15px;right:15px" onclick="this.textContent='Used'">Use</button>
+<button id="night" style="position:fixed;bottom:110px" onclick="night=true;draw()">Night</button>
+<section id="title"''')
+    html = html.replace('  function draw() {', '  let night = false;\n  function draw() {')
+    html = html.replace('g.fillStyle = palette[(x + y) % palette.length];',
+                        "g.fillStyle = night && " + str(defect == 'night-darkness').lower() + " ? '#020202' : palette[(x + y) % palette.length];")
+    if defect == 'night-darkness':
+        html = html.replace('<section id="title"', '<div style="position:fixed;top:0;width:100%;height:25vh;background:white;pointer-events:none"></div><section id="title"')
+    if defect == 'landscape-controls':
+        html = html.replace('</style>', '@media (orientation: landscape) { #joystick,#action { display:none!important } }</style>')
+    inventory = [{'name': 'Darkest weather', 'initial_state': 'gameplay', 'steps': [{'click': '#night'}],
+                  'expect': {'gameplay_visible': True}, 'viewport': 'mobile'}]
+    op = {'matrix': 'baseline', 'workspace': True, 'orientation': True}
+    data = run_check(rn, tmp_path, 'game-rotation-' + defect, op, inventory, html)
+    mob = next(v for v in data['viewports'] if v['name'] == 'mobile')
+    assert bool(mob['orientation']['steps'][0]['missing_controls']) == (defect == 'landscape-controls')
+    assert mob['inventory'][0]['ok'] == (defect != 'night-darkness')
+    assert (tmp_path / ('game-rotation-' + defect) / 't1' / 'shots' / mob['inventory'][0]['screenshot']).is_file()
+    judged = verdict(data, op)
+    assert ('orientation' in judged['failed']) == (defect == 'landscape-controls')
+    assert ('inventory' in judged['failed']) == (defect == 'night-darkness')
+
+
+@pytest.mark.parametrize('world_inverted', [False, True])
+def test_real_simultaneous_touch_survives_rotation_and_cancellation(rn, tmp_path, world_inverted):
+    if not _browser_ready(rn):
+        pytest.skip('needs Chromium with playwright-core')
+    html = (FIX / 'game-states.html').read_text().replace('<section id="title"', '''
+<div data-nova-input="move" id="stick" style="position:fixed;left:15px;bottom:15px;width:70px;height:70px;background:gray;touch-action:none"></div>
+<div data-nova-look id="look" style="position:fixed;left:55%;top:20%;width:40%;height:40%;touch-action:none"></div>
+<button data-nova-input="action" id="act" style="position:fixed;right:15px;bottom:15px">Act</button>
+<section id="title"''')
+    html = html.replace('</script>', '''
+let x=0, z=0, yaw=0, action=0;
+window.novaProbe=()=>({x,z,yaw,pitch:0,action,caps:['look']});
+for(const id of ['stick','look']) {
+ const el=document.getElementById(id); const pointers=new Map();
+ el.onpointerdown=e=>{pointers.set(e.pointerId,e.clientX);el.setPointerCapture(e.pointerId)};
+ el.onpointermove=e=>{if(!pointers.has(e.pointerId))return; if(id==='stick')z+=1;else yaw+=(e.clientX-pointers.get(e.pointerId))*.2;pointers.set(e.pointerId,e.clientX)};
+ for(const event of ['pointerup','pointercancel','lostpointercapture'])el.addEventListener(event,e=>pointers.delete(e.pointerId));
+}
+document.getElementById('act').onpointerdown=()=>action++;
+</script>''')
+    if world_inverted:
+        html = html.replace("caps:['look']", "forwardX:-Math.sin(yaw*Math.PI/180),forwardZ:-Math.cos(yaw*Math.PI/180),rightX:Math.cos(yaw*Math.PI/180),rightZ:-Math.sin(yaw*Math.PI/180),caps:['look']")
+    data = run_check(rn, tmp_path, 'simultaneous-game', {'matrix':'baseline','workspace':True,'orientation':True,'touch':True,'gameplay_inputs':True}, html=html)
+    mob = next(v for v in data['viewports'] if v['name'] == 'mobile')
+    assert mob['mobile_gameplay']['status'] == ('failed' if world_inverted else 'passed'), mob['mobile_gameplay']
+    assert all(step['input']['status'] == ('failed' if world_inverted else 'passed') for step in mob['orientation']['steps']), mob['orientation']
+
+
+def test_narrative_start_does_not_activate_a_purchase_label(rn, tmp_path):
+    if not _browser_ready(rn):
+        pytest.skip('needs Chromium with playwright-core')
+    html = (FIX / 'game-states.html').read_text().replace('<button id="start">Play</button>',
+            '<span id="offer">Begin purchase</span><button id="start" aria-labelledby="offer"></button>')
+    html = html.replace("title.hidden = true; pause.hidden = false; draw();", "throw new Error('unsafe action activated');")
+    data = run_check(rn, tmp_path, 'dangerous-start', {'matrix':'baseline','gameplay':True,'workspace':True}, html=html)
+    for vp in data['viewports']:
+        assert vp['gameplay']['status'] == 'unavailable'
+        assert not vp['page_errors']

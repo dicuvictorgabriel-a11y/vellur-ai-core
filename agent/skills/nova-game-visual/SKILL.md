@@ -7,6 +7,9 @@ Work in the project's chosen engine and aesthetic. Start with the existing scene
 Discover additional installed skills and deterministic tools with `nova-capabilities search lighting` (or camera,
 performance, assets). `nova-capabilities show ID` returns instructions and availability. Read only the matching resource.
 
+For a new presentation, a recurring lighting defect or an unfinished visual pass, load
+`references/rendering-review.md` for concrete criticism, shader/geometry reuse and the existing QA scenario contract.
+
 ## Visual direction and environment
 
 For a new look or inconsistent asset families read `references/art-direction.md`. Keep a short visual target in the

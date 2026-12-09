@@ -126,6 +126,10 @@ def classify(prompt: str, criteria: int = 0, design: bool = True, ttype: Optiona
     op = operability(chosen["id"], low, visual, full)
     if op is not None and gameplay:
         op["gameplay"] = True
+        op["gameplay_inputs"] = bool(re.search(r"\b(?:3d|third.person|first.person|camera|boats?|vehicles?)\b", text, re.I))
+        if (re.search(r"\b(?:weather|storm|day.?night|time.of.day|nightfall|vreme|furtun[ăa])\b", text, re.I)
+                and (chosen["id"] != "bugfix" or re.search(r"visibility|lighting|dark|exposure|readab|vizibil|lumina", text, re.I))):
+            op["visual_states"] = True
     if gameplay_motion and op and op["viewport"]:
         op["touch"] = True
     return {"class": chosen["id"], "title": chosen["title"], "reason": reason, "ticket_type": ttype,

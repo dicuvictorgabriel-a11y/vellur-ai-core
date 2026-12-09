@@ -549,6 +549,26 @@ def judge(checklist: dict, claims: dict, facts: dict, claim: str, tools: bool = 
             gameplay = [v for v in vps if (v.get("gameplay") or {}).get("status") == "passed"]
             if game:
                 checks.extend(_gameplay_checks(vps))
+                if (operability or {}).get("touch") and (operability or {}).get("gameplay_inputs"):
+                    phone = next((v for v in vps if v["name"] == "mobile"), {})
+                    inputs = [phone.get("mobile_gameplay") or {"status": "unavailable", "reason": "mobile inputs were not measured"}]
+                    if (operability or {}).get("orientation"):
+                        inputs += [step.get("input") or {"status": "unavailable", "reason": "rotated input was not measured"}
+                                   for step in (phone.get("orientation") or {}).get("steps") or []]
+                    if (operability or {}).get("orientation") and len((phone.get("orientation") or {}).get("steps") or []) != 2:
+                        inputs.append({"status": "unavailable", "reason": "portrait/landscape input outcomes are missing"})
+                    status = "failed" if any(x["status"] == "failed" for x in inputs) else "missing" if any(x["status"] == "missing" for x in inputs) else "unavailable" if any(x["status"] != "passed" for x in inputs) else "passed"
+                    checks.append(_check("mobile_gameplay", "Simultaneous gameplay touch controls", status,
+                                         "; ".join(x.get("reason", "") for x in inputs)))
+                if (operability or {}).get("visual_states"):
+                    scenarios = [item for v in vps for item in v.get("inventory") or [] if item.get("visual_state") or item.get("visual")]
+                    targets = {v["name"] for v in vps if v["name"] in ("desktop", "mobile")}
+                    coverage = bool(targets) and all(sum(item.get("viewport") == name for item in scenarios) >= 2
+                                                     for name in targets)
+                    checks.append(_check("gameplay_states", "Gameplay across lighting/weather transitions",
+                                         "passed" if coverage else "missing",
+                                         "two transition checks executed per requested desktop/phone viewport" if coverage else
+                                         "declare two representative transitions, including the darkest playable state, in .nova/controls.json with expect.gameplay_visible"))
             errors = [f"{v['name']}: {e}" for v in vps for e in (v.get("page_errors") or [])]
             failed_req = [f"{v['name']}: {e}" for v in vps for e in (v.get("failed_requests") or [])]
             load = [f"{v['name']}: {v['load_error']}" for v in vps if v.get("load_error")]
@@ -704,8 +724,8 @@ def _gameplay_checks(vps: list) -> list:
             status = facts.get("status", "unavailable")
             detail = facts.get("reason") or ""
             if key == "gameplay_visibility" and status == "failed":
-                l = facts["luma"]
-                detail = (f"two gameplay frames are nearly black (median {l['p50']}/255, "
+                l = facts["luma"].get("focus") or facts["luma"]
+                detail = (f"two gameplay frames have a nearly black play area (median {l['p50']}/255, "
                           f"90th percentile {l['p90']}/255). Improve playable silhouettes and navigation cues.")
             if status != "passed":
                 rows.append((status, f"{v['name']}: {detail or 'not measured'}"))
@@ -818,6 +838,8 @@ def _operability_checks(br: dict, vps: list, op: dict) -> list:
                     probs.append(f"after turning to {st['name']} the workspace is blank")
             if o.get("state_kept") is False:
                 probs.append("the app's state (controls) changed after rotating")
+            probs += [f"{step['name']}: gameplay controls hidden or blocked: {', '.join(step['missing_controls'])}"
+                      for step in o.get("steps") or [] if step.get("missing_controls")]
             probs += [f"error: {e[:120]}" for e in o.get("errors") or []]
             out.append(_check("orientation", "Phone rotation (portrait ↔ landscape)", "failed" if probs else "passed",
                               "; ".join(probs[:5]) if probs else "portrait → landscape → portrait: workspace resized and visible, state kept (emulated rotation)"))
@@ -919,7 +941,7 @@ def _operability_checks(br: dict, vps: list, op: dict) -> list:
     inv = [dict(r, viewport=v["name"]) for v in vps for r in v.get("inventory") or []]
     if inv:
         bad = [r for r in inv if not r.get("ok")]
-        out.append(_check("inventory", "Declared control outcomes (.nova/controls.json)", "failed" if bad else "passed",
+        out.append(_check("inventory", "Declared control outcomes (.nova/controls.json)", "failed" if any(not r.get("unavailable") for r in bad) else "unavailable" if bad else "passed",
                           "; ".join(f"{r['viewport']}: “{r['name']}” — {r['why']}" for r in bad[:6]) if bad else
                           f"{len(inv)} declared outcome(s) observed by NOVA"))
     elif full and br.get("inventory_note"):
