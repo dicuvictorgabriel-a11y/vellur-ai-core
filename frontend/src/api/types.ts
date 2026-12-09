@@ -40,6 +40,8 @@ export interface ChatMessage {
 }
 
 export interface ConversationDetail extends ConversationSummary {
+  learning_project?: string | null;
+  effective_learning_project?: string;
   messages: ChatMessage[];
   task_id?: number | null;
 }

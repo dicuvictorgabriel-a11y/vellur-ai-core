@@ -593,6 +593,8 @@ class AgentManager:
         self.attachments = AttachmentStore(ctrl)
         from .knowledge import Knowledge
         self.knowledge = Knowledge(self.db)
+        from .learning import Learning
+        self.learning = Learning(self.knowledge)
         from .context import ContextService
         self.context = ContextService(self.db)
         from .knowledge import RELEASE_RECORDS
@@ -898,7 +900,10 @@ class AgentManager:
     def _workflow_payload(self, tid: int) -> dict:
         """The skills the runner exposes to OpenCode for this task (no key: the runner's previous behaviour)."""
         w = self.workflow(tid)
-        return {"skills": w["skills"]} if w else {}
+        if not w:
+            return {}
+        row = self.db.one("SELECT repo FROM tasks WHERE id=?", (tid,)) or {}
+        return {"skills": w["skills"], "skill_addenda": self.learning.addenda(row.get("repo") or "", w["skills"])}
 
     def _workflow_prompt(self, tid: int) -> str:
         w = self.workflow(tid)

@@ -41,6 +41,9 @@ export function ChatView({ route }: { route: Route }) {
   const conversations = useAsync(() => api.conversations(), []);
   const [selected, setSelected] = useState<number | null>(route.param && route.param !== "new" ? Number(route.param) : null);
   const [detail, setDetail] = useState<{ id: number; title: string; model: string; messages: ChatMessage[] } | null>(null);
+  const [learningProject, setLearningProject] = useState("");
+  const [savingScope, setSavingScope] = useState(false);
+  const [scopeSaved, setScopeSaved] = useState(false);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState("");
   const [draft, setDraft] = useState("");
@@ -101,6 +104,8 @@ export function ChatView({ route }: { route: Route }) {
       const data = await api.conversation(id);
       setDetail({ id: data.id, title: data.title, model: data.model, messages: data.messages ?? [] });
       setModel(data.model || "vellur-chat");
+      setLearningProject(data.learning_project ?? data.effective_learning_project ?? "");
+      setScopeSaved(false);
     } catch (reason) {
       setDetailError(errorMessage(reason));
       setDetail(null);
@@ -331,6 +336,27 @@ export function ChatView({ route }: { route: Route }) {
               </button>
             </header>
 
+            <details className="n-panel">
+              <summary>Learning scope</summary>
+              <form className="n-row" onSubmit={async (event) => {
+                event.preventDefault();
+                setSavingScope(true);
+                try {
+                  await api.setConversationScope(detail.id, learningProject.trim());
+                  setScopeSaved(true);
+                  setSendError("");
+                } catch (reason) { setSendError(errorMessage(reason)); }
+                finally { setSavingScope(false); }
+              }}>
+                <label>Repository (blank for workspace)
+                  <input className="n-control" aria-label="Learning repository" value={learningProject}
+                    disabled={streaming || savingScope} placeholder="owner/repository" maxLength={140}
+                    onChange={(event) => { setLearningProject(event.target.value); setScopeSaved(false); }} />
+                </label>
+                <button className="n-btn is-sm" type="submit" disabled={streaming || savingScope}>Save scope</button>
+                {scopeSaved ? <small role="status">Scope saved.</small> : null}
+              </form>
+            </details>
             <div className="ch-messages nova-messages" ref={scrollRef} aria-live="polite">
               <div className="ch-thread">
                 {detail.messages.length === 0 && !streaming ? (

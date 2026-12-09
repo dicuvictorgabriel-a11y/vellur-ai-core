@@ -63,6 +63,13 @@ test("chat streams, accepts an attachment, renames and reopens a message", async
   expect(response.ok()).toBeTruthy();
   const conversation = (await response.json()) as { id: number };
   await page.goto(`/#/chat/${conversation.id}`);
+  await page.getByText("Learning scope", { exact: true }).click();
+  await page.getByRole("textbox", { name: "Learning repository" }).fill("owner/game");
+  await page.getByRole("button", { name: "Save scope", exact: true }).click();
+  await expect(page.getByRole("status").filter({ hasText: "Scope saved." })).toBeVisible();
+  await page.reload();
+  await page.getByText("Learning scope", { exact: true }).click();
+  await expect(page.getByRole("textbox", { name: "Learning repository" })).toHaveValue("owner/game");
 
   await page.locator('input[type="file"]').setInputFiles({
     name: "evidence.txt",

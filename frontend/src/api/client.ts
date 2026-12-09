@@ -103,6 +103,8 @@ export const api = {
   conversation: (id: number) => request<ConversationDetail>(`conversations/${id}`),
   renameConversation: (id: number, title: string) =>
     request<ConversationSummary>(`conversations/${id}`, { method: "PATCH", body: JSON.stringify({ title }) }),
+  setConversationScope: (id: number, learning_project: string) =>
+    request<ConversationSummary>(`conversations/${id}`, { method: "PATCH", body: JSON.stringify({ learning_project }) }),
   deleteConversation: (id: number) =>
     request<{ ok: boolean }>(`conversations/${id}`, { method: "DELETE" }),
   newConversation: (body: { title?: string; model?: string } = {}) =>

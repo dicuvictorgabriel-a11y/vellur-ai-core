@@ -1,6 +1,7 @@
 """Persistent state in SQLite (single file in the data volume). Small, synchronous, guarded by a lock."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sqlite3
@@ -9,6 +10,10 @@ import time
 from typing import Any, Optional
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS knowledge_versions (
+ knowledge_id INTEGER NOT NULL, version INTEGER NOT NULL, snapshot TEXT NOT NULL,
+ actor TEXT NOT NULL, created REAL NOT NULL, PRIMARY KEY(knowledge_id,version)
+);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions (
@@ -164,6 +169,18 @@ class DB:
             cols = {r[1] for r in self._c.execute(f"PRAGMA table_info({table})")}
             if col not in cols:
                 self._c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+
+    @contextlib.contextmanager
+    def transaction(self):
+        """Use the shared connection atomically without re-entering the DB lock."""
+        with self._lock:
+            self._c.execute("BEGIN IMMEDIATE")
+            try:
+                yield self._c
+                self._c.commit()
+            except BaseException:
+                self._c.rollback()
+                raise
 
     def x(self, sql: str, args: tuple = ()) -> sqlite3.Cursor:
         with self._lock:

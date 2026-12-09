@@ -79,6 +79,7 @@ class RouterResponse:
     content: Optional[bytes] = None
     stream: Optional[AsyncIterator[bytes]] = None
     media_type: Optional[str] = "application/json"
+    usage_ids: list[int] = field(default_factory=list)
 
 
 def error_response(code: str, message: str, status: int = 503) -> RouterResponse:
@@ -684,6 +685,8 @@ class Router:
         sniff = _Sniffer(sse)
         status = r.status_code
 
+        usage_ids = []
+
         async def relay():
             stalled = ""
             try:
@@ -701,12 +704,13 @@ class Router:
                 row = self.record(role, target, info, 200 <= status < 300 and not stalled, status, usage, t0, tag, stalled)
                 self.policy.release(rid)
                 self.policy.outcome(did, "ok" if 200 <= status < 300 and not stalled else "failed")
+                usage_ids.append(row)
                 if 200 <= status < 300 and provider_usd((usage or {}).get("cost")) is None:
                     self.reconcile_later(row, info, sniff.gen_id)
 
         out_headers = {k: v for k, v in r.headers.items() if k.lower() not in HOP}
         out_headers["X-Vellur-Target"] = target
-        return RouterResponse(status, out_headers, None, relay(), r.headers.get("content-type"))
+        return RouterResponse(status, out_headers, None, relay(), r.headers.get("content-type"), usage_ids=usage_ids)
 
     async def probe(self, target: str) -> dict:
         """One tiny real request to a target (used by the "Test" button). Costs a few tokens on paid models."""
