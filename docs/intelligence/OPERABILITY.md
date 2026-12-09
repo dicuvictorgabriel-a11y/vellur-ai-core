@@ -71,7 +71,14 @@ scan, so a dead button it introduces is still caught.
 | Visual, significant (new app, redesign, large, 3D) | full: 1440×900, 390×844, 1280×720, 768×1024, 844×390, 320×568 | viewport apps | viewport apps | viewport apps |
 
 "Viewport app" means class `visual_3d`, or a keyword in `workflow.json → operability.viewport_keywords` such as 3d,
-canvas, editor, studio, viewport, map, configurator, viewer or game.
+canvas, editor, studio, viewport, map, configurator, viewer or game. **Exception:** class `infrastructure` is never
+treated as a viewport app from keywords alone — its preview is the project's own surface (for NOVA, the dashboard),
+which is not a viewport. A request that merely mentions 3D/canvas (e.g. improving the input checker) therefore keeps
+the baseline control scan instead of demanding a workspace/orientation/touch a dashboard cannot provide. A real
+3D/editor/canvas deliverable is classified `visual_3d`, `new_app`, `redesign` or `feature` and still gets them.
+For the same reason the gate does not demand a `webgl` canvas on an `infrastructure` task's preview: the deliverable's
+own tests prove the graphics work, while the preview only has to render (a broken preview such as `react_build_missing`
+still fails).
 
 ### 4. What the browser check measures (`agent/nova-browser-check`)
 
@@ -106,6 +113,32 @@ to other sites are aborted.
 - **Touch (viewport apps).** Real touch events through CDP (`Input.dispatchTouchEvent`): a one-finger drag and a
   two-finger pinch on a visible point of the workspace. The workspace pixels must change. NOVA also records which
   listeners were registered (touch, pointer, or mouse-only).
+- **Input integrity (viewport apps).** The frames from those gestures are kept, so NOVA judges more than "something
+  changed":
+  - **Direction is reversible** — a right drag then an equal left drag must return the view near where it started
+    (a control that only ever increments, ignoring the sign, fails);
+  - **the direction is right, not only reversible** — reversibility is blind to an inverted sign (a right drag and an
+    equal left drag still cancel out on a camera that turns backwards). When the app exposes a readback
+    (`window.novaProbe()`, below), NOVA drags right and reads the yaw (it must increase), drags up and reads the pitch
+    (it must increase on apps that have one), and fails `inverted`, `asymmetric`, `weak` or an out-of-range
+    sensitivity. On the phone it compares the yaw before/after the real touch drags (`dir_h`);
+  - **movement, camera and action work at once** — with a readback, NOVA holds a movement key, drags the camera and
+    presses the action while the pointer is still down; all three must show an effect (a controller that freezes
+    movement while a pointer is down fails). Measured while the button is held, so a bug that only lasts during the
+    drag cannot hide behind the release;
+  - **settles after release** — two frames after the finger lifts must match (a stuck pointer that keeps rotating
+    fails);
+  - **an interrupted gesture recovers** — after a cancelled drag (`touchcancel`) a fresh drag must still work;
+  - **multi-touch releases** — after a two-finger gesture a single drag must still work;
+  - the vertical axis is recorded as information (some cameras only orbit horizontally); an inverted vertical look is
+    a failure and any page error during a gesture fails. This is a mandatory check for viewport apps and a `need` of
+    the phone-workspace criterion.
+  - **`window.novaProbe()` contract** (optional, page-side): return `{ yaw, pitch, x, z, action, caps }`, with
+    `caps: ["look","move","action"]` (or a subset) for what the app supports, and numbers for the values it has. NOVA
+    only asks for what `caps` declares. `yaw` and `pitch` are **display-space degrees**: a right drag must increase
+    `yaw` and an up drag must increase `pitch`; if the app stores the opposite sign internally, convert it in the probe
+    so the readback describes what the user sees. Without the function, direction and simultaneity stay unreported:
+    the app keeps the earlier pixel-only checks and NOVA never claims those behaviours from "something changed" alone.
 - **Orientation (viewport apps).** Portrait, then landscape, then portrait in the same page. The workspace must keep a
   size and stay visible, the renderer must be resized (aspect), the canvas must not be blank, and the state must be
   kept.
@@ -119,8 +152,9 @@ to other sites are aborted.
 
 ### 5. How the gate judges it (`app/quality.py`)
 
-New checks: `interaction` (Controls do what they show), `workspace`, `panels`, `orientation`, `touch`, `hover`,
-`mobile_reach`, `inventory`, and `webkit` (advisory).
+New checks: `interaction` (Controls do what they show), `workspace`, `panels`, `orientation`, `touch`,
+`input_integrity` (direction, release, cancellation, multi-touch), `hover`, `mobile_reach`, `inventory`, and
+`webkit` (advisory).
 
 - **Mandatory failures** make the delivery `failed`, and a bounded correction starts in the same session. The
   correction prompt adds: "fix the function, never hide or remove a requested control… use `nova-operability`".
@@ -136,12 +170,13 @@ New checks: `interaction` (Controls do what they show), `workspace`, `panels`, `
 
 `good.html` is a small responsive canvas studio:
 
-- pointer orbit and pinch;
+- pointer orbit (yaw and pitch) and pinch;
+- keyboard movement (WASD/arrows) and a Space action, with `window.novaProbe()` returning yaw/pitch/position/action;
 - a ResizeObserver;
 - a bottom sheet with "Hide inspector";
 - a working PNG export, a preset that persists, reset and a HUD toggle.
 
-Each defect in `defects.json` is that page with one change. `tests/test_operability.py` runs all nine through the
+Each defect in `defects.json` is that page with one change. `tests/test_operability.py` runs every fixture through the
 **real** `nova-browser-check`, with the options the runner builds, then NOVA's judge. Measured locally with
 the Chromium 153 headless shell (SwiftShader):
 
@@ -152,11 +187,15 @@ the Chromium 153 headless shell (SwiftShader):
 | 3 export without file | interaction: “Export PNG” — no file was produced (only a DOM change) | failed |
 | 4 viewport hidden in portrait | workspace: mobile workspace 0×0; orientation: no size after turning back to portrait (also panels) | failed |
 | 5 panels fill the phone | workspace 0% visible; panels: no control collapses them (also orientation: still covered in landscape) | failed |
-| 6 mouse-only | touch: mouse listeners only, drag had no effect; hover: `.stage:hover .tools` reveals a control | failed |
+| 6 mouse-only | touch: mouse listeners only, drag had no effect; input_integrity: no reversible drag; hover: `.stage:hover .tools` reveals a control | failed |
 | 7 resize breaks on rotation | orientation: renderer not resized (aspect error 0.44) | failed |
 | 8 inspector cannot collapse | panels: covers 89% of the phone, no control collapses it (also workspace 11% visible, and landscape) | failed |
-| 9 good app | all checks pass: valid `model.png`, drag and pinch change the view, rotation keeps state | **verified** |
+| 9 good app | all checks pass: valid `model.png`, drag and pinch change the view, the drag is reversible and direction-correct (`dir_h` and the `novaProbe` yaw both `ok`), settles after release, a cancelled drag recovers, movement + look + action work together, rotation keeps state | **verified** |
 | 10 safety: “Delete project” would wipe the page | not pressed, reported as “not pressed (possibly destructive or external)” | **verified** |
+| 11 stuck input | input_integrity: the view kept moving after the finger lifted (a pointer is never released) | failed |
+| 12 inverted horizontal | input_integrity: on the phone and on desktop, dragging right turned the view left (reversibility passes, so only the yaw readback catches it) | failed |
+| 13 inverted vertical | input_integrity: dragging up looked down (pitch sign flipped; the picture still changes, so only the readback catches it) | failed |
+| 14 no simultaneous input | input_integrity: movement stopped whenever a pointer was down, so you could not walk and turn the camera together | failed |
 
 The test requires each fixture's own defect and allows only the listed co-failures (`also` in `defects.json`).
 The operability criteria fail on the same evidence, not just the checks. The good app's criteria are `verified`.
@@ -179,9 +218,12 @@ The operability criteria fail on the same evidence, not just the checks. The goo
   (`evidence/operability-timing.json`):
   - 7.8 s before this change (2 viewports, 5 clicks);
   - 23 s with the control scan on 2 viewports (desktop 7.3 s, phone 9.6 s);
-  - 36 s with the full matrix, workspace, touch (3.2 s) and orientation (3.0 s).
+  - 40 s with the full matrix, workspace, touch and orientation (3.0 s);
+  - about 44 s once the 2026-12-08 input-integrity probes are included: the phone `touch` phase is 7.8 s (was 3.2 s)
+    and a desktop `input` readback phase adds about 3.0 s.
   - The check runs once per run, after the agent stops, and uses no model time.
 - **Image and memory:** no new package. The same headless shell runs once, only while the check runs.
+
 ## Limitations (honest)
 
 - **Emulation, not real devices.** Phone and tablet are Chromium device emulation (viewport, touch, mobile flag).
@@ -195,7 +237,15 @@ The operability criteria fail on the same evidence, not just the checks. The goo
   login) need declared steps.
 - **Camera projection** is inferred from the renderer's aspect ratio (backing store against element). A wrong camera
   with a correctly sized canvas is not detected.
-- **Pinch and drag** prove that the workspace reacts to touch, not that the reaction is the right one.
+- **Input integrity** now proves that a horizontal drag is reversible, that the view settles after release, that a
+  cancelled or two-finger gesture does not leave input stuck, and that the scene responds. When the app exposes
+  `window.novaProbe()` it also proves the **yaw sign**, the **pitch sign** and that **movement + look + action work at
+  the same instant** (measured while the button is held). Without the readback those three remain the agent's claim:
+  pixel evidence cannot see an inverted sign or frozen-while-dragging movement. A specific sensitivity value, safe
+  areas and physical devices stay unverified. In a scene that animates by itself the settle and reversibility probes
+  report `inconclusive` (they cannot separate the app's motion from a stuck input), never a false pass.
+- **Safari and physical devices** are not run: phone and tablet are Chromium emulation, so iOS Safari behaviour (the
+  `100dvh` bug, `gesturestart` pinch, notches) is a checklist item for the agent, not something NOVA verifies.
 - **Destructive actions:** the scan never presses controls named delete, remove, log out, pay, buy, send, publish
   and similar (listed as "not pressed"; fixture 10 proves it), and blocks other origins. A destructive control with
   an unusual name could still be pressed. It runs on the task's own preview with demo data, never on production.

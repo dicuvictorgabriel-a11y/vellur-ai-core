@@ -392,6 +392,136 @@ class Session {
     this.gridNoise = Math.max(gridDist(a.grid, b.grid), gridDist(b.grid, c.grid));
   }
 
+  // Optional, app-declared readback (window.novaProbe()). Pixel verdicts say "something changed"; this says what the
+  // camera or avatar actually did, so a correct-looking but inverted control cannot pass. Returns null when absent so
+  // apps without it keep the previous pixel-only checks.
+  async probeState() {
+    return this.page.evaluate(() => {
+      const f = window.novaProbe;
+      if (typeof f !== 'function') return null;
+      let v;
+      try { v = f(); } catch (e) { return { error: String((e && e.message) || e).slice(0, 120) }; }
+      if (!v || typeof v !== 'object') return { error: 'novaProbe() did not return an object' };
+      const n = (x) => (typeof x === 'number' && isFinite(x) ? Math.round(x * 1000) / 1000 : null);
+      return { yaw: n(v.yaw), pitch: n(v.pitch), x: n(v.x), z: n(v.z), action: n(v.action),
+               caps: Array.isArray(v.caps) ? v.caps.map(String).slice(0, 12) : [] };
+    }).catch(() => null);
+  }
+
+  async wsBox() {
+    return this.page.evaluate(() => {
+      const e = document.querySelector('[data-nova-ws]') || [...document.querySelectorAll('canvas')].sort((a, b) => b.width * b.height - a.width * a.height)[0];
+      if (!e) return null;
+      const b = e.getBoundingClientRect();
+      const x = Math.max(0, b.left), y = Math.max(0, b.top), width = Math.min(innerWidth, b.right) - x, height = Math.min(innerHeight, b.bottom) - y;
+      return width > 4 && height > 4 ? { x, y, width, height } : null;
+    }).catch(() => null);
+  }
+
+  async dragMouse(x0, y0, x1, y1, steps = 6) {
+    await this.page.mouse.move(x0, y0);
+    await this.page.mouse.down();
+    for (let s = 1; s <= steps; s++) {
+      await this.page.mouse.move(x0 + (x1 - x0) * s / steps, y0 + (y1 - y0) * s / steps);
+      await this.page.waitForTimeout(16);
+    }
+    await this.page.mouse.up();
+    await this.page.waitForTimeout(140);
+  }
+
+  // Desktop multi-input: direction (a right drag must increase yaw) and simultaneous movement + camera + action, using
+  // the app's own novaProbe() readback. Direction cannot be viewed from the user's hands by the person writing the
+  // code, so it is checked here rather than trusted.
+  async inputIntegrity() {
+    const res = { probe: 'absent', direction: 'not run', vertical: 'not run', sensitivity: null, simultaneous: 'not run' };
+    const p0 = await this.probeState();
+    if (!p0) return res;
+    if (p0.error) { res.probe = 'error: ' + p0.error; return res; }
+    res.probe = 'present';
+    const box = await this.wsBox();
+    if (!box) { res.direction = 'no workspace'; return res; }
+    await this.page.evaluate(() => { const a = document.activeElement; if (a && a.blur) a.blur(); }).catch(() => {});
+    const cx = Math.round(box.x + box.width / 2), cy = Math.round(box.y + box.height / 2);
+    const dx = Math.max(50, Math.min(90, Math.round(box.width * 0.18)));
+    const dy = Math.max(40, Math.min(80, Math.round(box.height * 0.18)));
+
+    // 1. Horizontal direction: right increases yaw, an equal left drag continues from there. An inverted camera fails
+    // here even though it is perfectly reversible.
+    const h0 = await this.probeState();
+    await this.dragMouse(cx, cy, cx + dx, cy);
+    const h1 = await this.probeState();
+    await this.dragMouse(cx + dx, cy, cx, cy);
+    const h2 = await this.probeState();
+    if (!h0 || !h1 || !h2 || typeof h0.yaw !== 'number' || typeof h1.yaw !== 'number' || typeof h2.yaw !== 'number') {
+      res.direction = 'unverified (novaProbe has no numeric yaw)';
+    } else {
+      const dR = h1.yaw - h0.yaw, dL = h2.yaw - h1.yaw;
+      res.yaw_right = dR; res.yaw_left = dL;
+      res.sensitivity = Math.round(Math.abs(dR) / (dx / 100) * 10) / 10;   // degrees per 100 px
+      if (Math.abs(dR) < 1.5) res.direction = `weak: dragging right ${dx}px moved yaw only ${Math.round(dR * 10) / 10}°`;
+      else if (dR <= 0) res.direction = `inverted: dragging right turned the view left (yaw ${Math.round(dR * 10) / 10}°)`;
+      else if (dL >= 0) res.direction = `asymmetric: dragging left did not turn back (yaw ${Math.round(dL * 10) / 10}°)`;
+      else if (res.sensitivity < 0.5 || res.sensitivity > 120) res.direction = `out of range: ${res.sensitivity}°/100px`;
+      else res.direction = 'ok';
+    }
+
+    // 2. Vertical direction (informational without a pitch; wrong when inverted).
+    const v0 = await this.probeState();
+    await this.dragMouse(cx, cy, cx, cy - dy);
+    const v1 = await this.probeState();
+    await this.dragMouse(cx, cy - dy, cx, cy);
+    if (!v0 || !v1 || typeof v0.pitch !== 'number' || typeof v1.pitch !== 'number') {
+      res.vertical = 'n/a (no pitch)';
+    } else {
+      const dU = v1.pitch - v0.pitch;
+      res.pitch_up = dU;
+      if (Math.abs(dU) < 1) res.vertical = 'weak';
+      else if (dU < 0) res.vertical = `inverted: dragging up looked down (pitch ${Math.round(dU * 10) / 10}°)`;
+      else res.vertical = 'ok';
+    }
+
+    // 3. Simultaneous movement + camera + action: hold a movement key and drag the camera, pressing action mid-drag.
+    const cap = (p0.caps || []).map((s) => s.toLowerCase());
+    if (!cap.includes('move') || !cap.includes('action')) {
+      res.simultaneous = 'n/a (novaProbe.caps lacks move/action)';
+    } else {
+      let s1 = null, s2 = null, s3 = null;
+      await this.page.keyboard.down('w');
+      try {
+        await this.page.waitForTimeout(200);
+        await this.page.mouse.move(cx, cy);
+        await this.page.mouse.down();
+        await this.page.waitForTimeout(60);
+        // Measured while the button is still down: walking must continue as the camera turns, and the action must fire
+        // mid-drag. Reading after releasing the pointer lets a "movement freezes while dragging" bug hide.
+        s1 = await this.probeState();
+        for (let s = 1; s <= 6; s++) {
+          await this.page.mouse.move(cx + dx * s / 6, cy);
+          await this.page.waitForTimeout(16);
+        }
+        s2 = await this.probeState();
+        await this.page.keyboard.press('Space');
+        await this.page.waitForTimeout(40);
+        s3 = await this.probeState();
+      } finally {
+        await this.page.mouse.up().catch(() => {});
+        await this.page.keyboard.up('w').catch(() => {});
+        await this.page.waitForTimeout(120);
+      }
+      const num = (a) => a && typeof a.x === 'number' && typeof a.z === 'number' && typeof a.yaw === 'number' && typeof a.action === 'number';
+      if (!num(s1) || !num(s2) || !num(s3)) {
+        res.simultaneous = 'unverified (novaProbe lacks x/z/yaw/action)';
+      } else {
+        const moved = Math.abs(s2.x - s1.x) > 0.01 || Math.abs(s2.z - s1.z) > 0.01;
+        const looked = Math.abs(s2.yaw - s1.yaw) > 0.5;
+        const did = s3.action !== s2.action;
+        res.simultaneous = moved && looked && did ? 'ok'
+          : 'failed: ' + [(!moved ? 'movement stopped while dragging the camera' : ''), (!looked ? 'no camera turn while moving' : ''), (!did ? 'action not taken during the drag' : '')].filter(Boolean).join(', ');
+      }
+    }
+    return res;
+  }
+
   async fxSince(n) { return this.page.evaluate((k) => (window.__novaFx || []).slice(k), n).catch(() => []); }
 
   effects(before, after, kinds) {
@@ -586,7 +716,9 @@ class Session {
   }
 
   async touch(ws) {
-    const res = { listeners: await this.page.evaluate(pageListeners).catch(() => ({ touch: [], mouse: [] })), drag: 'not run', pinch: 'not run' };
+    const res = { listeners: await this.page.evaluate(pageListeners).catch(() => ({ touch: [], mouse: [] })),
+                  drag: 'not run', pinch: 'not run', drag_back: 'not run', reversible: null, dir_h: 'not run',
+                  vertical: 'not run', settle: 'not run', cancel: 'not run', after_pinch: 'not run' };
     if (!ws || ws.unoccluded < 0.02 || !this.vp.mobile) return res;
     if (!ws.point) return res;
     const [cx, cy] = ws.point;
@@ -596,24 +728,81 @@ class Session {
     const shot = async () => { const c = await this.canvas(ws).catch(() => null); return c && c.ws ? c.ws : { grid: null, hist: null }; };
     const n1 = await shot(); await this.page.waitForTimeout(350); const n2 = await shot();
     const gNoise = gridDist(n1.grid, n2.grid), hNoise = histDist(n1.hist, n2.hist);
-    const gesture = async (from, to) => {
+    const animating = gNoise >= 6;
+    // gestureFrames keeps the before/after frames so NOVA can judge direction and settling, not only "something changed".
+    const gestureFrames = async (from, to) => {
       const before = await shot();
       const errs = this.out.page_errors.length;
-      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: from.map(([x, y], id) => ({ x, y, id })) });
-      for (let s = 1; s <= 8; s++) {
-        await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: from.map(([x, y], id) => ({ x: Math.round(x + (to[id][0] - x) * s / 8), y: Math.round(y + (to[id][1] - y) * s / 8), id })) });
-        await this.page.waitForTimeout(16);
+      try {
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: from.map(([x, y], id) => ({ x, y, id })) });
+        for (let s = 1; s <= 8; s++) {
+          await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: from.map(([x, y], id) => ({ x: Math.round(x + (to[id][0] - x) * s / 8), y: Math.round(y + (to[id][1] - y) * s / 8), id })) });
+          await this.page.waitForTimeout(16);
+        }
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      } catch (e) {
+        return { verdict: 'error: ' + short(e.message, 100), before, after: before, error: true };
       }
-      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
       await this.page.waitForTimeout(450);
       const after = await shot();
-      if (this.out.page_errors.length > errs) return 'error: ' + this.out.page_errors[errs];
-      const d = gridDist(before.grid, after.grid), h = histDist(before.hist, after.hist);
-      if (gNoise >= 6) return d > 2.5 * gNoise || h > Math.max(0.04, 2.5 * hNoise) ? 'changed' : 'inconclusive (the scene animates by itself)';
-      return d > Math.max(2, 2.5 * gNoise) || h > Math.max(0.03, 2.5 * hNoise) ? 'changed' : 'no change';
+      if (this.out.page_errors.length > errs) return { verdict: 'error: ' + this.out.page_errors[errs], before, after, error: true };
+      let verdict;
+      if (!before.grid || !after.grid) verdict = 'unavailable';
+      else {
+        const d = gridDist(before.grid, after.grid), h = histDist(before.hist, after.hist);
+        if (animating) verdict = d > 2.5 * gNoise || h > Math.max(0.04, 2.5 * hNoise) ? 'changed' : 'inconclusive (the scene animates by itself)';
+        else verdict = d > Math.max(2, 2.5 * gNoise) || h > Math.max(0.03, 2.5 * hNoise) ? 'changed' : 'no change';
+      }
+      return { verdict, before, after };
     };
-    try { res.drag = await gesture([[cx, cy]], [[Math.min(this.vp.width - 2, cx + 90), cy + 25]]); } catch (e) { res.drag = 'error: ' + short(e.message, 100); }
-    try { res.pinch = await gesture([[cx - 30, cy], [cx + 30, cy]], [[Math.max(1, cx - 110), cy], [Math.min(this.vp.width - 2, cx + 110), cy]]); } catch (e) { res.pinch = 'error: ' + short(e.message, 100); }
+    const gesture = async (from, to) => (await gestureFrames(from, to)).verdict;
+    // 1. Horizontal look both ways: the opposite drag must undo the first (direction is correct, not a one-way increment).
+    const pt0 = await this.probeState();
+    const right = await gestureFrames([[cx, cy]], [[Math.min(this.vp.width - 2, cx + 90), cy]]);
+    const pt1 = await this.probeState();
+    const left = await gestureFrames([[cx, cy]], [[Math.max(1, cx - 90), cy]]);
+    const pt2 = await this.probeState();
+    res.drag = right.verdict; res.drag_back = left.verdict;
+    // Reversibility (below) is blind to an inverted sign because equal opposite drags still cancel out; the probe
+    // reads the actual yaw so a right drag that turns the view left is caught.
+    if (pt0 && pt1 && pt2 && typeof pt0.yaw === 'number' && typeof pt1.yaw === 'number' && typeof pt2.yaw === 'number') {
+      const dR = pt1.yaw - pt0.yaw, dL = pt2.yaw - pt1.yaw;
+      if (Math.abs(dR) < 1.5) res.dir_h = 'weak: dragging right barely turned the view';
+      else if (dR <= 0) res.dir_h = 'inverted: dragging right turned the view left';
+      else if (dL >= 0) res.dir_h = 'asymmetric: dragging left did not turn back';
+      else res.dir_h = 'ok';
+    } else res.dir_h = pt0 ? 'unverified (novaProbe has no numeric yaw)' : 'absent';
+    if (!right.before.grid || !right.after.grid || !left.after.grid) res.reversible = 'unavailable';
+    else if (animating || String(right.verdict).startsWith('inconclusive') || String(left.verdict).startsWith('inconclusive')) res.reversible = 'inconclusive';
+    else if (right.verdict === 'changed' && left.verdict === 'changed') {
+      const moved = gridDist(right.before.grid, right.after.grid);
+      const returned = gridDist(right.before.grid, left.after.grid);
+      res.reversible = returned <= Math.max(2.5 * gNoise, 0.6 * moved);
+    } else res.reversible = false;
+    // 2. Vertical look (informational: some cameras only orbit horizontally).
+    res.vertical = (await gestureFrames([[cx, cy]], [[cx, Math.max(1, cy - 90)]])).verdict;
+    // 3. Settle: after the finger lifts the view must stop (a stuck pointer keeps rotating).
+    const s1 = await shot(); await this.page.waitForTimeout(450); const s2 = await shot();
+    if (!s1.grid || !s2.grid) res.settle = 'unavailable';
+    else if (animating) res.settle = 'inconclusive (scene animates)';
+    else res.settle = gridDist(s1.grid, s2.grid) > Math.max(2, 2.5 * gNoise) ? 'drifting' : 'stable';
+    // 4. Interrupted gesture: cancel a drag, then a fresh drag must still work (no stuck pointer or pointer capture).
+    const errsCancel = this.out.page_errors.length;
+    try {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: cx, y: cy, id: 1 }] });
+      for (let s = 1; s <= 4; s++) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: Math.round(cx + s * 10), y: cy, id: 1 }] }); await this.page.waitForTimeout(16); }
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] });
+    } catch (e) { res.cancel = 'error: ' + short(e.message, 100); }
+    if (!String(res.cancel).startsWith('error')) {
+      await this.page.waitForTimeout(150);
+      const rec = await gestureFrames([[cx, cy]], [[Math.min(this.vp.width - 2, cx + 50), cy]]);
+      const after = this.out.page_errors.slice(errsCancel);
+      res.cancel = after.length ? 'error after cancel: ' + after[0] : (rec.verdict === 'changed' ? 'recovered' : 'stuck (a drag after cancel changed nothing)');
+    }
+    // 5. Two independent pointers, then release: the scene must respond and a single drag must still work afterwards.
+    res.pinch = await gesture([[cx - 30, cy], [cx + 30, cy]], [[Math.max(1, cx - 110), cy], [Math.min(this.vp.width - 2, cx + 110), cy]]);
+    const post = await gestureFrames([[cx, cy]], [[Math.min(this.vp.width - 2, cx + 60), cy + 8]]);
+    res.after_pinch = post.verdict === 'changed' ? 'ok' : (String(post.verdict).startsWith('error') ? post.verdict : 'stuck (a drag after a two-finger gesture changed nothing)');
     return res;
   }
 
@@ -805,6 +994,9 @@ async function axe(s) {
       }
       const inv = (opts.inventory || []).filter((it) => (it.viewport || 'desktop') === vp.name).slice(0, 30);
       if (inv.length) { s.out.inventory = await s.inventory(inv); lap('inventory'); }
+      // Direction and simultaneous input are judged from the app's own novaProbe() readback (desktop); apps without one
+      // keep the pixel-only checks and simply skip this, so nothing gets slower unless it opts in.
+      if (opts.workspace && vp.name === 'desktop') { await s.goto(); s.wsInfo = await s.workspace(); s.out.input = await s.inputIntegrity(); lap('input'); }
       await s.close();
       s.out.ms = timing;
       result.viewports.push(s.out);

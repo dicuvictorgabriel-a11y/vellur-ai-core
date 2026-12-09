@@ -476,6 +476,13 @@ def judge(checklist: dict, claims: dict, facts: dict, claim: str, tools: bool = 
     """Delivery verdict from trusted facts. statuses: passed | failed | missing | unavailable | skipped | warning."""
     checks: list[dict] = []
     needs = checklist.get("needs", {})
+    if (operability or {}).get("infrastructure"):
+        # Infrastructure work (plumbing, this checker) is proven by the project's own tests. Its live preview is the
+        # product's own shell (for NOVA, the dashboard), which is correctly not the deliverable's canvas: a word like
+        # "WebGL" in the request must not demand a canvas there. Real 3D work is classified visual_3d/new_app/redesign/
+        # feature and keeps the requirement. Rendering/responsive/interaction checks still run, so a broken preview
+        # (e.g. react_build_missing) is still caught.
+        needs = {**needs, "webgl": False}
     changed = facts.get("changed") or []
     web_changed = any(WEB_FILE.search(p) for p in changed)
 
@@ -643,8 +650,8 @@ def judge(checklist: dict, claims: dict, facts: dict, claim: str, tools: bool = 
             "browser_needed": browser_needed}
 
 
-LINKED = ("browser", "webgl", "responsive", "interaction", "workspace", "panels", "orientation", "touch", "hover",
-          "mobile_reach", "inventory")
+LINKED = ("browser", "webgl", "responsive", "interaction", "workspace", "panels", "orientation", "touch",
+          "input_integrity", "hover", "mobile_reach", "inventory")
 
 
 def _controls_check(vps: list, needs: dict) -> dict:
@@ -678,6 +685,7 @@ def _operability_checks(br: dict, vps: list, op: dict) -> list:
     out = []
     full = op.get("matrix") == "full"
     mob = next((v for v in vps if v["name"] == "mobile"), None) or {}
+    desk = next((v for v in vps if v["name"] == "desktop"), None) or {}
     pct = lambda x: f"{round((x or 0) * 100)}%"
     hov = vps[0].get("hover_only") if vps else None
     if hov:
@@ -768,6 +776,70 @@ def _operability_checks(br: dict, vps: list, op: dict) -> list:
                 out.append(_check("touch", "Touch works on the workspace", "failed" if probs else "passed",
                                   "; ".join(probs) if probs else f"drag: {drag}; pinch: {pinch}"
                                   + (" (pinch did not zoom: fine only if zoom is not a feature)" if pinch == "no change" else "")))
+    t = mob.get("touch") or {}
+    di = desk.get("input") or {}
+    # Input integrity (docs/intelligence/OPERABILITY.md): "something changed" is not enough — direction, release and
+    # multi-touch must be correct too. The frames-based touch evidence and the desktop novaProbe() readback feed one
+    # check. Reversibility alone cannot see an inverted sign (equal opposite drags still cancel), so the yaw/pitch
+    # readback is what catches "dragging right turns the view left".
+    if op.get("touch") or di:
+        if "reversible" not in t and not di:
+            if t.get("drag") != "not run":
+                out.append(_check("input_integrity", "Stable, correct input (direction, release, multi-touch)",
+                                  "skipped", "the agent image predates this check", mandatory=False))
+        else:
+            probs, bits = [], []
+            if "reversible" in t and t.get("drag") != "not run" and t.get("reversible") is not None:
+                if t.get("reversible") is False:
+                    probs.append("two opposite horizontal drags did not undo each other: the look direction is wrong or the gesture is one-way")
+                if str(t.get("settle")).startswith("drifting"):
+                    probs.append("the view kept moving after the finger lifted (a stuck pointer or input)")
+                cancel = str(t.get("cancel", ""))
+                if cancel.startswith("stuck"):
+                    probs.append("an interrupted (cancelled) gesture left the input stuck: a fresh drag did nothing")
+                elif cancel.startswith("error"):
+                    probs.append(cancel[:160])
+                ap = str(t.get("after_pinch", ""))
+                if ap.startswith("stuck"):
+                    probs.append("a single drag no longer worked after a two-finger gesture (multi-touch did not release)")
+                elif ap.startswith("error"):
+                    probs.append(ap[:160])
+                if str(t.get("pinch", "")).startswith("error"):
+                    probs.append(str(t.get("pinch"))[:160])
+                dh = str(t.get("dir_h", ""))
+                if dh.startswith("inverted"):
+                    probs.append("on the phone, dragging right turned the view left (the look direction is inverted)")
+                elif dh.startswith("asymmetric"):
+                    probs.append("on the phone, dragging left did not turn the view back")
+                elif dh.startswith("weak"):
+                    probs.append("on the phone, dragging barely turned the view (the gesture barely works)")
+                vv = str(t.get("vertical", ""))
+                if vv.startswith("inverted"):
+                    probs.append("on the phone, dragging up looked down (vertical look is inverted)")
+                bits.append(f"reversible: {t.get('reversible')}; direction: {t.get('dir_h')}; settles after release: {t.get('settle')}; "
+                            f"interrupted gesture: {t.get('cancel')}; after two-finger: {t.get('after_pinch')}; vertical look: {t.get('vertical')}")
+            if di:
+                probe = str(di.get("probe", ""))
+                if probe.startswith("error"):
+                    probs.append("the app's novaProbe() readback failed: " + probe[:140])
+                elif probe == "present":
+                    d = str(di.get("direction", ""))
+                    if d.startswith("inverted"):
+                        probs.append("on desktop, dragging right turned the view left (the look direction is inverted)")
+                    elif d.startswith("asymmetric"):
+                        probs.append("on desktop, dragging left did not turn the view back")
+                    elif d.startswith("weak") or d.startswith("out of range"):
+                        probs.append("the desktop look direction is weak or out of range: " + d)
+                    vv = str(di.get("vertical", ""))
+                    if vv.startswith("inverted"):
+                        probs.append("on desktop, dragging up looked down (vertical look is inverted)")
+                    sim = str(di.get("simultaneous", ""))
+                    if sim.startswith("failed"):
+                        probs.append("moving while turning the camera or acting does not all work together: " + sim[len("failed: "):])
+                    bits.append(f"desktop direction: {d} ({di.get('sensitivity')} degrees/100px); vertical: {vv}; simultaneous: {sim}")
+            if probs or bits:
+                out.append(_check("input_integrity", "Stable, correct input (direction, release, multi-touch)",
+                                  "failed" if probs else "passed", "; ".join(probs) if probs else "; ".join(bits)))
     inv = [dict(r, viewport=v["name"]) for v in vps for r in v.get("inventory") or []]
     if inv:
         bad = [r for r in inv if not r.get("ok")]
@@ -823,7 +895,7 @@ def correction_prompt(verdict: dict, attempt: int, limit: int, shots: list[str],
     for c in verdict["criteria"]:
         if c["level"] == "mandatory" and c["status"] in ("failed", "missing"):
             lines.append(f"- {c['id']} ({c['text'][:160]}) — {c['status']}: {c['why']}")
-    ops = {"interaction", "workspace", "panels", "orientation", "touch", "hover", "mobile_reach", "inventory"}
+    ops = {"interaction", "workspace", "panels", "orientation", "touch", "input_integrity", "hover", "mobile_reach", "inventory"}
     if any(c["id"] in ops and c["mandatory"] and c["status"] == "failed" for c in verdict["checks"]):
         lines.append("Operability: fix the function, never hide or remove a requested control to pass; a control must do its "
                      "job on desktop and on a phone (tap, portrait). Use the `nova-operability` skill.")

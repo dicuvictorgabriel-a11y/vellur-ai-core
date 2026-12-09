@@ -128,6 +128,21 @@ def test_cited_evidence_must_exist_and_checks_must_pass():
     assert {x["id"] for x in v["checks"]} >= {"syntax", "browser", "screenshots", "webgl", "responsive", "interaction"}
 
 
+def test_infrastructure_preview_is_not_required_to_have_a_webgl_canvas():
+    """NOVA-0063: the request talks about WebGL/canvas, but the deliverable is infrastructure proven by the project's
+    tests; its preview is NOVA's own shell (the dashboard), which has no canvas. Demanding WebGL there failed a page
+    that is correctly not a viewport. Rendering/responsive/interaction still run, so a broken preview is still caught."""
+    c = {"criteria": [], "needs": {"browser": True, "webgl": True, "responsive": True, "interaction": True}}
+    b = browser(webgl=False)                            # the dashboard: no WebGL context, but rendered
+    infra = qa.judge(c, {}, facts(browser=b), "COMPLETE", operability={"infrastructure": True, "viewport": False})
+    ids = {x["id"] for x in infra["checks"]}
+    assert "webgl" not in ids and "webgl" not in infra["failed"]
+    assert {"browser", "responsive", "interaction"} <= ids
+    # control: a real visual page with the same (missing) WebGL still fails, unchanged
+    other = qa.judge(c, {}, facts(browser=b), "COMPLETE")
+    assert {x["id"]: x["status"] for x in other["checks"]}["webgl"] == "failed"
+
+
 def test_unavailable_browser_is_unverified_never_complete_and_not_the_agents_fault():
     c = qa.build_checklist(BENCHMARK)
     claims = qa.parse_acceptance(CITED)

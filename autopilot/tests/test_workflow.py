@@ -285,3 +285,18 @@ def test_a_web_game_with_xbox_controller_support_is_not_a_console_game():
     assert web["class"] != "xbox_game"
     assert wf.classify("A Three.js sandbox for Xbox and phones")["class"] != "xbox_game"
     assert wf.classify("A racing game for my Xbox Series X with the Xbox controller")["class"] == "xbox_game"
+
+
+def test_infrastructure_work_is_not_treated_as_a_viewport_app():
+    """NOVA-0063: a self-improvement request that merely mentions 3D/canvas was verified on NOVA's own preview (the
+    dashboard), so the keyword forced workspace/orientation/touch checks the dashboard cannot satisfy (503 and
+    "no workspace"). Infrastructure deliverable = plumbing; real 3D work classifies visual_3d/new_app/redesign."""
+    low = "improve the mobile browser input checker for 3d canvas camera joystick viewport"
+    op = wf.operability("infrastructure", low, True, True)
+    assert op["viewport"] is False and op["workspace"] is False
+    assert op["orientation"] is False and op["touch"] is False
+    assert op["infrastructure"] is True                                  # judge skips the WebGL-canvas demand
+    real = wf.operability("visual_3d", low, True, True)
+    assert real["infrastructure"] is False
+    assert real["viewport"] and real["workspace"] and real["orientation"] and real["touch"]
+    assert wf.operability("infrastructure", low, False, True) is None   # not visual: no device checks at all

@@ -62,16 +62,20 @@ label{display:flex;align-items:center;gap:8px}
 </div>
 <script>
 const c = document.getElementById('view'), g = c.getContext('2d');
-const S = { yaw: 0, zoom: 1, color: '#d9a441', exposure: 1 };
+const S = { yaw: 0, pitch: 0, x: 0, z: 0, action: 0, zoom: 1, color: '#d9a441', exposure: 1 };
+const YAW_SIGN = 0.8;     // camera yaw per horizontal pixel (drag right turns the view right)
+const PITCH_SIGN = 0.8;   // camera pitch per vertical pixel (drag up looks up)
 function size() { const r = c.getBoundingClientRect(); c.width = Math.max(1, Math.round(r.width)); c.height = Math.max(1, Math.round(r.height)); draw(); }
 function shade(hex, k) { const v = parseInt(hex.slice(1), 16); const f = (s) => Math.max(0, Math.min(255, Math.round(((v >> s) & 255) * k))); return `rgb(${f(16)},${f(8)},${f(0)})`; }
 function draw() {
   const w = c.width, h = c.height, R = Math.min(w, h) * 0.3 * S.zoom;
+  // Pitch and position change the picture too, so the camera probe and the pixels agree.
+  const px = S.x * 20, py = S.z * 20 - S.pitch * (Math.min(w, h) / 120);
   g.fillStyle = '#202428'; g.fillRect(0, 0, w, h);
   for (let i = 0; i < 6; i++) {
     const a = S.yaw * Math.PI / 180 + i * Math.PI / 3;
     g.fillStyle = shade(S.color, (0.6 + 0.4 * Math.sin(a)) * S.exposure);
-    g.beginPath(); g.arc(w / 2 + Math.cos(a) * R, h / 2 + Math.sin(a) * R * 0.5, R * 0.35, 0, 7); g.fill();
+    g.beginPath(); g.arc(w / 2 + px + Math.cos(a) * R, h / 2 + py + Math.sin(a) * R * 0.5, R * 0.35, 0, 7); g.fill();
   }
   document.getElementById('yaw').textContent = Math.round(S.yaw);
   document.getElementById('zoom').textContent = S.zoom.toFixed(1);
@@ -83,7 +87,7 @@ const P = new Map(); let pinch0 = 0, zoom0 = 1;
 c.addEventListener('pointerdown', (e) => { c.setPointerCapture(e.pointerId); P.set(e.pointerId, [e.clientX, e.clientY]);
   if (P.size === 2) { const [a, b] = [...P.values()]; pinch0 = Math.hypot(a[0] - b[0], a[1] - b[1]); zoom0 = S.zoom; } });
 c.addEventListener('pointermove', (e) => { if (!P.has(e.pointerId)) return; const p = P.get(e.pointerId);
-  if (P.size === 1) S.yaw += (e.clientX - p[0]) * 0.8;
+  if (P.size === 1) { S.yaw += (e.clientX - p[0]) * YAW_SIGN; S.pitch = Math.max(-60, Math.min(60, S.pitch + -(e.clientY - p[1]) * PITCH_SIGN)); }
   P.set(e.pointerId, [e.clientX, e.clientY]);
   if (P.size === 2 && pinch0) { const [a, b] = [...P.values()]; S.zoom = Math.max(0.4, Math.min(2.5, zoom0 * Math.hypot(a[0] - b[0], a[1] - b[1]) / pinch0)); }
   draw(); });
@@ -106,5 +110,31 @@ const hud = document.getElementById('hud');
 document.getElementById('hud-toggle').addEventListener('click', (e) => { const show = hud.hidden; hud.hidden = !show; e.currentTarget.setAttribute('aria-pressed', String(show)); });
 const ins = document.getElementById('inspector'), st = document.getElementById('sheet-toggle');
 st.addEventListener('click', () => { const col = ins.classList.toggle('collapsed'); st.setAttribute('aria-expanded', String(!col)); st.textContent = col ? 'Show inspector' : 'Hide inspector'; });
+// Keyboard movement (WASD/arrows) and a primary action (Space); NOVA reads the state back through novaProbe().
+const normKey = (k) => ({ arrowup: 'w', arrowdown: 's', arrowleft: 'a', arrowright: 'd' }[String(k).toLowerCase()] || String(k).toLowerCase());
+const held = new Set(); let moveRaf = 0, dragging = false;
+// Mouse button state for the movement/pointer interaction; kept to mouse events so a mouse-only app is still seen as
+// mouse-only by the listener probe (pointerdown here would wrongly look like touch support).
+addEventListener('mousedown', () => { dragging = true; });
+addEventListener('mouseup', () => { dragging = false; });
+// Good: walking is independent of the pointer, so you can move, look and act at the same time.
+function canMove() { return true; }
+function tick() {
+  const sp = 0.04;
+  if (canMove() && held.has('w')) S.z -= sp;
+  if (canMove() && held.has('s')) S.z += sp;
+  if (canMove() && held.has('a')) S.x -= sp;
+  if (canMove() && held.has('d')) S.x += sp;
+  draw();
+  moveRaf = held.size ? requestAnimationFrame(tick) : 0;
+}
+addEventListener('keydown', (e) => {
+  if (e.code === 'Space' || e.key === ' ') { e.preventDefault(); if (!e.repeat) { S.action++; draw(); } return; }
+  const k = normKey(e.key);
+  if ('wasd'.includes(k)) { if (!e.repeat) { e.preventDefault(); held.add(k); if (!moveRaf) moveRaf = requestAnimationFrame(tick); } }
+});
+addEventListener('keyup', (e) => { const k = normKey(e.key); if ('wasd'.includes(k)) held.delete(k); });
+addEventListener('blur', () => { held.clear(); });
+window.novaProbe = () => ({ yaw: S.yaw, pitch: S.pitch, x: S.x, z: S.z, action: S.action, caps: ['look', 'move', 'action'] });
 /*DEFECT-JS*/
 </script></body></html>

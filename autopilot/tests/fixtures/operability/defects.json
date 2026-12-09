@@ -68,6 +68,9 @@
       "expect": [
         "touch",
         "hover"
+      ],
+      "also": [
+        "input_integrity"
       ]
     },
     "7-resize-breaks-on-rotation": {
@@ -103,6 +106,42 @@
         "<!--DEFECT-BUTTONS-->": "<button id=\"del\" onclick=\"document.body.innerHTML=''\">Delete project</button>"
       },
       "expect": []
+    },
+    "11-stuck-input": {
+      "what": "A drag leaves the camera rotating forever: the pointer state is never released, so input is stuck after the finger lifts (and after a cancelled gesture)",
+      "replace": {
+        "/*DEFECT-JS*/": "let novaStuck=false; c.addEventListener('pointerdown', () => { if (novaStuck) return; novaStuck=true; setInterval(() => { S.yaw += 2; draw(); }, 16); });"
+      },
+      "expect": [
+        "input_integrity"
+      ]
+    },
+    "12-inverted-horizontal": {
+      "what": "The camera turns the wrong way: dragging right decreases yaw (the AFTERLIGHT inverted-camera bug). Reversibility alone still passes because equal opposite drags cancel out, so only the yaw probe catches the wrong sign.",
+      "replace": {
+        "const YAW_SIGN = 0.8;": "const YAW_SIGN = -0.8;"
+      },
+      "expect": [
+        "input_integrity"
+      ]
+    },
+    "13-inverted-vertical": {
+      "what": "Vertical look is inverted: dragging up looks down (pitch sign flipped), a subtler camera bug that still renders and still 'changes'.",
+      "replace": {
+        "const PITCH_SIGN = 0.8;": "const PITCH_SIGN = -0.8;"
+      },
+      "expect": [
+        "input_integrity"
+      ]
+    },
+    "14-no-simultaneous": {
+      "what": "Moving, looking and acting at once is broken: movement stops whenever a pointer is down, so you cannot walk and turn the camera together.",
+      "replace": {
+        "function canMove() { return true; }": "function canMove() { return !dragging; }"
+      },
+      "expect": [
+        "input_integrity"
+      ]
     }
   }
 }

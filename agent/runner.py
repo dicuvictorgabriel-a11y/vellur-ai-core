@@ -1407,8 +1407,8 @@ def export_blend(t, rel):
         env = {k: os.environ[k] for k in PASS_ENV if k in os.environ}
         env.update({"HOME": os.path.join(t["dir"], "home"), "TMPDIR": tmp})
         cmd = [blender, "--background", "--factory-startup", src, "--python", script, "--", out]
-        r = subprocess.run(cmd, cwd=repo, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                           stderr=subprocess.STDOUT, timeout=180)
+        r = _run_group(cmd, 180, cwd=repo, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                       stderr=subprocess.STDOUT)
         if r.returncode != 0 or not os.path.isfile(out):
             with contextlib.suppress(OSError):
                 os.remove(out)
@@ -1503,9 +1503,9 @@ def auto_shots(tid, t):
     port = int(os.environ.get("AGENT_PORT", "7070"))
     for size in ("desktop", "mobile"):
         try:
-            result = subprocess.run(["vellur-screenshot", f"http://127.0.0.1:{port}/tasks/{tid}/preview/", f"auto-run{t['run']}-{size}", size],
-                                    env=dict(os.environ, VELLUR_SHOTS=shots, TMPDIR=task_tmp(t)),
-                                    capture_output=True, timeout=120)
+            result = _run_group(["vellur-screenshot", f"http://127.0.0.1:{port}/tasks/{tid}/preview/", f"auto-run{t['run']}-{size}", size],
+                                env=dict(os.environ, VELLUR_SHOTS=shots, TMPDIR=task_tmp(t)),
+                                capture_output=True, timeout=120)
             if result.returncode:
                 detail = (result.stderr or result.stdout or b"").decode(errors="replace").strip()[-1000:]
                 screenshot_notice(t, f"{size} screenshot failed (exit {result.returncode}): {detail}")
@@ -1711,11 +1711,45 @@ def check_cites(repo, cites):
     return out
 
 
+def _run_group(cmd, timeout, *, capture_output=False, text=False, **kw):
+    """Like subprocess.run(..., start_new_session=True, timeout=…), but the timeout tears down the WHOLE process group.
+
+    subprocess.run only SIGKILLs the direct child; grandchildren it spawned (node workers, Chromium, a dev server)
+    are orphaned. The runner does not reap them, so they pile up as zombies until the pids cgroup (1024) is exhausted
+    and every later chromium/npm launch fails with EAGAIN — the 2026-12-08 Runtime Health incident. The child leads its
+    own session, so one killpg reaches every descendant; we also sweep the group after a normal exit so a crashed tool
+    cannot leave a detached browser behind. Return value and TimeoutExpired semantics match subprocess.run.
+    """
+    if capture_output:
+        kw.setdefault("stdout", subprocess.PIPE)
+        kw.setdefault("stderr", subprocess.PIPE)
+    p = subprocess.Popen(cmd, start_new_session=True, **kw)
+    try:
+        out, err = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        for sig, grace in ((signal.SIGTERM, 3), (signal.SIGKILL, 10)):
+            with contextlib.suppress(ProcessLookupError, OSError):
+                os.killpg(p.pid, sig)
+            try:
+                out, err = p.communicate(timeout=grace)
+                break
+            except subprocess.TimeoutExpired:
+                out, err = b"", b""
+        raise
+    finally:
+        # deterministic cleanup: nothing in the tool's session may outlive this call
+        with contextlib.suppress(ProcessLookupError, OSError):
+            os.killpg(p.pid, signal.SIGKILL)
+    if text:
+        out = (out or b"").decode(errors="replace")
+        err = (err or b"").decode(errors="replace")
+    return subprocess.CompletedProcess(cmd, p.returncode, out, err)
+
+
 def _run_check(cmd, repo, env, timeout):
     t0 = time.time()
     try:
-        r = subprocess.run(cmd, cwd=repo, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout,
-                           start_new_session=True)
+        r = _run_group(cmd, timeout, cwd=repo, env=env, stdin=subprocess.DEVNULL, capture_output=True)
         return {"command": " ".join(cmd)[:300], "exit": r.returncode, "seconds": round(time.time() - t0, 1),
                 "output": (r.stdout + r.stderr).decode(errors="replace")[-1500:]}
     except subprocess.TimeoutExpired:
@@ -1825,8 +1859,8 @@ def browser_facts(tid, t, spec, env):
     benv = dict(env, NODE_PATH=node_path(), TMPDIR=task_tmp(t))
     t0 = time.time()
     try:
-        r = subprocess.run([BROWSER_CHECK, json.dumps(opts)], env=benv, stdin=subprocess.DEVNULL, capture_output=True,
-                           timeout=VERIFY_TIMEOUT["browser"], start_new_session=True)
+        r = _run_group([BROWSER_CHECK, json.dumps(opts)], VERIFY_TIMEOUT["browser"], env=benv,
+                       stdin=subprocess.DEVNULL, capture_output=True)
         data = json.loads(r.stdout.decode(errors="replace") or "{}")
         if not data and r.returncode:
             data = {"ok": False, "error": r.stderr.decode(errors="replace")[-600:]}
@@ -1893,8 +1927,8 @@ def design_facts(repo, env, changed=None):
         return {"ran": False, "reason": "no interface file was changed"}
     denv = dict(env, IMPECCABLE_NO_TELEMETRY="1", DO_NOT_TRACK="1")
     try:
-        r = subprocess.run([exe, "detect", "--json", *files], cwd=repo, env=denv, capture_output=True, timeout=90,
-                           stdin=subprocess.DEVNULL, start_new_session=True)
+        r = _run_group([exe, "detect", "--json", *files], 90, cwd=repo, env=denv, capture_output=True,
+                       stdin=subprocess.DEVNULL)
         data = json.loads(r.stdout.decode(errors="replace") or "[]")
         if not isinstance(data, list):
             raise ValueError("unexpected output")
@@ -2001,7 +2035,7 @@ def xbox_facts(t, repo, env, spec):
 
     def call(args, timeout):
         try:
-            p = subprocess.run([tool, "--json", *args], capture_output=True, text=True, timeout=timeout, env=benv, cwd=repo)
+            p = _run_group([tool, "--json", *args], timeout, capture_output=True, text=True, env=benv, cwd=repo)
             try:
                 return json.loads(p.stdout[p.stdout.index("{"):])
             except ValueError:
@@ -2074,7 +2108,7 @@ def unity_adopt_overlay(req):
         subprocess.run(["git", "init", "-q", d], capture_output=True, timeout=30)
         cmd = [tool, "--json", "adopt", d, "--name", name] + (["--upgrade-editor"] if req.get("upgrade_editor") else [])
         try:
-            p = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+            p = _run_group(cmd, 120, capture_output=True, text=True)
             res = json.loads(p.stdout[p.stdout.index("{"):])
         except (subprocess.TimeoutExpired, ValueError) as e:
             return 500, {"ok": False, "error": f"nova-unity adopt did not finish: {e}"}
@@ -2119,7 +2153,7 @@ def library_import(req):
         if req.get("as"):
             cmd += ["--as", str(req["as"])[:100]]
         try:
-            p = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+            p = _run_group(cmd, 600, capture_output=True, text=True)
             res = json.loads(p.stdout[p.stdout.index("{"):])
         except (subprocess.TimeoutExpired, ValueError) as e:
             return 500, {"ok": False, "error": f"nova-assets import did not finish: {e}"}
@@ -2198,7 +2232,7 @@ def unity_check(proj, env):
     if not tool:
         return {"ran": False, "unavailable": True, "detail": "nova-unity is not installed in this agent image"}
     try:
-        p = subprocess.run([tool, "--json", "check", proj], capture_output=True, text=True, timeout=300, env=env)
+        p = _run_group([tool, "--json", "check", proj], 300, capture_output=True, text=True, env=env)
         r = json.loads(p.stdout[p.stdout.index("{"):])
     except (subprocess.TimeoutExpired, ValueError) as e:
         return {"ran": True, "ok": False, "problems": [f"nova-unity check did not finish: {e}"]}
@@ -2293,8 +2327,8 @@ def web_runtime(t, proj, wdir, outdir):
         opts["script"] = cfg["script"][:200]
     env = dict(os.environ, NODE_PATH=node_path(), TMPDIR=task_tmp(t))
     try:
-        r = subprocess.run([tool, json.dumps(opts)], env=env, stdin=subprocess.DEVNULL, capture_output=True,
-                           timeout=WEBCHECK_TIMEOUT, start_new_session=True)
+        r = _run_group([tool, json.dumps(opts)], WEBCHECK_TIMEOUT, env=env,
+                       stdin=subprocess.DEVNULL, capture_output=True)
         data = json.loads(r.stdout.decode(errors="replace") or "{}")
     except subprocess.TimeoutExpired:
         # The tool itself was stopped, so nothing was measured: unverified (a blocker, never corrected), not a game defect.
@@ -2319,7 +2353,7 @@ def asset_facts(proj, env):
     if not tool:
         return {"ran": False, "unavailable": True, "detail": "nova-assets is not installed in this agent image"}
     try:
-        p = subprocess.run([tool, "--json", "check", "--project", proj], capture_output=True, text=True, timeout=120, env=env)
+        p = _run_group([tool, "--json", "check", "--project", proj], 120, capture_output=True, text=True, env=env)
         r = json.loads(p.stdout[p.stdout.index("{"):])
     except (subprocess.TimeoutExpired, ValueError) as e:
         return {"ran": True, "ok": False, "problems": [f"nova-assets check did not finish: {e}"]}
@@ -2339,7 +2373,7 @@ def audio_facts(proj, env):
     if not files:
         return {"ran": False, "files": 0, "detail": "the game has no sound files"}
     try:
-        p = subprocess.run([tool, "--json", "audio", *sorted(files)[:400]], capture_output=True, text=True, timeout=300, env=env)
+        p = _run_group([tool, "--json", "audio", *sorted(files)[:400]], 300, capture_output=True, text=True, env=env)
         r = json.loads(p.stdout[p.stdout.index("{"):])
     except (subprocess.TimeoutExpired, ValueError) as e:
         return {"ran": True, "ok": False, "error": f"nova-assets audio did not finish: {e}"}
@@ -2403,9 +2437,9 @@ def browser_doctor():
             "interact": True, "axe": axe_path(), "wait_ms": 1500,
             "viewports": [{"name": "desktop", "width": 1280, "height": 800}, {"name": "mobile", "width": 390, "height": 844}]}
     try:
-        r = subprocess.run([BROWSER_CHECK, json.dumps(opts)], capture_output=True, timeout=120, stdin=subprocess.DEVNULL,
-                           env=dict({k: os.environ[k] for k in PASS_ENV if k in os.environ}, NODE_PATH=node_path(),
-                                    HOME=folder, TMPDIR=folder))
+        r = _run_group([BROWSER_CHECK, json.dumps(opts)], 120, capture_output=True, stdin=subprocess.DEVNULL,
+                       env=dict({k: os.environ[k] for k in PASS_ENV if k in os.environ}, NODE_PATH=node_path(),
+                                HOME=folder, TMPDIR=folder))
         data = json.loads(r.stdout or b"{}")
     except (subprocess.TimeoutExpired, OSError, ValueError) as e:
         data = {"ok": False, "error": f"{type(e).__name__}: {str(e)[:200]}"}
