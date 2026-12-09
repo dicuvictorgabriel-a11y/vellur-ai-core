@@ -210,10 +210,13 @@ class Knowledge:
         source = f"task:{task['id']} run {run}"
         if self.db.one("SELECT id FROM knowledge WHERE source=?", (source,)):
             return None
+        evidence = (report.get("quality") or {}).get("evidence") or []
+        measurements = "; ".join(f"{e.get('id')}: {e.get('detail')}" for e in evidence[:8] if e.get("detail"))[:1800]
         files = [f.get("path", "") for f in report.get("files") or []][:30]
         body = (f"Request: {' '.join((task.get('prompt') or '').split())[:600]}\n"
                 f"Result: {report.get('why') or 'completed'}\n"
                 f"Verification: {((report.get('quality') or {}).get('summary') or 'project checks passed')[:1200]}\n"
+                f"Measured evidence: {measurements or 'none recorded'}\n"
                 f"Files: {', '.join(files) or 'none reported'}\n"
                 f"Checks passed: {', '.join(t.get('command', '') for t in tests)[:600]}")
         try:

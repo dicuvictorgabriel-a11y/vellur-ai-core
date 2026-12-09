@@ -211,6 +211,7 @@ async def test_unsupported_success_is_rejected_then_corrected_once_in_the_same_s
     assert fix.startswith("NOVA verified your result and it is not accepted yet (automatic correction 1 of 2)")
     assert "WebGL rendering — failed" in fix and "C2 (Beat detector" in fix
     assert t["outcome"] == "completed" and t["report"]["quality"]["delivery"] == "verified"
+    assert any(e["id"] == "webgl" and e["detail"] for e in t["report"]["quality"]["evidence"])
     q = mgr.quality_view(tid)
     assert q["attempts"] == 1 and [h["delivery"] for h in q["history"]] == ["failed", "verified"]
     assert {c["id"]: c["status"] for c in q["criteria"]}["C1"] == "verified"
