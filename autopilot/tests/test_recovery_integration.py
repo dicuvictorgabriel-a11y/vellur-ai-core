@@ -13,6 +13,7 @@ import os
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import time
@@ -35,6 +36,23 @@ def free_port():
         return s.getsockname()[1]
 
 
+def test_runner_event_page_and_resume_cursor_survive_a_failed_write(rig):
+    db = rig().db
+    tid = db.x("INSERT INTO tasks(created,updated,state,model,prompt) VALUES(0,0,'running','vellur-coder','test')").lastrowid
+    rows = [(tid, 1, 1, "text", "{}"), (tid, 1, 1, "tool", "{}")]
+    db.x("CREATE TRIGGER broken_page BEFORE INSERT ON task_events WHEN NEW.kind='tool' "
+         "BEGIN SELECT RAISE(FAIL,'simulated write failure'); END")
+    with pytest.raises(sqlite3.IntegrityError):
+        db.append_runner_events(tid, 0, 3, 1, rows)
+    assert db.one("SELECT cursor FROM tasks WHERE id=?", (tid,))["cursor"] == 0
+    assert db.all("SELECT id FROM task_events") == []
+    db.x("DROP TRIGGER broken_page")
+    db.append_runner_events(tid, 0, 3, 1, rows)
+    db.append_runner_events(tid, 0, 3, 1, rows)
+    assert db.one("SELECT cursor FROM tasks WHERE id=?", (tid,))["cursor"] == 3
+    assert db.all("SELECT kind FROM task_events ORDER BY id") == [{"kind": "text"}, {"kind": "tool"}]
+
+
 class RunnerProcess:
     def __init__(self, work, port):
         self.work, self.port, self.p = work, port, None
@@ -55,9 +73,9 @@ class RunnerProcess:
 
     def kill(self):
         """Like a container restart: the runner and every process it started die at once (SIGKILL, no cleanup)."""
-        for pid in subprocess.run(["pgrep", "-f", "fake_opencode.py"], capture_output=True, text=True).stdout.split():
+        for pid in subprocess.run(["pgrep", "-P", str(self.p.pid)], capture_output=True, text=True).stdout.split():
             with __import__("contextlib").suppress(ProcessLookupError):
-                os.kill(int(pid), signal.SIGKILL)
+                os.killpg(int(pid), signal.SIGKILL)
         os.killpg(self.p.pid, signal.SIGKILL)
         self.p.wait()
 

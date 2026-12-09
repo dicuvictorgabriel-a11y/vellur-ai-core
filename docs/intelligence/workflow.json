@@ -690,7 +690,8 @@
           "workspace",
           "panels",
           "orientation",
-          "touch"
+          "touch",
+          "input_integrity"
         ]
       }
     ]

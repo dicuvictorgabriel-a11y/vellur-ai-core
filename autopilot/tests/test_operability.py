@@ -1,8 +1,9 @@
 """Universal operability & functional integrity (docs/intelligence/OPERABILITY.md).
 
-The nine regression fixtures (tests/fixtures/operability) reproduce the failures of the FORM benchmark: dead buttons,
+The regression fixtures (tests/fixtures/operability) reproduce the failures of the FORM benchmark: dead buttons,
 a click without an outcome, an export that makes no file, a 3D viewport hidden in portrait, panels filling the phone,
-mouse-only input, a renderer not resized on rotation and an inspector that cannot collapse, plus one good app.
+mouse-only input, a renderer not resized on rotation, an inspector that cannot collapse, and a stuck input (a pointer
+never released), plus one good app.
 Each fixture runs through the REAL nova-browser-check (headless Chromium, the options the runner builds) and NOVA's
 judge. Skipped only where no browser with playwright-core is installed (CI installs one).
 """
@@ -21,10 +22,12 @@ from app import workflow as wf
 from tests.test_quality import BROWSER_CHECK, _browser_ready, make_task, rn  # noqa: F401  (fixture reused)
 from tests.test_workflow import req
 
+pytestmark = pytest.mark.xdist_group("operability")
+
 FIX = Path(__file__).resolve().parent / "fixtures" / "operability"
 DEFECTS = json.loads((FIX / "defects.json").read_text())["fixtures"]
 VIEWPORT_APP = {"matrix": "baseline", "viewport": True, "workspace": True, "orientation": True, "touch": True}
-OP_IDS = {"interaction", "workspace", "panels", "orientation", "touch", "hover", "mobile_reach", "inventory"}
+OP_IDS = {"interaction", "workspace", "panels", "orientation", "touch", "hover", "mobile_reach", "inventory", "input_integrity"}
 
 
 def fixture_html(name: str) -> str:
@@ -143,10 +146,33 @@ def test_the_good_app_really_exports_a_valid_file_and_survives_rotation(results)
     export = next(r for r in desk["controls"]["results"] if r["name"] == "Export PNG")
     assert "download" in export["effects"] and export["files"][0]["valid"], export
     assert mob["touch"]["drag"] == "changed" and mob["touch"]["pinch"] == "changed"
+    # Input integrity: direction is reversible, the view settles after release, a cancelled gesture recovers,
+    # and a single drag still works after a two-finger gesture (docs/intelligence/OPERABILITY.md).
+    assert mob["touch"]["drag_back"] == "changed"
+    assert mob["touch"]["reversible"] is True, mob["touch"]
+    assert mob["touch"]["settle"] == "stable", mob["touch"]
+    assert mob["touch"]["cancel"] == "recovered", mob["touch"]
+    assert mob["touch"]["after_pinch"] == "ok", mob["touch"]
+    assert mob["touch"]["dir_h"] == "ok", mob["touch"]      # a right touch drag turned the view right, not left
+    assert mob["touch"]["vertical"] == "ok", mob["touch"]
+    # Desktop readback (novaProbe): direction is correct (not just reversible), and movement + camera + action work
+    # together. This is what a "changed" pixel verdict cannot see.
+    assert desk["input"]["probe"] == "present", desk.get("input")
+    assert desk["input"]["direction"] == "ok", desk["input"]
+    assert desk["input"]["vertical"] == "ok", desk["input"]
+    assert desk["input"]["simultaneous"] == "ok", desk["input"]
     assert mob["orientation"]["ok"] and mob["orientation"]["state_kept"] is not False
     assert mob["panels"]["needed"] is False          # the bottom sheet leaves the workspace visible on the phone
     assert mob["workspace"]["unoccluded"] >= 0.5 and desk["workspace"]["unoccluded"] >= 0.5
     assert good["emulated"] is True          # reported as emulation, never as a physical device
+
+
+def test_mobile_direction_fails_even_when_a_drag_reverses(results):
+    right = next(v for v in results["12-inverted-horizontal"]["viewports"] if v["name"] == "mobile")
+    up = next(v for v in results["13-inverted-vertical"]["viewports"] if v["name"] == "mobile")
+    assert right["touch"]["reversible"] is True
+    assert right["touch"]["dir_h"].startswith("inverted")
+    assert up["touch"]["vertical"].startswith("inverted")
 
 
 def test_declared_controls_are_executed_by_nova(rn, tmp_path):
@@ -243,7 +269,7 @@ def test_new_visual_apps_get_operability_acceptance_criteria_automatically():
     added = c["criteria"][n:]
     assert [x["id"] for x in added] == [f"C{n + 1}", f"C{n + 2}", f"C{n + 3}"]
     assert all(x["level"] == "mandatory" and x["source"] == "operability" for x in added)
-    assert added[2]["needs"] == ["browser", "workspace", "panels", "orientation", "touch"]
+    assert added[2]["needs"] == ["browser", "workspace", "panels", "orientation", "touch", "input_integrity"]
     assert c["needs"]["browser"] and c["needs"]["responsive"] and c["needs"]["interaction"]
     assert "NOVA standard" in qa.prompt_section(c)
 

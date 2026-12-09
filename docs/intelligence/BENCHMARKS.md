@@ -87,9 +87,18 @@ Browser check on the good fixture (Chromium 153 headless shell, SwiftShader, 4 C
 | Any web page, control scan (desktop + phone) | 23.1 | load 2.8 + 2.7, controls 7.3 (desktop) + 9.6 (phone) |
 | Visual small (baseline) | 22.9 | same |
 | Viewport app, small (+ workspace, panels) | 23.2 | workspace and panels < 0.1 s |
-| Viewport app, significant (6 viewports + touch + orientation) | 36.1 | touch 3.2, orientation 3.0, 4 extra viewports about 1.7 each |
+| Viewport app, significant (6 viewports + touch + orientation + input) | ~44.0 | touch 7.8 (was 3.2 before the 2026-12-08 input-integrity probes), orientation 3.0, desktop input readback 3.0, 4 extra viewports about 1.7 each |
 
-- Regression suite: `tests/test_operability.py` has 20 tests and runs the 9 regression fixtures plus 1 safety fixture,
-  3 browsers at a time. It took about 165 s locally.
+- Input-integrity probes (2026-12-08): the phone `touch` phase grew from ~3.2 s to **7.8 s** on the same host
+  (six canvas-only gestures: right/left look, vertical look, cancelled drag, two-finger pinch, a drag after it, plus a
+  settle sample), and an extra desktop `input` readback phase adds about **3.0 s** (right/left and up/down drags plus a
+  simultaneous movement + camera + action gesture). Together the full significant check goes from ~36 s to ~44 s. It
+  still makes **no model call** and runs once per run, so the economic profile (C1) is unchanged; the cost is a few
+  seconds of local CPU inside the existing browser pass. Evidence from the good fixture: `touch.dir_h: ok`,
+  `input.direction: ok` (80°/100 px), `input.vertical: ok`, `input.simultaneous: ok`, and on the phone `reversible:
+  true`, `settle: stable`, `cancel: recovered`, `after_pinch: ok`.
+- Regression suite: `tests/test_operability.py` has 24 tests and runs the regression pages (good + thirteen defect
+  fixtures, including the stuck-input, inverted-horizontal, inverted-vertical and no-simultaneous cases), 3 browsers at
+  a time. It took about 4 min locally.
 - A cost of about $0.30 per FORM-like benchmark is preserved, since the gate makes no model call. The only possible
   extra spend is a correction run, and corrections are already bounded and budgeted.

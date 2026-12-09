@@ -173,6 +173,22 @@ class DB:
         with self._lock:
             return [dict(r) for r in self._c.execute(sql, args).fetchall()]
 
+    def append_runner_events(self, task_id: int, before: int, after: int, ts: float, rows: list) -> None:
+        """Commit a runner event page and its resume cursor together."""
+        with self._lock:
+            self._c.execute("BEGIN")
+            try:
+                updated = self._c.execute(
+                    "UPDATE tasks SET cursor=?,updated=? WHERE id=? AND COALESCE(cursor,0)=?",
+                    (after, ts, task_id, before),
+                )
+                if updated.rowcount:
+                    self._c.executemany("INSERT INTO task_events(task_id,ts,run,kind,data) VALUES(?,?,?,?,?)", rows)
+                self._c.commit()
+            except BaseException:
+                self._c.rollback()
+                raise
+
     def one(self, sql: str, args: tuple = ()) -> Optional[dict]:
         with self._lock:
             r = self._c.execute(sql, args).fetchone()

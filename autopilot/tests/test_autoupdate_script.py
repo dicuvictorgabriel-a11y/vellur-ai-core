@@ -21,10 +21,10 @@ SCRIPT = ROOT / "bin" / "vac-autoupdate"
 NEW, OLD = "c" * 40, "d" * 40
 
 
-def tarball(install_ok: bool) -> bytes:
+def tarball(install_ok: bool, agent_status: str) -> bytes:
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as t:
-        body = (b"#!/bin/bash\necho installed > \"$VAC_HOME/marker\"\necho 'agent workspace rebuilt' > \"$VAC_HOME/.agent-update\"\n"
+        body = (f"#!/bin/bash\necho installed > \"$VAC_HOME/marker\"\necho '{agent_status}' > \"$VAC_HOME/.agent-update\"\n".encode()
                 if install_ok else b"#!/bin/bash\nexit 1\n")
         info = tarfile.TarInfo("repo-x/install.sh")
         info.size, info.mode = len(body), 0o755
@@ -36,8 +36,10 @@ class Fake:
     def __init__(self):
         self.pending = {"approved": "", "approved_at": 0, "request": "", "auto": False}
         self.ci = "success"
+        self.check_name = "tests"
         self.tasks = []
         self.install_ok = True
+        self.agent_status = "agent workspace rebuilt"
         self.reports = []
         self.downloads = 0
 
@@ -65,12 +67,12 @@ def fake(tmp_path):
             if p.startswith("/local/autopilot/api/agent"):
                 return self.send(200, {"tasks": f.tasks})
             if p.startswith("/api/repos/o/r/commits/") and p.endswith("check-runs?per_page=100"):
-                return self.send(200, {"check_runs": [{"status": "completed", "conclusion": f.ci}]})
+                return self.send(200, {"check_runs": [{"name": f.check_name, "status": "completed", "conclusion": f.ci}]})
             if p.startswith("/api/repos/o/r/commits/"):
                 return self.send(200, NEW, "text/plain")
             if p.startswith("/codeload/o/r/tar.gz/"):
                 f.downloads += 1
-                return self.send(200, tarball(f.install_ok), "application/gzip")
+                return self.send(200, tarball(f.install_ok, f.agent_status), "application/gzip")
             return self.send(404, {})
 
         def do_POST(self):
@@ -126,3 +128,28 @@ def test_a_failed_commit_is_not_retried_automatically(fake):
     assert run(fake) == OLD and fake.downloads == 1
     assert run(fake) == OLD and fake.downloads == 1               # the same commit is not downloaded again
     assert (fake.dest / ".release-failed").read_text().strip() == NEW
+
+
+def test_automatic_install_requires_a_successful_tests_workflow(fake):
+    fake.pending["auto"] = True
+    fake.check_name = "lint"
+    assert run(fake) == OLD and fake.downloads == 0
+    fake.check_name, fake.ci = "tests", "skipped"
+    assert run(fake) == OLD and fake.downloads == 0
+
+
+def test_runner_rebuild_failure_restores_the_installed_baseline(fake):
+    fake.pending["auto"] = True
+    fake.agent_status = "agent workspace NOT updated"
+    previous = fake.dest / "releases" / OLD
+    previous.mkdir(parents=True)
+    (previous / "install.sh").write_text(
+        'echo restored > "$VAC_HOME/marker"\necho "agent workspace rebuilt" > "$VAC_HOME/.agent-update"\n'
+    )
+    (fake.dest / ".release-current").write_text(str(previous) + "\n")
+    with (fake.dest / ".env").open("a") as env:
+        env.write("COMPOSE_PROFILES=autopilot,agent\n")
+    assert run(fake) == OLD
+    assert (fake.dest / "marker").read_text().strip() == "restored"
+    assert (fake.dest / ".release-current").read_text().strip() == str(previous)
+    assert "previous version was restored" in fake.reports[-1]["last"]

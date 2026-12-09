@@ -145,14 +145,18 @@ def operability(cls: str, low: str, visual: bool, full: bool) -> Optional[dict]:
 
     Every visual task gets the control scan on desktop and phone. Viewport apps (3D, editors, canvases, maps) also
     get the primary-workspace check; significant ones (scope full) add orientation and touch gestures and the
-    complete viewport matrix."""
+    complete viewport matrix. Infrastructure work is verified on the project's own preview (for NOVA itself, the
+    dashboard), which is not a viewport app: a word like "3D" or "canvas" in such a request must not force
+    workspace/orientation/touch checks a dashboard cannot satisfy. A real 3D/editor/canvas deliverable is
+    classified visual_3d, new_app, redesign or feature."""
     if not visual:
         return None
     op = load()["operability"]
     hit = next((k for k in op["viewport_keywords"] if _kw(k).search(low)), None)
-    viewport = cls == "visual_3d" or bool(hit)
+    viewport = cls == "visual_3d" or (bool(hit) and cls != "infrastructure")
     return {"matrix": "full" if full else "baseline", "viewport": viewport, "workspace": viewport,
             "orientation": viewport and full, "touch": viewport and full,
+            **({"infrastructure": True} if cls == "infrastructure" else {}),
             "reason": ("3D task" if cls == "visual_3d" else f"keyword “{hit}”") if viewport else ""}
 
 

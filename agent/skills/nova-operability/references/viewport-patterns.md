@@ -60,6 +60,51 @@ ro.observe(canvas);
 - Every wheel, right-drag or shortcut action also has a visible control (zoom buttons or slider, a pan mode toggle,
   a tool menu).
 
+## Camera direction, independent inputs, and never-stuck pointers
+
+A skeleton that NOVA's `input_integrity` check rewards: look and movement are separate, every pointer is tracked by
+id, direction comes from the delta (so right then left undoes), and nothing stays stuck after release/cancel.
+
+```js
+const view = { yaw: 0, pitch: 0, sensitivity: 0.0035 };
+const move = { x: 0, z: 0 };                 // keys or a left virtual stick, independent of look
+const pointers = new Map();                   // pointerId -> {x, y}; never a single isDragging flag
+const canvas = document.getElementById('view');
+canvas.style.touchAction = 'none';
+
+canvas.addEventListener('pointerdown', (e) => {
+  canvas.setPointerCapture(e.pointerId);
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+});
+canvas.addEventListener('pointermove', (e) => {
+  const p = pointers.get(e.pointerId); if (!p) return;
+  if (pointers.size === 1) {                   // one finger: look, works even while standing still
+    view.yaw   -= (e.clientX - p.x) * view.sensitivity;
+    view.pitch = clamp(view.pitch - (e.clientY - p.y) * view.sensitivity, -1.5, 1.5); // sign: drag right turns right
+  }
+  p.x = e.clientX; p.y = e.clientY;            // two fingers: pinch/pan handled from the Map here
+});
+for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+  canvas.addEventListener(type, (e) => pointers.delete(e.pointerId));   // no stuck input
+}
+addEventListener('blur', () => pointers.clear());
+document.addEventListener('visibilitychange', () => { if (document.hidden) pointers.clear(); });
+
+// keys move, pointer looks: both at once
+addEventListener('keydown', (e) => { if (e.key === 'w') move.z = 1; if (e.key === 's') move.z = -1;
+  if (e.key === 'a') move.x = -1; if (e.key === 'd') move.x = 1; });
+addEventListener('keyup', () => { move.x = move.z = 0; });
+
+// Readback for NOVA's direction + simultaneous-input probes. Display-space sign: right drag => yaw up, up drag =>
+// pitch up. This app stores yaw the other way, so the probe negates it; otherwise NOVA would see "inverted".
+window.novaProbe = () => ({ yaw: -view.yaw, pitch: view.pitch, x: move.x, z: move.z,
+                            action: actions, caps: ['look', 'move', 'action'] });
+```
+
+Adaptive quality: measure the last frames and lower `renderer.setPixelRatio` (≤ 2 → 1.5 → 1) or disable shadows when
+the frame time is consistently above ~28 ms; raise it again when it recovers. Keep the loop on `requestAnimationFrame`
+and clamp `dt` (e.g. `Math.min(dt, 0.05)`) so a stalled tab cannot teleport the camera.
+
 ## Export, save, reset
 
 - Export: `canvas.toBlob` / `GLTFExporter` → `URL.createObjectURL` → `<a download="name.ext">` click; revoke the URL

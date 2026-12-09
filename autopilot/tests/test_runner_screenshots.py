@@ -2,6 +2,8 @@ import importlib.util
 import io
 import json
 import subprocess
+import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -25,6 +27,7 @@ def task(tmp_path, monkeypatch):
     monkeypatch.setattr(runner, "checkpoint", lambda *a: None)
     # where playwright-cli is installed (agent image, CI) the run also closes its browsers: not what these tests count
     monkeypatch.setattr(runner, "stop_cli_browsers", lambda *a: None)
+    monkeypatch.setattr(runner, "_stop_group", lambda p: p.wait())
     return t
 
 
@@ -65,7 +68,7 @@ def test_enabled_screenshots_use_preview_and_both_sizes(task, monkeypatch):
     monkeypatch.setattr(runner, "preview_plan", lambda t: {"mode": "command", "key": "site"})
     previews, calls = [], []
     monkeypatch.setattr(runner, "ensure_preview", lambda *a, **k: previews.append((a, k)) or "")
-    monkeypatch.setattr(runner.subprocess, "run", lambda cmd, **kw: calls.append((cmd, kw)) or SimpleNamespace(returncode=0))
+    monkeypatch.setattr(runner, "_run_group", lambda cmd, timeout, **kw: calls.append((cmd, kw)) or SimpleNamespace(returncode=0))
     run(task, monkeypatch)
     assert task["state"] == "done"
     assert len(previews) == 1
@@ -79,7 +82,7 @@ def test_missing_preview_is_nonfatal_notice(task, monkeypatch, mode):
     task["meta"]["auto_screenshots"] = True
     monkeypatch.setattr(runner, "preview_plan", lambda t: {"mode": mode, "why": "not found"})
     monkeypatch.setattr(runner, "ensure_preview", lambda *a, **k: "server failed")
-    monkeypatch.setattr(runner.subprocess, "run", lambda *a, **k: pytest.fail("screenshot must not run"))
+    monkeypatch.setattr(runner, "_run_group", lambda *a, **k: pytest.fail("screenshot must not run"))
     run(task, monkeypatch)
     assert task["state"] == "done"
     notice = events(task)[0]
@@ -103,7 +106,7 @@ def test_capture_failure_is_nonfatal_notice(task, monkeypatch, failure, expected
             raise failure
         return failure
 
-    monkeypatch.setattr(runner.subprocess, "run", capture)
+    monkeypatch.setattr(runner, "_run_group", capture)
     run(task, monkeypatch)
     assert task["state"] == "done" and task["error"] == ""
     notices = events(task)
@@ -151,3 +154,58 @@ def test_agent_browser_gets_the_webgl_switch_outside_the_repository(tmp_path):
     assert "--enable-unsafe-swiftshader" in args
     assert runner.task_env(t, 1)["PLAYWRIGHT_MCP_CONFIG"] == str(path)
     assert "--enable-unsafe-swiftshader" in Path(__file__).resolve().parents[2].joinpath("agent", "nova-browser-check").read_text()
+
+
+def _running(pid):
+    """True only if the process is still executing (a zombie is already dead, awaiting a reaper)."""
+    try:
+        state = Path(f"/proc/{pid}/stat").read_text().split(") ", 1)[1][0]
+    except OSError:
+        return False
+    return state not in ("Z", "X")
+
+
+def _wait_dead(pid, seconds=2.0):
+    end = time.time() + seconds
+    while time.time() < end:
+        if not _running(pid):
+            return True
+        time.sleep(0.02)
+    return not _running(pid)
+
+
+def test_run_group_timeout_kills_the_whole_group(tmp_path):
+    # direct child = bash; grandchild = sleep (stand-in for Chromium), same session/group
+    pidfile = tmp_path / "gc.pid"
+    cmd = ["bash", "-c", f"sleep 60 & echo $! > {pidfile}; wait"]
+    with pytest.raises(subprocess.TimeoutExpired):
+        runner._run_group(cmd, 0.5)
+    assert _wait_dead(int(pidfile.read_text().strip())), "grandchild survived the timeout (orphaned, would become a zombie)"
+
+
+def test_run_group_sweeps_the_group_after_a_normal_exit(tmp_path):
+    pidfile = tmp_path / "gc.pid"
+    r = runner._run_group(["bash", "-c", f"sleep 60 & echo $! > {pidfile}; exit 0"], 5)
+    assert r.returncode == 0
+    assert _wait_dead(int(pidfile.read_text().strip())), "a detached grandchild outlived the tool"
+
+
+def test_run_group_matches_subprocess_run_results():
+    r = runner._run_group(["bash", "-c", "printf hi; printf err >&2; exit 3"], 5, capture_output=True, text=True)
+    assert (r.returncode, r.stdout, r.stderr) == (3, "hi", "err")
+
+
+def test_stopping_verification_cleans_up_its_command(tmp_path):
+    cancel = threading.Event()
+    pidfile = tmp_path / "child"
+    runner._verification.cancel = cancel
+    timer = threading.Timer(0.5, cancel.set)
+    timer.start()
+    try:
+        with pytest.raises(runner.VerificationStopped):
+            runner._run_group(["bash", "-c", 'sleep 60 & echo $! > "$1"; wait', "bash", str(pidfile)],
+                              timeout=60, capture_output=True)
+    finally:
+        timer.cancel()
+        del runner._verification.cancel
+    assert _wait_dead(int(pidfile.read_text()))

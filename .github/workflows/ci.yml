@@ -74,7 +74,8 @@ jobs:
       - name: Controller, agent and dashboard tests
         # In parallel on every CPU of the runner (pytest-xdist; the whole suite is isolated per test: tmp_path, no
         # fixed ports). Serial it took ~14 min, dominated by a few real Godot/Chromium playtests.
-        run: cd autopilot && python -m pytest -q -n auto --dist worksteal
+        # Keep the shared multi-browser fixture on one worker instead of running all of its cases on each worker.
+        run: cd autopilot && python -m pytest -q -n auto --dist loadgroup
         env:
           NOVA_XBOX_TOOLCHAIN: ${{ runner.temp }}/llvm-mingw
           NOVA_XBOX_REQUIRED: "1"

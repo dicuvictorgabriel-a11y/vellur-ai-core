@@ -48,6 +48,44 @@ and on a phone (tap), and checks what happened. Build so that this check passes 
   Events (or the library's controls, e.g. three.js `OrbitControls`, which already handle touch).
 - Patterns and code: `references/viewport-patterns.md`.
 
+### Camera, movement and simultaneous inputs (3D, canvas, maps, games)
+
+NOVA's browser check now judges *input integrity*, not only "the scene changed": direction, release, cancellation
+and multi-touch. Build so these pass for real, and read `references/viewport-patterns.md` for a ready pointer-id input
+loop.
+
+- **Correct direction, not just movement.** Dragging right must turn the view the expected way and dragging left must
+  undo it (the same for up/down). Compute from pointer deltas with one explicit scale; offer an "invert Y/X" setting
+  that defaults to the standard convention. A control that only ever increments (ignores the sign) is a bug.
+- **Sensitivity.** Normalise per device and clamp the per-frame delta; expose a sensitivity slider. Too high (a small
+  drag slams into the clamp) and too low (a short drag does nothing) are both defects. Pitch is usually clamped, yaw is
+  not.
+- **Independent look and movement.** Keep look (drag / right stick) and movement (keys / left stick) in separate
+  accumulators; looking left while moving forward changes both. Never gate one input on the other being idle.
+- **Camera rotates while stationary.** Looking around works with zero movement input; a pointer drag on the workspace
+  alone rotates the camera (no need to hold a move key).
+- **Simultaneous inputs.** Pointer Events with `setPointerCapture` and a `Map` of active pointers keyed by `pointerId`
+  (never a single global `isDragging`). One finger = look, a second finger = pinch/pan/action, while keys or a virtual
+  stick move — all at once. Verify with two pointers plus a key.
+- **Never stuck.** On `pointerup`, `pointercancel`, `lostpointercapture`, `blur` and `visibilitychange`, release the
+  pointer, clear velocity and the pointer Map, and reset the per-frame delta. A cancelled gesture (touchcancel, an OS
+  gesture, a tab switch) must leave input usable; a fresh drag must still work afterwards.
+- **Multi-touch correctness.** Track every `pointerId`; pinch from the distance between two active pointers, pan from
+  their midpoint; ignore stale ids and handle a pointer leaving the element mid-gesture.
+- **Let NOVA read the result.** Expose `window.novaProbe()` returning `{ yaw, pitch, x, z, action, caps }` with
+  `caps: ["look","move","action"]` (subset is fine). `yaw`/`pitch` are **display-space degrees**: a right drag must
+  increase `yaw`, an up drag must increase `pitch` (convert an opposite internal sign in the probe). NOVA uses it to
+  prove the sign and that movement + look + action work at once (measured while the pointer is held); without it those
+  behaviours stay unverified. Keep it a cheap pure read — no side effects.
+- **Frame pacing and adaptive quality.** Drive rendering from `requestAnimationFrame`, decouple it from input, clamp
+  `dt`, and drop pixel ratio / shadows / post-processing when frame time is high (measure with `performance.now()`).
+  Never block the main thread with synchronous work in the input or render path.
+- **Safe areas and small screens.** `viewport-fit=cover` plus `env(safe-area-inset-*)` padding so HUD and controls are
+  never under the notch or home indicator; HUD reflows in portrait and landscape; primary controls in thumb reach.
+- **Safari / iPhone.** Use Pointer Events (iOS 13+), `100dvh` (not only `100vh`), `touch-action` to stop double-tap
+  zoom/drag, and handle Safari's `gesturestart`/`gesturechange`. Emulation is not a physical iPhone: say "not tested on
+  a real iPhone" if you did not test one.
+
 ## 4. Declare what matters: `.nova/controls.json`
 
 NOVA scans controls generically, but it cannot know every intended result. For each important control, declare

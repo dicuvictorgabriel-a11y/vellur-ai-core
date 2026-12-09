@@ -257,8 +257,12 @@ what works and what is broken, and the acceptance checklist. Precision Studio wa
 - Significant new visual apps get mandatory "NOVA standard" operability criteria (`qa.add_standard_criteria`).
 - The agent may declare control outcomes in `.nova/controls.json`; NOVA executes them itself (never evidence).
 - Missing evidence is never a pass: a check that could not run makes criteria `unverified` (no correction).
+- Input integrity (2026-12-08): for viewport apps `nova-browser-check` keeps the gesture frames and judges direction
+  (a right drag then an equal left drag must return), settling after release (no stuck pointer), recovery after a
+  cancelled gesture, and that a single drag works after a two-finger gesture. It is the `input_integrity` check and a
+  `need` of the phone-workspace criterion; the camera/multi-input rules live in `agent/skills/nova-operability`.
 - Emulated devices only (Chromium); never claim real-device or WebKit verification. Tests:
-  `autopilot/tests/test_operability.py` (9 fixtures in `tests/fixtures/operability/`, real browser).
+  `autopilot/tests/test_operability.py` (regression pages in `tests/fixtures/operability/`, real browser).
 
 ## NOVA Project Console: native Xbox games (2026-12-04, docs/XBOX.md — read it first)
 
