@@ -1522,12 +1522,15 @@ class AgentManager:
         while True:
             r = (await self._runner("GET", f"/tasks/{tid}/events", params={"after": cursor})).json()
             evs = r.get("events", [])
+            if not evs:
+                return
+            now, rows = time.time(), []
             for ev in evs:
                 kind, data = normalize(ev)
                 if kind:
-                    self._ev(tid, int(ev.get("run") or 1), kind, **data)
+                    rows.append((tid, now, int(ev.get("run") or 1), kind, json.dumps(data)))
+            self.db.append_runner_events(tid, cursor, cursor + len(evs), now, rows)
             cursor += len(evs)
-            self._set(tid, cursor=cursor)
             if len(evs) < 400:
                 return
 

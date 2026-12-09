@@ -21,10 +21,10 @@ SCRIPT = ROOT / "bin" / "vac-autoupdate"
 NEW, OLD = "c" * 40, "d" * 40
 
 
-def tarball(install_ok: bool) -> bytes:
+def tarball(install_ok: bool, agent_status: str) -> bytes:
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as t:
-        body = (b"#!/bin/bash\necho installed > \"$VAC_HOME/marker\"\necho 'agent workspace rebuilt' > \"$VAC_HOME/.agent-update\"\n"
+        body = (f"#!/bin/bash\necho installed > \"$VAC_HOME/marker\"\necho '{agent_status}' > \"$VAC_HOME/.agent-update\"\n".encode()
                 if install_ok else b"#!/bin/bash\nexit 1\n")
         info = tarfile.TarInfo("repo-x/install.sh")
         info.size, info.mode = len(body), 0o755
@@ -39,6 +39,7 @@ class Fake:
         self.check_name = "tests"
         self.tasks = []
         self.install_ok = True
+        self.agent_status = "agent workspace rebuilt"
         self.reports = []
         self.downloads = 0
 
@@ -71,7 +72,7 @@ def fake(tmp_path):
                 return self.send(200, NEW, "text/plain")
             if p.startswith("/codeload/o/r/tar.gz/"):
                 f.downloads += 1
-                return self.send(200, tarball(f.install_ok), "application/gzip")
+                return self.send(200, tarball(f.install_ok, f.agent_status), "application/gzip")
             return self.send(404, {})
 
         def do_POST(self):
@@ -135,3 +136,20 @@ def test_automatic_install_requires_a_successful_tests_workflow(fake):
     assert run(fake) == OLD and fake.downloads == 0
     fake.check_name, fake.ci = "tests", "skipped"
     assert run(fake) == OLD and fake.downloads == 0
+
+
+def test_runner_rebuild_failure_restores_the_installed_baseline(fake):
+    fake.pending["auto"] = True
+    fake.agent_status = "agent workspace NOT updated"
+    previous = fake.dest / "releases" / OLD
+    previous.mkdir(parents=True)
+    (previous / "install.sh").write_text(
+        'echo restored > "$VAC_HOME/marker"\necho "agent workspace rebuilt" > "$VAC_HOME/.agent-update"\n'
+    )
+    (fake.dest / ".release-current").write_text(str(previous) + "\n")
+    with (fake.dest / ".env").open("a") as env:
+        env.write("COMPOSE_PROFILES=autopilot,agent\n")
+    assert run(fake) == OLD
+    assert (fake.dest / "marker").read_text().strip() == "restored"
+    assert (fake.dest / ".release-current").read_text().strip() == str(previous)
+    assert "previous version was restored" in fake.reports[-1]["last"]
