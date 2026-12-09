@@ -1188,7 +1188,7 @@ class AgentManager:
         # Context Bridge's most recent records are not relevance-ranked and may be stale after an edit.
         knowledge, _ = self.knowledge.for_task(prompt, repo)
         if knowledge:
-            context_parts.append(knowledge)
+            context_parts.append("=== PROJECT KNOWLEDGE ===\n" + knowledge)
 
         if context["recent_decisions"]:
             context_parts.append("\n=== RECENT DECISIONS & EVENTS ===")

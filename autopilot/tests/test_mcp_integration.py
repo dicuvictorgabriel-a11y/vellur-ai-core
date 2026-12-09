@@ -486,7 +486,7 @@ class TestContextBridgeAgentIntegration:
                 VALUES (?,?,?,?,?,?,?,?,?)""",
              (now, now, "running", "owner/repo", "", "vellur-coder", "Test task", "", 1))
         
-        prompt = agent._first_prompt("Write code", "owner/repo", task_id=1)
+        prompt = agent._first_prompt("Write code using the stored content", "owner/repo", task_id=1)
         
         # Verify context sections are included
         assert "PROJECT KNOWLEDGE" in prompt or "RECENT DECISIONS" in prompt or "ACTIVE GPU SESSIONS" in prompt or "SYSTEM HEALTH" in prompt or "LATEST RELEASE" in prompt or "SCREENSHOTS" in prompt
@@ -514,14 +514,14 @@ class TestContextBridgeAgentIntegration:
                 VALUES (?,?,?,?,?,?,?,?,?)""",
              (now, now, "running", "owner/repo", "", "vellur-coder", "Test task", "", 1))
         
-        prompt = agent._first_prompt("Write code", "owner/repo", task_id=1)
+        prompt = agent._first_prompt("Write code using the stored content", "owner/repo", task_id=1)
         
         # Count occurrences of "Test Knowledge" - should appear once (from context bridge)
         # Knowledge class also adds it, so we need to check it's not duplicated
         count = prompt.count("Test Knowledge")
         # The context bridge and Knowledge class both read from the same source
         # but the prompt should only include it once via the context bridge
-        assert count >= 1  # At least once
+        assert count == 1  # Relevant knowledge is included exactly once
         
     def test_context_bounded_by_limits(self, full_setup):
         """Test that context is bounded by max_items and max_tokens."""
@@ -550,7 +550,7 @@ class TestContextBridgeAgentIntegration:
                 VALUES (?,?,?,?,?,?,?,?,?)""",
              (now, now, "running", "owner/big-repo", "", "vellur-coder", "Test task", "", 1))
         
-        prompt = agent._first_prompt("Write code", "owner/big-repo", task_id=1)
+        prompt = agent._first_prompt("Write code using the stored content", "owner/big-repo", task_id=1)
         
         # Prompt should be bounded (not contain all 100 messages)
         # The context service limits to max_items=30 by default

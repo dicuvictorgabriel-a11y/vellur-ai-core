@@ -59,6 +59,8 @@ Local measurements in Cloud, Node 24, software Chromium; no paid inference or ph
   from 189,784 to 199,628 bytes (+5.2%). The original was preserved; this change would be rejected as a size optimization.
 - Real Chromium/Spector single-frame capture returned one GL clear command. Capture validates the integration recipe,
   not GPU timing or production-game performance. No game runtime depends on Spector.
+- Synthetic retrieval with 1,001 project records returned the relevant older benchmark in 0.275 ms median /
+  0.471 ms p95 over 100 queries, with a 354-character block. Recent-only retrieval would miss that older record.
 - Tests cover gameplay/backend skill selection, bounded discovery, relevant memory after 12 unrelated newer records,
   deprecated memory exclusion, workspace decisions, repository privacy, feedback idempotency and QA-backed history.
 - Added paid AI calls and tokens from extra model invocations: zero. Skill metadata has a small per-game listing
