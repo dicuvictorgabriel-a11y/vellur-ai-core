@@ -365,8 +365,12 @@ class Session {
   }
 
   async gameStart() {
-    const marked = this.page.locator('[data-nova-start]:visible').first();
-    if (await marked.count()) return marked;
+    const marked = this.page.getByRole('button').and(this.page.locator('[data-nova-start]:visible'));
+    if (await marked.count() === 1) {
+      const label = await marked.evaluate(el => el.getAttribute('aria-label') || el.innerText || el.value || '',
+                                          undefined, { timeout: 500 }).catch(() => '');
+      if (label && !DANGER_RX.test(label)) return marked;
+    }
     const buttons = this.page.getByRole('button', { name: START_GAME });
     return await buttons.count() === 1 && await buttons.first().isVisible() ? buttons.first() : null;
   }

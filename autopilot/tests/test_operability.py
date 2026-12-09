@@ -306,6 +306,7 @@ def test_browser_game_checks_playable_state_and_readability(rn, tmp_path, dark):
     # Discovery works without a workflow hint or state marker in the title.
     html = html.replace(' data-nova-state="title"', '')
     if dark:
+        html = html.replace('<button id="start">Play</button>', '<button id="start" data-nova-start>Enter arena</button>')
         html = html.replace("['#121a24', '#222e40', '#24374f', '#91b5cc']", "['#020202', '#070707', '#111111', '#171717']")
     op = {"matrix": "baseline", "workspace": True}
     controls = [{"name": "Pause from gameplay", "initial_state": "gameplay",
