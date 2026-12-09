@@ -503,6 +503,8 @@ def judge(checklist: dict, claims: dict, facts: dict, claim: str, tools: bool = 
                              else f"{len(syn['results'])} check(s) passed"))
 
     tests = facts.get("tests")
+    tests_required = any("tests" in c.get("needs", []) and c.get("level") == "mandatory"
+                         for c in checklist.get("criteria", []))
     if tests is not None:
         if tests.get("reused"):
             checks.append(_check("tests", "Project tests (run by NOVA)", "passed", "unchanged since they passed"))
@@ -513,7 +515,10 @@ def judge(checklist: dict, claims: dict, facts: dict, claim: str, tools: bool = 
             checks.append(_check("tests", "Project tests (run by NOVA)", status,
                                  f"{tests.get('command')} → exit {tests.get('exit')}" + ("" if ok else f": {tests.get('output', '')[-400:]}")))
         else:
-            checks.append(_check("tests", "Project tests (run by NOVA)", "skipped", tests.get("reason", ""), mandatory=False))
+            checks.append(_check("tests", "Project tests (run by NOVA)", "unavailable" if tests_required else "skipped",
+                                 tests.get("reason", ""), mandatory=tests_required))
+    elif tests_required and "tests" not in (facts.get("reused") or []):
+        checks.append(_check("tests", "Project tests (run by NOVA)", "unavailable", "no project test result"))
 
     browser_needed = (bool(needs.get("browser")) and not xbox) or web_changed
     if xbox and (facts.get("xbox") or {}).get("engine") == "unity6":
@@ -655,7 +660,7 @@ def judge(checklist: dict, claims: dict, facts: dict, claim: str, tools: bool = 
 
 
 LINKED = ("browser", "webgl", "responsive", "interaction", "workspace", "panels", "orientation", "touch",
-          "input_integrity", "hover", "mobile_reach", "inventory")
+          "input_integrity", "hover", "mobile_reach", "inventory", "tests", "xbox_tests")
 
 
 def _controls_check(vps: list, needs: dict) -> dict:

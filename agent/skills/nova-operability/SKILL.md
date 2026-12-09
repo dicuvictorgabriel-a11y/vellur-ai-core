@@ -86,6 +86,30 @@ loop.
   zoom/drag, and handle Safari's `gesturestart`/`gesturechange`. Emulation is not a physical iPhone: say "not tested on
   a real iPhone" if you did not test one.
 
+### Mobile gameplay (default for games with movement or vehicles)
+
+- **On foot:** left floating movement stick with a radial deadzone and smooth response. Move using the camera's
+  actual ground-plane forward/right vectors (preserve diagonal speed). Swipe directly on the right to look, even
+  while stationary. Right looks right and up looks up by default. Keep action, look and movement independent.
+- **Vehicles:** left horizontal steering plus separate hold-to-accelerate and brake/reverse buttons. Brake first
+  while travelling forward, then reverse when stopped. Steering alone never changes throttle. Forward + right must
+  turn the nose toward the vehicle's right. Test the reverse turn against the chosen steering model: for a car,
+  right lock in reverse sends the rear right and turns the nose left. Use the actual vehicle transform and signed
+  longitudinal speed, never the character's camera-relative motion. Keep swipe look independent.
+- **Change layouts** on enter/exit. Clear held gameplay input when changing modes, losing pointer capture or focus.
+  Keep pointer ownership by ID from press to release, so cancelling a look finger does not release the throttle.
+  Tune sensitivity, acceleration and deadzones on a small touch screen. Deviate from the defaults only for a
+  product requirement and test the resulting control scheme.
+- **Prove signed motion.** Use real touch gestures with Playwright, or the engine's existing input tests. Project actual
+  displacement onto independently observed camera forward/right vectors at two headings. Check forward/right/left/back
+  and diagonals, look from rest on both axes, then movement + look + action with pointers held together. From an
+  initial vehicle pose measure signed nose rotation and travel for both steering directions in forward and reverse.
+  Check layout switching and cancellation with another finger still held. Returning to the starting pose cannot
+  prove a sign. Cite project tests and use the existing probe for browser camera and action evidence.
+- **Reuse:** use the project's input system, Unity Input System or Godot input actions where available. For browsers,
+  adapt the existing pointer pattern and use [mobile-controls.mjs](references/mobile-controls.mjs) where needed.
+  Set `data-nova-look` on the right swipe zone so the existing browser check starts its gesture there.
+
 ## 4. Declare what matters: `.nova/controls.json`
 
 NOVA scans controls generically, but it cannot know every intended result. For each important control, declare

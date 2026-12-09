@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -29,6 +30,70 @@ def req(text: str, ttype: str = "development", acceptance: str = "") -> str:
 def test_type_labels_match_the_ticket_types():
     assert wf.TYPE_LABELS == {label: key for key, label in TYPES.items()}
     assert wf.ticket_type(req("x", "3d")) == "3d" and wf.ticket_type("plain task") == ""
+
+
+def test_mobile_gameplay_standards_are_selected_without_a_mobile_request():
+    new = wf.classify(req("Build a racing game with boats and a third-person camera."))
+    fix = wf.classify(req("Fix vehicle steering so forward-right turns the boat right.", "bug"))
+    for selected in (new, fix):
+        assert "nova-operability" in selected["skills"]
+        assert "stationary swipe look" in wf.prompt_section(selected)
+        assert any("input_integrity" in c["needs"] and "tests" in c["needs"]
+                   for c in wf.operability_criteria(selected))
+    assert not wf.classify(req("Fix autosave in a 3D camera editor."))["gameplay_controls"]
+    assert not wf.classify(req("Deploy a gameplay test runner.", "infrastructure"))["gameplay_controls"]
+
+    checklist = {"criteria": []}
+    qa.add_standard_criteria(checklist, wf.operability_criteria(fix))
+    result = qa.judge(checklist, {"C1": {"status": "done"}}, {
+        "cites": [{"id": "C1", "path": "vehicle.test.js", "exists": True}],
+        "tests": {"ran": False, "reason": "no project test result"},
+    }, "COMPLETE")
+    assert result["delivery"] == "unverified" and not result["correctable"]
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Node is required for the browser adapter test")
+def test_mobile_control_adapter_keeps_held_inputs_independent():
+    module = SKILLS / "nova-operability" / "references" / "mobile-controls.mjs"
+    subprocess.run(["node", "--input-type=module", "-", module.as_uri()], check=True, text=True, input="""
+        import assert from 'node:assert/strict';
+        const {mobileControls} = await import(process.argv[2]);
+        globalThis.window = new EventTarget();
+        globalThis.document = new EventTarget();
+        function control() {
+          return Object.assign(new EventTarget(), {
+            style: {}, setPointerCapture() {}, hasPointerCapture() { return false; }
+          });
+        }
+        function send(el, type, id, x = 0, y = 0) {
+          el.dispatchEvent(Object.assign(new Event('pointer' + type), {
+            pointerId: id, clientX: x, clientY: y, pointerType: 'touch'
+          }));
+        }
+        const stick = control(), look = control(), throttle = control(), brake = control(), action = control();
+        const input = mobileControls({stick, look, throttle, brake, action});
+        assert(throttle.hidden && brake.hidden);
+        send(look, 'down', 1); send(look, 'move', 1, 23, -10);
+        assert.deepEqual(input.takeLook(), {yaw:23, pitch:10});
+        send(stick, 'down', 2); send(stick, 'move', 2, -25, -28);
+        send(action, 'down', 3);
+        assert(input.read().right < 0 && input.read().forward > 0 && input.read().action);
+        input.setMode('vehicle');
+        assert(!throttle.hidden && !brake.hidden && !input.read().action && input.read().forward === 0);
+        send(stick, 'down', 4); send(stick, 'move', 4, 36, -45);
+        assert(input.read().steer > 0 && !input.read().accelerate && input.read().forward === 0);
+        send(throttle, 'down', 5); send(look, 'down', 6); send(look, 'move', 6, 12, 0);
+        assert(input.read().accelerate && input.read().steer > 0 && input.takeLook().yaw === 12);
+        send(look, 'cancel', 6);
+        assert(input.read().accelerate && input.read().steer > 0);
+        send(look, 'down', 7); send(look, 'move', 7, -12, 0);
+        assert.equal(input.takeLook().yaw, -12);
+        send(throttle, 'up', 5); send(brake, 'down', 8);
+        assert(!input.read().accelerate && input.read().brake && input.read().steer > 0);
+        input.setMode('foot');
+        assert(throttle.hidden && brake.hidden && !input.read().brake && input.read().steer === 0);
+        input.dispose();
+    """, timeout=10)
 
 
 def test_small_ui_change_gets_only_the_light_design_skills():
@@ -121,6 +186,15 @@ async def test_runner_receives_the_chosen_skills_and_the_workflow_section(agents
     assert runner.meta["skills"] == ["nova-design", "nova-operability", "playwright-cli", "verification-before-completion"]
     assert "## NOVA workflow for this task (Simple change, visual interface)" in runner.meta["prompt"]
     assert mgr.detail(tid)["workflow"]["class"] == "simple"
+
+
+async def test_gameplay_request_sends_the_mobile_standard_to_the_runner(agents):
+    _, _, mgr, runner, _, _ = agents(workflow=True)
+    runner.runs = [[oc("text", text="Done.\nSTATUS: COMPLETE"), oc("step_finish", reason="stop")]]
+    tid = (await mgr.create(req("Fix vehicle steering so forward-right really turns right.", "bug"), "vellur-coder"))["id"]
+    await wait_final(mgr, tid)
+    assert "nova-operability" in runner.meta["skills"]
+    assert "Mobile gameplay is a default" in runner.meta["prompt"]
 
 
 async def test_workflow_off_keeps_the_previous_payload(agents):
