@@ -6,7 +6,7 @@ import hmac
 import json
 import os
 import time
-from typing import Optional
+from typing import Literal, Optional
 
 import asyncio
 import re
@@ -74,6 +74,10 @@ class FollowBody(BaseModel):
     visual_inspection: Optional[bool] = None
     auto_screenshots: Optional[bool] = None
     attachments: list[str] = Field(default_factory=list)
+
+
+class VerificationProfileBody(BaseModel):
+    profile: Literal["auto", "game"]
 
 
 class CheckpointBody(BaseModel):
@@ -702,6 +706,13 @@ def register(app: FastAPI, ctrl: Controller, router: Router, agent: AgentManager
         try:
             visual, shots = visual_prefs(body)
             return await agent.message(tid, body.text, body.model, visual, shots, body.attachments)
+        except AgentError as e:
+            return err(e)
+
+    @app.patch("/autopilot/api/agent/tasks/{tid}/verification-profile", dependencies=[Depends(admin_write)])
+    async def task_verification_profile(tid: int, body: VerificationProfileBody):
+        try:
+            return agent.set_verification_profile(tid, body.profile)
         except AgentError as e:
             return err(e)
 

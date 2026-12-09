@@ -292,6 +292,7 @@ export interface TaskWorkflow {
 /** NOVA's own verification of a delivery (app/quality.py), separate from the agent's claim and the owner's acceptance. */
 export interface TaskQuality {
   enabled: boolean;
+  verification_profile?: "auto" | "game";
   delivery: "verified" | "unverified" | "failed" | "pending" | string;
   run?: number | null;
   checked_at?: number | null;

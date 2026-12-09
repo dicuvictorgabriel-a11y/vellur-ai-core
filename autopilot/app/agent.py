@@ -857,6 +857,7 @@ class AgentManager:
         last = q.get("last") or {}
         crit = {c["id"]: c for c in last.get("criteria", [])}
         return {"enabled": bool(q.get("enabled")), "delivery": last.get("delivery") or "pending",
+                "verification_profile": q.get("verification_profile", "auto"),
                 "run": last.get("run"), "checked_at": last.get("at"),
                 "criteria": [{**c, "status": crit.get(c["id"], {}).get("status", "pending"),
                               "why": crit.get(c["id"], {}).get("why", "")} for c in q["checklist"]["criteria"]],
@@ -865,6 +866,20 @@ class AgentManager:
                 "history": q.get("history", [])[-10:], "budget_usd": q.get("budget_usd", 0),
                 "cost_usd": round(self.router.tag_cost(f"task:{tid}"), 4), "seconds": last.get("seconds"),
                 "shots": last.get("shots", [])}
+
+    def set_verification_profile(self, tid: int, profile: str) -> dict:
+        t = self.task(tid)
+        if not t:
+            raise AgentError("not_found", "unknown task", 404)
+        if self._busy(tid) or t["state"] not in FINAL:
+            raise AgentError("busy", "change the profile after the run stops", 409)
+        q = self.quality(tid)
+        if not q.get("enabled") or profile not in ("auto", "game"):
+            raise AgentError("invalid", "verification is required and the profile must be auto or game", 400)
+        if profile != q.get("verification_profile", "auto"):
+            q["verification_profile"] = profile
+            self._save_quality(tid, q)
+        return self.quality_view(tid)
 
     def _quality_prompt(self, tid: int, first: bool) -> str:
         q = self.quality(tid)
@@ -926,6 +941,8 @@ class AgentManager:
         tools = bool(self.task_tools(tid).get("tools"))
         design = bool(self.workflow(tid).get("visual"))
         operability = self.workflow(tid).get("operability")
+        if q.get("verification_profile") == "game":
+            operability = {**(operability or {}), "verification_profile": "game"}
         xbox = bool(self.xbox and self.xbox.task_enabled(tid))
         spec = qa.verify_spec(q["checklist"], claims, tools, q.get("previous"), design=design, operability=operability,
                               xbox={"build_number": self.xbox.next_build_number()} if xbox else None)
@@ -967,7 +984,9 @@ class AgentManager:
             q["previous"] = {k: {"fingerprint": fp, "passed": k in passed} for k, fp in (facts.get("fingerprints") or {}).items()}
             q["facts"] = {k: facts[k] for k in ("tests", "browser", "design") if facts.get(k)}
             verdict["seconds"] = facts.get("seconds")
-            verdict["shots"] = [v["screenshot"] for v in ((facts.get("browser") or {}).get("viewports") or []) if v.get("screenshot")]
+            verdict["fingerprints"] = facts.get("fingerprints") or {}
+            vps = (facts.get("browser") or {}).get("viewports") or []
+            verdict["shots"] = [v[k] for k in ("screenshot", "entry_screenshot") for v in vps if v.get(k)]
         verdict.update(run=run, at=time.time())
         if xbox and facts is not None:
             try:
@@ -980,7 +999,8 @@ class AgentManager:
                     f"{s['label']} {s['status']}" for s in b["stages"] if s.get("status") not in ("unknown", None)))
         q["last"] = verdict
         q.setdefault("history", []).append({"run": run, "delivery": verdict["delivery"], "failed": verdict["failed"][:12],
-                                            "attempt": int(q.get("attempts") or 0), "at": verdict["at"]})
+                                            "attempt": int(q.get("attempts") or 0), "at": verdict["at"],
+                                            "fingerprints": verdict.get("fingerprints") or {}})
         self._save_quality(tid, q)
         self.db.kv_set(guard_key, {})
         text = qa.summary(verdict)
@@ -1030,6 +1050,13 @@ class AgentManager:
         """Why no automatic correction may start ("" when one may)."""
         if int(q.get("attempts") or 0) >= int(q.get("limit") or 0):
             return f"the limit of {q.get('limit', 0)} automatic correction(s) is reached"
+        history = q.get("history") or []
+        if len(history) >= 2:
+            old, last = history[-2:]
+            fingerprints = last.get("fingerprints") or {}
+            if (last.get("attempt") and fingerprints.get("tests") and fingerprints == old.get("fingerprints")
+                    and last.get("failed") == old.get("failed") and last.get("run") == old.get("run", 0) + 1):
+                return "the correction left the project and verification failures unchanged"
         budget = float(q.get("budget_usd") or 0)
         if budget and self.router.tag_cost(f"task:{tid}") >= budget:
             return f"the request's budget (${budget:.2f}) is used up"
@@ -1214,7 +1241,8 @@ class AgentManager:
             await self._one_run(tid, prompt, first, tag, visual_inspection, auto_screenshots)
             for _ in range(AUTO_CONTINUE):
                 t = self.task(tid)
-                if not (t["state"] == "done" and t["report"].get("stop_reason") == "length"):
+                if not (t["state"] == "done" and t["report"].get("stop_reason") == "length"
+                        and t["report"].get("outcome") == "incomplete"):
                     break
                 run = int(t["runs"]) + 1
                 self._set(tid, state="queued", runs=run, outcome="")
@@ -1620,7 +1648,7 @@ class AgentManager:
                                        "or add a backup model to this route in Models.")
         elif final == "failed":
             outcome, why = "failed", "The agent process failed: " + (errors[0] if errors else "unknown error")
-        elif stop_reason == "length":
+        elif stop_reason == "length" and not claim:
             outcome, why = "incomplete", ("The model's reply was cut off at its output limit, so the agent stopped in the "
                                           "middle of the work. Send a follow-up such as “continue” to resume.")
         elif errors:

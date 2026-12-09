@@ -122,6 +122,8 @@ def classify(prompt: str, criteria: int = 0, design: bool = True, ttype: Optiona
         stages.discard("design")
         conditional.pop("design", None)
     op = operability(chosen["id"], low, visual, full)
+    if op is not None and gameplay:
+        op["gameplay"] = True
     if gameplay_motion and op and op["viewport"]:
         op["touch"] = True
     return {"class": chosen["id"], "title": chosen["title"], "reason": reason, "ticket_type": ttype,
@@ -224,7 +226,7 @@ def prompt_section(w: dict) -> str:
         op = w.get("operability") or {}
         lines.append("Operability: every visible control must really work (no dead buttons or fake success) on "
                      "desktop and on a phone in portrait with touch"
-                     + ("; the workspace stays usable in portrait and landscape, panels collapse" if op.get("viewport") else "")
+                     + ("; check the usable workspace in its active state in portrait and landscape" if op.get("viewport") else "")
                      + ". NOVA activates each control after your run; declare key outcomes in `.nova/controls.json` "
                      "(see `nova-operability`).")
     lines.append(RUN_RULES)

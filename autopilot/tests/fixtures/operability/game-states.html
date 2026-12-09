@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gameplay QA fixture</title>
+<style>
+  body { margin: 0; color: white; background: #101015; font: 20px system-ui; }
+  canvas { display: block; width: 100vw; height: 100dvh; }
+  .menu { position: fixed; inset: 0; background: #17243b; display: grid; place-content: center; }
+  [hidden] { display: none !important; }
+  button { min-height: 44px; }
+  #pause { position: fixed; top: 10px; right: 10px; }
+</style>
+<canvas id="scene" data-nova-workspace></canvas>
+<section id="title" class="menu" data-nova-state="title"><h1>Night run</h1><button id="start">Play</button></section>
+<button id="pause" hidden>Pause</button>
+<section id="overlay" class="menu" data-nova-state="pause" hidden><h2>Paused</h2><button id="resume">Resume</button></section>
+<script>
+  const scene = document.querySelector('#scene'), title = document.querySelector('#title');
+  const start = document.querySelector('#start'), pause = document.querySelector('#pause');
+  const overlay = document.querySelector('#overlay'), resume = document.querySelector('#resume');
+  const g = scene.getContext('2d');
+  const palette = ['#121a24', '#222e40', '#24374f', '#91b5cc'];
+  function draw() {
+    scene.width = scene.clientWidth; scene.height = scene.clientHeight;
+    for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) {
+      g.fillStyle = palette[(x + y) % palette.length];
+      g.fillRect(x * scene.width / 8, y * scene.height / 8, Math.ceil(scene.width / 8), Math.ceil(scene.height / 8));
+    }
+  }
+  start.onclick = () => { title.hidden = true; pause.hidden = false; draw(); };
+  pause.onclick = () => { pause.hidden = true; overlay.hidden = false; };
+  resume.onclick = () => { overlay.hidden = true; pause.hidden = false; };
+  window.addEventListener('resize', draw);
+</script>
+</html>
