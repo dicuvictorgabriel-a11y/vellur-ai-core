@@ -136,6 +136,7 @@ services:
     # zombies and exhaust pids_limit=1024 (Runtime Health incident 2026-12-08). A tiny init reaps them; the runner
     # also group-kills tool timeouts (agent/runner.py:_run_group) so no working browser is left running.
     init: true
+    shm_size: 256m
     environment:
       AGENT_RUNNER_SECRET: ${AGENT_RUNNER_SECRET:-}
       VELLUR_IMAGE_URL: "http://autopilot:8080/autopilot/api/agent/images"

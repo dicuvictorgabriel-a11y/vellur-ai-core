@@ -909,6 +909,8 @@ class AgentManager:
                 job.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await job
+                with contextlib.suppress(AgentError):
+                    await self._runner("POST", f"/tasks/{tid}/cancel", timeout=5)
                 self._ev(tid, run, "notice", text="Verification stopped by the owner.")
                 return False
         job.result()
@@ -1375,8 +1377,7 @@ class AgentManager:
         if final == "failed" and not error:
             error = f"the agent process exited with code {info.get('exit')}"
             if str(info.get("exit")) in ("-9", "137"):
-                error += (" (killed: almost always out of memory — the agent workspace has 3.5 GB. Ask for smaller "
-                          "steps, e.g. build or test one part at a time, and do not run the preview and a build together)")
+                error += " (SIGKILL; check the runner's memory limit and container restart history)"
         report = self._report(tid, run, final, error, files, self.router.tag_cost(tag) - cost0)
         if final == "done" and report["outcome"] in ("completed", "unverified", "partial", "needs_attention"):
             if not await self._verify_unless_stopped(tid, run, report):
@@ -1535,7 +1536,10 @@ class AgentManager:
             names = (await self._runner("GET", f"/tasks/{tid}/shots")).json().get("shots", [])
         except AgentError:
             return
-        have = {e["data"].get("name") for e in self.events(tid, 0, 100000) if e["kind"] == "shot"}
+        if not names:
+            return
+        have = {_loads(row["data"], {}).get("name") for row in self.db.all(
+            "SELECT data FROM task_events WHERE task_id=? AND kind='shot'", (tid,))}
         folder = os.path.join(self.env.data_dir, "shots", f"t{tid}")
         for n in names:
             if n in have or not SHOT_RE.match(n):
@@ -1557,7 +1561,11 @@ class AgentManager:
 
     def _report(self, tid: int, run: int, final: str, error: str, files: list, run_cost: float) -> dict:
         """What the owner reads at the end of a run. Built only from recorded facts; the outcome is judged, not assumed."""
-        evs = [e for e in self.events(tid, 0, 100000) if e["run"] == run or e["kind"] in ("user", "shot")]
+        evs = self.db.all(
+            "SELECT run,kind,data FROM task_events WHERE task_id=? "
+            "AND (kind IN ('user','shot') OR (run=? AND kind IN ('text','step','tool','error'))) ORDER BY id", (tid, run))
+        for e in evs:
+            e["data"] = _loads(e["data"], {})
         run_evs = [e for e in evs if e["run"] == run]
         texts = [e["data"]["text"] for e in run_evs if e["kind"] == "text" and e["data"].get("text", "").strip()]
         final_text = texts[-1] if texts else ""

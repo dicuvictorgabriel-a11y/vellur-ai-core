@@ -154,7 +154,15 @@ if [ ! -f "$DEST/.env" ]; then
 else ok "Keeping existing $DEST/.env"; fi
 
 step "4/6 Start"
-vac start
+# The runner is recreated only after its new image is built and its work is idle.
+services=(gateway)
+for service in gpu:gpu-tunnel ui:webui; do
+	profile=${service%%:*}
+	if grep -Eq "^COMPOSE_PROFILES=(.*,)?${profile}(,|$)" "$DEST/.env"; then
+		services+=("${service#*:}")
+	fi
+done
+vac start "${services[@]}"
 for i in $(seq 1 40); do [ "$(docker inspect -f '{{.State.Health.Status}}' vellur-ai-gateway 2>/dev/null)" = healthy ] && break; sleep 3; done
 [ "$(docker inspect -f '{{.State.Health.Status}}' vellur-ai-gateway)" = healthy ] || die "Gateway not healthy. See: sudo vac logs gateway"
 ok "Gateway healthy"
@@ -188,6 +196,9 @@ if [ "${VAC_SKIP_AUTOPILOT:-0}" != 1 ]; then
 		printf 'agent workspace NOT updated: only %s MB disk free (3000 needed)\n' "$DISK_NOW" > "$DEST/.agent-update"
 	else warn "Skipped the agent workspace (needs 2.5 GB free RAM and 8 GB disk): sudo vac agent enable"
 		printf 'agent workspace not enabled\n' > "$DEST/.agent-update"; fi
+	if [ "$AGENT_ON" = 1 ] && ! grep -qx 'agent workspace rebuilt' "$DEST/.agent-update"; then
+		die "The running agent was not updated. See $DEST/.agent-update."
+	fi
 fi
 
 step "5/6 Publish (HTTPS)"

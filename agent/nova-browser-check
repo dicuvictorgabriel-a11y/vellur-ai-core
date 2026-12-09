@@ -756,7 +756,7 @@ class Session {
       return { verdict, before, after };
     };
     const gesture = async (from, to) => (await gestureFrames(from, to)).verdict;
-    // 1. Horizontal look both ways: the opposite drag must undo the first (direction is correct, not a one-way increment).
+    // 1. Horizontal look both ways. Pixel reversibility tests symmetry while yaw measures direction.
     const pt0 = await this.probeState();
     const right = await gestureFrames([[cx, cy]], [[Math.min(this.vp.width - 2, cx + 90), cy]]);
     const pt1 = await this.probeState();
@@ -766,7 +766,8 @@ class Session {
     // Reversibility (below) is blind to an inverted sign because equal opposite drags still cancel out; the probe
     // reads the actual yaw so a right drag that turns the view left is caught.
     if (pt0 && pt1 && pt2 && typeof pt0.yaw === 'number' && typeof pt1.yaw === 'number' && typeof pt2.yaw === 'number') {
-      const dR = pt1.yaw - pt0.yaw, dL = pt2.yaw - pt1.yaw;
+      const yawDelta = (end, start) => ((((end - start + 180) % 360) + 360) % 360) - 180;
+      const dR = yawDelta(pt1.yaw, pt0.yaw), dL = yawDelta(pt2.yaw, pt1.yaw);
       if (Math.abs(dR) < 1.5) res.dir_h = 'weak: dragging right barely turned the view';
       else if (dR <= 0) res.dir_h = 'inverted: dragging right turned the view left';
       else if (dL >= 0) res.dir_h = 'asymmetric: dragging left did not turn back';
@@ -779,8 +780,14 @@ class Session {
       const returned = gridDist(right.before.grid, left.after.grid);
       res.reversible = returned <= Math.max(2.5 * gNoise, 0.6 * moved);
     } else res.reversible = false;
-    // 2. Vertical look (informational: some cameras only orbit horizontally).
-    res.vertical = (await gestureFrames([[cx, cy]], [[cx, Math.max(1, cy - 90)]])).verdict;
+    // 2. A vertical swipe must increase the actual pitch when the app exposes it.
+    const up = await gestureFrames([[cx, cy]], [[cx, Math.max(1, cy - 90)]]);
+    const pt3 = await this.probeState();
+    res.vertical = up.verdict;
+    if (!up.error && typeof pt2?.pitch === 'number' && typeof pt3?.pitch === 'number') {
+      const pitch = pt3.pitch - pt2.pitch;
+      res.vertical = pitch < -1 ? 'inverted: dragging up looked down' : pitch > 1 ? 'ok' : 'weak';
+    }
     // 3. Settle: after the finger lifts the view must stop (a stuck pointer keeps rotating).
     const s1 = await shot(); await this.page.waitForTimeout(450); const s2 = await shot();
     if (!s1.grid || !s2.grid) res.settle = 'unavailable';
@@ -797,12 +804,14 @@ class Session {
       await this.page.waitForTimeout(150);
       const rec = await gestureFrames([[cx, cy]], [[Math.min(this.vp.width - 2, cx + 50), cy]]);
       const after = this.out.page_errors.slice(errsCancel);
-      res.cancel = after.length ? 'error after cancel: ' + after[0] : (rec.verdict === 'changed' ? 'recovered' : 'stuck (a drag after cancel changed nothing)');
+      res.cancel = after.length ? 'error after cancel: ' + after[0] : rec.verdict === 'changed' ? 'recovered'
+        : rec.verdict === 'no change' ? 'stuck (a drag after cancel changed nothing)' : rec.verdict;
     }
     // 5. Two independent pointers, then release: the scene must respond and a single drag must still work afterwards.
     res.pinch = await gesture([[cx - 30, cy], [cx + 30, cy]], [[Math.max(1, cx - 110), cy], [Math.min(this.vp.width - 2, cx + 110), cy]]);
     const post = await gestureFrames([[cx, cy]], [[Math.min(this.vp.width - 2, cx + 60), cy + 8]]);
-    res.after_pinch = post.verdict === 'changed' ? 'ok' : (String(post.verdict).startsWith('error') ? post.verdict : 'stuck (a drag after a two-finger gesture changed nothing)');
+    res.after_pinch = post.verdict === 'changed' ? 'ok' : post.verdict === 'no change'
+      ? 'stuck (a drag after a two-finger gesture changed nothing)' : post.verdict;
     return res;
   }
 
@@ -926,6 +935,9 @@ async function axe(s) {
   try {
     const pw = load();
     browser = await pw.chromium.launch({ executablePath: opts.exe || undefined, headless: true,
+                                         // Full Chromium uses a Unix socket under TMPDIR to lock its profile.
+                                         env: Buffer.byteLength(process.env.TMPDIR || '') > 60
+                                           ? { ...process.env, TMPDIR: '/tmp' } : process.env,
                                          args: ['--no-sandbox', '--disable-dev-shm-usage', '--hide-scrollbars', '--enable-unsafe-swiftshader'] });
     result.browser = { version: browser.version(), exe: opts.exe || '' };
     const probe = await browser.newPage();
@@ -996,7 +1008,9 @@ async function axe(s) {
       if (inv.length) { s.out.inventory = await s.inventory(inv); lap('inventory'); }
       // Direction and simultaneous input are judged from the app's own novaProbe() readback (desktop); apps without one
       // keep the pixel-only checks and simply skip this, so nothing gets slower unless it opts in.
-      if (opts.workspace && vp.name === 'desktop') { await s.goto(); s.wsInfo = await s.workspace(); s.out.input = await s.inputIntegrity(); lap('input'); }
+      if (opts.workspace && vp.name === 'desktop' && await s.probeState()) {
+        await s.goto(); s.out.input = await s.inputIntegrity(); lap('input');
+      }
       await s.close();
       s.out.ms = timing;
       result.viewports.push(s.out);

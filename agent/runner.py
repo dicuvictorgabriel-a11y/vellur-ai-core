@@ -151,7 +151,7 @@ def stop_cli_browsers(t, tid):
     if not shutil.which("playwright-cli"):
         return
     with contextlib.suppress(Exception):
-        subprocess.run(["playwright-cli", "kill-all"], cwd=os.path.join(t["dir"], "repo"), env=task_env(t, tid),
+        _run_group(["playwright-cli", "kill-all"], cwd=os.path.join(t["dir"], "repo"), env=task_env(t, tid),
                        stdin=subprocess.DEVNULL, capture_output=True, timeout=20)
 
 
@@ -552,7 +552,12 @@ def pump(t, stream, path):
                     raise ValueError
             except ValueError:
                 ev = {"type": "raw", "text": line}
+            part = ev.get("part")
+            report = part.get("text") if ev.get("type") == "text" and isinstance(part, dict) else None
             ev = clip(ev)
+            if isinstance(report, str) and len(report) > MAX_EVENT:
+                # The final STATUS and acceptance evidence often come after the summary.
+                ev["part"]["text"] = report if len(report) <= 20000 else report[:9500] + "\n…\n" + report[-10000:]
             ev["run"] = t["run"]
             if not t.get("session") and isinstance(ev.get("sessionID"), str):
                 t["session"] = ev["sessionID"]
@@ -696,6 +701,7 @@ def run_task(tid):
     t = tasks[tid]
     d, repo, home = t["dir"], os.path.join(t["dir"], "repo"), os.path.join(t["dir"], "home")
     log = open(os.path.join(d, "log"), "ab", buffering=0)
+    p = None
     try:
         initialize_repo(repo)
         ensure_excludes(repo)
@@ -720,16 +726,12 @@ def run_task(tid):
             if time.time() > limit or t.get("cancel"):
                 reason = "cancelled" if t.get("cancel") else "time limit"
                 log.write(f"\n[runner] stopping: {reason}\n".encode())
-                try:
-                    os.killpg(p.pid, signal.SIGTERM)
-                    time.sleep(3)
-                    os.killpg(p.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+                _stop_group(p)
                 t["state"] = "cancelled" if t.get("cancel") else "timeout"
                 break
             time.sleep(0.5)
-        p.wait()
+        if t["state"] == "running":
+            _stop_group(p)
         reader.join(timeout=10)
         t["exit"] = p.returncode
         stop_cli_browsers(t, tid)
@@ -750,6 +752,8 @@ def run_task(tid):
         t["state"] = "failed"
         t["error"] = str(e)[:300]
     finally:
+        if p is not None and p.poll() is None:
+            _stop_group(p)
         t["ended"] = time.time()
         t["proc"] = None
         log.close()
@@ -1220,8 +1224,8 @@ def wait_port_closed(port, seconds=3.0):
 def stop_preview():
     """Stop the preview server, including one left behind by an earlier runner process (its id is kept on disk)."""
     p = preview["proc"]
-    if p and p.poll() is None:
-        kill_group(p.pid)
+    if p:
+        _stop_group(p)
     try:
         old = int(open(PREVIEW_PID).read().strip())
         if (not p or old != p.pid) and _in_work(old):
@@ -1273,7 +1277,11 @@ def ensure_preview(tid, t, plan, wait=45):
             return ""
         if preview["proc"] is None or preview["proc"].poll() is not None:
             return "the preview command exited; see preview.log: " + preview_log(t)[-400:]
-        time.sleep(0.4)
+        cancel = getattr(_verification, "cancel", None)
+        if cancel is not None and cancel.wait(0.4):
+            raise VerificationStopped()
+        if cancel is None:
+            time.sleep(0.4)
     return f"the preview server did not open port {PREVIEW_PORT} within {wait}s; the command must listen on $PORT"
 
 
@@ -1519,8 +1527,13 @@ def cleanup():
     # a repository with many assets); counting it as "ended at 0" made it the oldest task and deleted the workspace of
     # the execution that was just running (owner report 2026-12-08, task 59 lost at its 30-minute limit).
     done = sorted((t["ended"], tid) for tid, t in tasks.items()
-                  if t["state"] not in ("created", "running") and t.get("ended") and t.get("proc") is None)
+                  if t["state"] not in ("created", "running") and t.get("ended") and not task_busy(t))
     for _, tid in done[:-KEEP_TASKS]:
+        t = tasks[tid]
+        if t["state"] in ("failed", "cancelled", "timeout") and (
+            t.get("changed") or t.get("error") == "the agent workspace restarted during this run"
+        ):
+            continue
         print(f"cleanup: removed the workspace of task {tid} (only the latest {KEEP_TASKS} are kept)", flush=True)
         if preview["tid"] == tid:
             stop_preview()
@@ -1711,39 +1724,56 @@ def check_cites(repo, cites):
     return out
 
 
-def _run_group(cmd, timeout, *, capture_output=False, text=False, **kw):
-    """Like subprocess.run(..., start_new_session=True, timeout=…), but the timeout tears down the WHOLE process group.
+def _stop_group(p, grace=2):
+    """Stop the tool's group and reap its direct child. Container init reaps adopted descendants."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(p.pid, sig)
+        except ProcessLookupError:
+            break
+        if sig == signal.SIGTERM:
+            deadline = time.monotonic() + grace
+            while time.monotonic() < deadline:
+                try:
+                    os.killpg(p.pid, 0)
+                except ProcessLookupError:
+                    break
+                p.poll()
+                time.sleep(0.05)
+    p.wait()
 
-    subprocess.run only SIGKILLs the direct child; grandchildren it spawned (node workers, Chromium, a dev server)
-    are orphaned. The runner does not reap them, so they pile up as zombies until the pids cgroup (1024) is exhausted
-    and every later chromium/npm launch fails with EAGAIN — the 2026-12-08 Runtime Health incident. The child leads its
-    own session, so one killpg reaches every descendant; we also sweep the group after a normal exit so a crashed tool
-    cannot leave a detached browser behind. Return value and TimeoutExpired semantics match subprocess.run.
-    """
+
+_verification = threading.local()
+
+
+class VerificationStopped(Exception):
+    pass
+
+
+def _run_group(cmd, timeout, *, capture_output=False, text=False, **kw):
+    """Clean up the tool's process group on success, error, timeout and cancellation."""
+    cancel = getattr(_verification, "cancel", None)
+    if cancel is not None and cancel.is_set():
+        raise VerificationStopped()
     if capture_output:
-        kw.setdefault("stdout", subprocess.PIPE)
-        kw.setdefault("stderr", subprocess.PIPE)
-    p = subprocess.Popen(cmd, start_new_session=True, **kw)
-    try:
-        out, err = p.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        for sig, grace in ((signal.SIGTERM, 3), (signal.SIGKILL, 10)):
-            with contextlib.suppress(ProcessLookupError, OSError):
-                os.killpg(p.pid, sig)
-            try:
-                out, err = p.communicate(timeout=grace)
-                break
-            except subprocess.TimeoutExpired:
-                out, err = b"", b""
-        raise
-    finally:
-        # deterministic cleanup: nothing in the tool's session may outlive this call
-        with contextlib.suppress(ProcessLookupError, OSError):
-            os.killpg(p.pid, signal.SIGKILL)
-    if text:
-        out = (out or b"").decode(errors="replace")
-        err = (err or b"").decode(errors="replace")
-    return subprocess.CompletedProcess(cmd, p.returncode, out, err)
+        kw.update(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    deadline = time.monotonic() + timeout
+    with subprocess.Popen(cmd, start_new_session=True, encoding="utf-8" if text else None,
+                          errors="replace" if text else None, **kw) as p:
+        try:
+            while True:
+                left = max(0, deadline - time.monotonic())
+                try:
+                    out, err = p.communicate(timeout=left if cancel is None else min(left, 0.25))
+                    break
+                except subprocess.TimeoutExpired:
+                    if cancel is not None and cancel.is_set():
+                        raise VerificationStopped()
+                    if time.monotonic() >= deadline:
+                        raise
+        finally:
+            _stop_group(p)
+        return subprocess.CompletedProcess(cmd, p.returncode, out, err)
 
 
 def _run_check(cmd, repo, env, timeout):
@@ -1853,7 +1883,8 @@ def browser_facts(tid, t, spec, env):
     if plan["mode"] == "command":
         why = ensure_preview(tid, t, plan, wait=60)
         if why:
-            return {"ran": False, "preview": "command", "reason": f"the preview did not start: {why}"[:600]}
+            return {"ran": False, "preview": "command", "unavailable": True,
+                    "reason": f"the preview did not start: {why}"[:600]}
     opts, inv_note = browser_opts(tid, t, spec, exe)
     shots = opts["outdir"]
     benv = dict(env, NODE_PATH=node_path(), TMPDIR=task_tmp(t))
@@ -2497,6 +2528,11 @@ def read_evidence(t):
                                "one JSON object with question, summary, target and findings (each with kind and evidence)")
     return out
 
+
+def task_busy(t):
+    return t["state"] in ("created", "running") or t.get("proc") is not None or t.get("verifying") is not None
+
+
 class H(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -2544,23 +2580,23 @@ class H(BaseHTTPRequestHandler):
                 return self.send(404, {"error": "this project has 3D models but no web page; open VELLUR 3D Studio"})
             return self.send(404, {"error": plan["why"]})
         if parts == ["healthz"]:
-            return self.send(200, {"ok": True, "busy": any(t["state"] in ("created", "running") for t in tasks.values()),
+            return self.send(200, {"ok": True, "busy": any(task_busy(t) for t in tasks.values()),
                                    "started": BOOT})
         if parts == ["tools"] and method == "GET":
             return self.send(200, {"tools": tool_catalog()})
         if parts == ["tools", "browser", "doctor"] and method == "POST":
-            if any(x["state"] in ("created", "running") for x in tasks.values()):
+            if any(task_busy(x) for x in tasks.values()):
                 return self.send(409, {"error": "an agent task is running; check again when it ends"})
             return self.send(200, browser_doctor())
         if parts == ["tools", "rea", "doctor"] and method == "POST":
-            if any(x["state"] in ("created", "running") for x in tasks.values()):
+            if any(task_busy(x) for x in tasks.values()):
                 return self.send(409, {"error": "an agent task is running; check again when it ends"})
             return self.send(200, rea_doctor())
         if parts == ["tools", "unity", "adopt"] and method == "POST":
             code, res = unity_adopt_overlay(json.loads(self.body(1_000_000) or b"{}"))
             return self.send(code, res)
         if parts == ["tools", "assets", "import"] and method == "POST":
-            if any(x["state"] in ("created", "running") for x in tasks.values()):
+            if any(task_busy(x) for x in tasks.values()):
                 return self.send(409, {"error": "an agent task is running; add the asset when it ends"})
             code, res = library_import(json.loads(self.body(10_000_000) or b"{}"))
             return self.send(code, res)
@@ -2570,7 +2606,7 @@ class H(BaseHTTPRequestHandler):
             meta = json.loads(self.body(1_000_000))
             tid = int(meta["id"])
             with lock:
-                if any(t["state"] in ("created", "running") for t in tasks.values()):
+                if any(task_busy(t) for t in tasks.values()):
                     return self.send(409, {"error": "busy"})
                 d = tdir(tid)
                 shutil.rmtree(d, ignore_errors=True)
@@ -2624,7 +2660,7 @@ class H(BaseHTTPRequestHandler):
             # Follow-up in the same workspace and the same OpenCode session (the agent keeps its context).
             body = json.loads(self.body(1_000_000))
             with lock:
-                if any(x["state"] in ("created", "running") for x in tasks.values()):
+                if any(task_busy(x) for x in tasks.values()):
                     return self.send(409, {"error": "busy"})
                 if not t.get("session"):
                     return self.send(410, {"error": "this task has no agent session to continue"})
@@ -2633,6 +2669,7 @@ class H(BaseHTTPRequestHandler):
                 t["meta"]["auto_screenshots"] = body.get("auto_screenshots") is True
                 t.update(state="running", started=time.time(), ended=None, exit=None, error="", cancel=False,
                          run=int(t.get("run") or 1) + 1)
+                save_state(t)
             threading.Thread(target=run_task, args=(tid,), daemon=True).start()
             return self.send(200, {"ok": True, "run": t["run"]})
         if method == "GET" and action == "events":
@@ -2640,12 +2677,25 @@ class H(BaseHTTPRequestHandler):
             after, out = int(q.get("after", "0") or 0), []
             try:
                 with open(os.path.join(t["dir"], "events.jsonl"), "rb") as f:
-                    for i, line in enumerate(f):
-                        if i >= after and len(out) < 400:
+                    st = os.fstat(f.fileno())
+                    ino, i, offset = t.get("event_offset", (None, 0, 0))
+                    if ino == st.st_ino and i <= after and offset <= st.st_size:
+                        f.seek(offset)
+                    else:
+                        i = 0
+                    while len(out) < 400:
+                        offset = f.tell()
+                        line = f.readline()
+                        if not line.endswith(b"\n"):   # leave an in-flight append for the next poll
+                            f.seek(offset)
+                            break
+                        if i >= after:
                             try:
                                 out.append(json.loads(line))
                             except ValueError:
                                 out.append({"type": "raw", "text": "(unreadable event)"})
+                        i += 1
+                    t["event_offset"] = (st.st_ino, i, f.tell())
             except FileNotFoundError:
                 pass
             return self.send(200, {"after": after, "events": out, "state": t["state"]})
@@ -2750,14 +2800,27 @@ class H(BaseHTTPRequestHandler):
         if method == "GET" and action == "evidence":
             return self.send(200, read_evidence(t))
         if method == "POST" and action == "verify":
-            if t["state"] in ("created", "running"):
-                return self.send(409, {"error": "running"})
             spec = json.loads(self.body(1_000_000) or b"{}")
-            return self.send(200, verify_task(tid, t, spec if isinstance(spec, dict) else {}))
+            with lock:
+                if any(task_busy(x) for x in tasks.values()):
+                    return self.send(409, {"error": "busy"})
+                t["verifying"] = threading.Event()
+            _verification.cancel = t["verifying"]
+            try:
+                facts = verify_task(tid, t, spec if isinstance(spec, dict) else {})
+            except VerificationStopped:
+                return self.send(409, {"error": "verification cancelled"})
+            finally:
+                del _verification.cancel
+                t.pop("verifying", None)
+            return self.send(200, facts)
         if method == "GET" and action == "summary":
             return self.send(200, {"files": file_summary(repo)})
         if method == "POST" and action == "cancel":
             t["cancel"] = True
+            verifying = t.get("verifying")
+            if verifying is not None:
+                verifying.set()
             if t["state"] == "created":
                 t["state"], t["ended"] = "cancelled", time.time()
             return self.send(200, {"ok": True})
@@ -2770,7 +2833,7 @@ class H(BaseHTTPRequestHandler):
                     tail = f.read()
             except FileNotFoundError:
                 pass
-            return self.send(200, {"state": t["state"], "exit": t["exit"], "changed": t["changed"], "error": t["error"],
+            return self.send(200, {"state": "running" if t.get("proc") else t["state"], "exit": t["exit"], "changed": t["changed"], "error": t["error"],
                                    "started": t["started"], "ended": t["ended"], "session": t.get("session", ""),
                                    "run": t.get("run", 1), "activity": activity(t), "log": tail.decode(errors="replace")})
         if method == "GET" and action == "diff":
@@ -2790,8 +2853,8 @@ class H(BaseHTTPRequestHandler):
                 return self.send(404, {"error": "not a changed file of this task"})
             return self.send(200, raw=data, ctype="application/octet-stream")
         if method == "DELETE" and action == "":
-            if t["state"] == "running":
-                return self.send(409, {"error": "running"})
+            if task_busy(t):
+                return self.send(409, {"error": "busy"})
             shutil.rmtree(t["dir"], ignore_errors=True)
             tasks.pop(tid, None)
             return self.send(200, {"ok": True})

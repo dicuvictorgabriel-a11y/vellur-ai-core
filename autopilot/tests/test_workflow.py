@@ -297,6 +297,6 @@ def test_infrastructure_work_is_not_treated_as_a_viewport_app():
     assert op["orientation"] is False and op["touch"] is False
     assert op["infrastructure"] is True                                  # judge skips the WebGL-canvas demand
     real = wf.operability("visual_3d", low, True, True)
-    assert real["infrastructure"] is False
+    assert not real.get("infrastructure")
     assert real["viewport"] and real["workspace"] and real["orientation"] and real["touch"]
     assert wf.operability("infrastructure", low, False, True) is None   # not visual: no device checks at all

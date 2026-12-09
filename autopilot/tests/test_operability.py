@@ -22,6 +22,8 @@ from app import workflow as wf
 from tests.test_quality import BROWSER_CHECK, _browser_ready, make_task, rn  # noqa: F401  (fixture reused)
 from tests.test_workflow import req
 
+pytestmark = pytest.mark.xdist_group("operability")
+
 FIX = Path(__file__).resolve().parent / "fixtures" / "operability"
 DEFECTS = json.loads((FIX / "defects.json").read_text())["fixtures"]
 VIEWPORT_APP = {"matrix": "baseline", "viewport": True, "workspace": True, "orientation": True, "touch": True}
@@ -152,6 +154,7 @@ def test_the_good_app_really_exports_a_valid_file_and_survives_rotation(results)
     assert mob["touch"]["cancel"] == "recovered", mob["touch"]
     assert mob["touch"]["after_pinch"] == "ok", mob["touch"]
     assert mob["touch"]["dir_h"] == "ok", mob["touch"]      # a right touch drag turned the view right, not left
+    assert mob["touch"]["vertical"] == "ok", mob["touch"]
     # Desktop readback (novaProbe): direction is correct (not just reversible), and movement + camera + action work
     # together. This is what a "changed" pixel verdict cannot see.
     assert desk["input"]["probe"] == "present", desk.get("input")
@@ -162,6 +165,14 @@ def test_the_good_app_really_exports_a_valid_file_and_survives_rotation(results)
     assert mob["panels"]["needed"] is False          # the bottom sheet leaves the workspace visible on the phone
     assert mob["workspace"]["unoccluded"] >= 0.5 and desk["workspace"]["unoccluded"] >= 0.5
     assert good["emulated"] is True          # reported as emulation, never as a physical device
+
+
+def test_mobile_direction_fails_even_when_a_drag_reverses(results):
+    right = next(v for v in results["12-inverted-horizontal"]["viewports"] if v["name"] == "mobile")
+    up = next(v for v in results["13-inverted-vertical"]["viewports"] if v["name"] == "mobile")
+    assert right["touch"]["reversible"] is True
+    assert right["touch"]["dir_h"].startswith("inverted")
+    assert up["touch"]["vertical"].startswith("inverted")
 
 
 def test_declared_controls_are_executed_by_nova(rn, tmp_path):

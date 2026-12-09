@@ -156,7 +156,7 @@ def operability(cls: str, low: str, visual: bool, full: bool) -> Optional[dict]:
     viewport = cls == "visual_3d" or (bool(hit) and cls != "infrastructure")
     return {"matrix": "full" if full else "baseline", "viewport": viewport, "workspace": viewport,
             "orientation": viewport and full, "touch": viewport and full,
-            "infrastructure": cls == "infrastructure",
+            **({"infrastructure": True} if cls == "infrastructure" else {}),
             "reason": ("3D task" if cls == "visual_3d" else f"keyword “{hit}”") if viewport else ""}
 
 

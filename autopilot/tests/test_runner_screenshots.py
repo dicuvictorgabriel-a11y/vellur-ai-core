@@ -2,6 +2,7 @@ import importlib.util
 import io
 import json
 import subprocess
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -26,6 +27,7 @@ def task(tmp_path, monkeypatch):
     monkeypatch.setattr(runner, "checkpoint", lambda *a: None)
     # where playwright-cli is installed (agent image, CI) the run also closes its browsers: not what these tests count
     monkeypatch.setattr(runner, "stop_cli_browsers", lambda *a: None)
+    monkeypatch.setattr(runner, "_stop_group", lambda p: p.wait())
     return t
 
 
@@ -191,3 +193,19 @@ def test_run_group_sweeps_the_group_after_a_normal_exit(tmp_path):
 def test_run_group_matches_subprocess_run_results():
     r = runner._run_group(["bash", "-c", "printf hi; printf err >&2; exit 3"], 5, capture_output=True, text=True)
     assert (r.returncode, r.stdout, r.stderr) == (3, "hi", "err")
+
+
+def test_stopping_verification_cleans_up_its_command(tmp_path):
+    cancel = threading.Event()
+    pidfile = tmp_path / "child"
+    runner._verification.cancel = cancel
+    timer = threading.Timer(0.5, cancel.set)
+    timer.start()
+    try:
+        with pytest.raises(runner.VerificationStopped):
+            runner._run_group(["bash", "-c", 'sleep 60 & echo $! > "$1"; wait', "bash", str(pidfile)],
+                              timeout=60, capture_output=True)
+    finally:
+        timer.cancel()
+        del runner._verification.cancel
+    assert _wait_dead(int(pidfile.read_text()))

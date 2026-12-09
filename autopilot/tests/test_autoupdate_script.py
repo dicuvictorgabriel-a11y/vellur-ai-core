@@ -36,6 +36,7 @@ class Fake:
     def __init__(self):
         self.pending = {"approved": "", "approved_at": 0, "request": "", "auto": False}
         self.ci = "success"
+        self.check_name = "tests"
         self.tasks = []
         self.install_ok = True
         self.reports = []
@@ -65,7 +66,7 @@ def fake(tmp_path):
             if p.startswith("/local/autopilot/api/agent"):
                 return self.send(200, {"tasks": f.tasks})
             if p.startswith("/api/repos/o/r/commits/") and p.endswith("check-runs?per_page=100"):
-                return self.send(200, {"check_runs": [{"status": "completed", "conclusion": f.ci}]})
+                return self.send(200, {"check_runs": [{"name": f.check_name, "status": "completed", "conclusion": f.ci}]})
             if p.startswith("/api/repos/o/r/commits/"):
                 return self.send(200, NEW, "text/plain")
             if p.startswith("/codeload/o/r/tar.gz/"):
@@ -126,3 +127,11 @@ def test_a_failed_commit_is_not_retried_automatically(fake):
     assert run(fake) == OLD and fake.downloads == 1
     assert run(fake) == OLD and fake.downloads == 1               # the same commit is not downloaded again
     assert (fake.dest / ".release-failed").read_text().strip() == NEW
+
+
+def test_automatic_install_requires_a_successful_tests_workflow(fake):
+    fake.pending["auto"] = True
+    fake.check_name = "lint"
+    assert run(fake) == OLD and fake.downloads == 0
+    fake.check_name, fake.ci = "tests", "skipped"
+    assert run(fake) == OLD and fake.downloads == 0

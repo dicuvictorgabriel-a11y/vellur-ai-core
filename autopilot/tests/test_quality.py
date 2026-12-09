@@ -96,6 +96,14 @@ def facts(**kw):
     return base
 
 
+@pytest.mark.parametrize("exit_code,expected", [(None, "unverified"), (-9, "unverified"), (1, "failed")])
+def test_test_runner_failure_is_distinct_from_a_failed_product_check(exit_code, expected):
+    observed = {"ran": True, "exit": exit_code, "command": "pytest", "output": "test runner stopped"}
+    v = qa.judge({}, {}, facts(changed=[], tests=observed), "COMPLETE")
+    assert v["delivery"] == expected
+    assert v["correctable"] is (expected == "failed")
+
+
 def test_regression_success_claim_with_passing_syntax_and_http_is_rejected():
     """The REA benchmark: success claimed, node --check passes, HTTP 200, no evidence, feature missing, no browser look."""
     c = qa.build_checklist(BENCHMARK)

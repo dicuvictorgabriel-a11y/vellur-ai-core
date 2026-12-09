@@ -496,7 +496,9 @@ def judge(checklist: dict, claims: dict, facts: dict, claim: str, tools: bool = 
     syn = facts.get("syntax")
     if syn and syn.get("results"):
         bad = [r for r in syn["results"] if r.get("exit") != 0]
-        checks.append(_check("syntax", "Syntax of changed files", "failed" if bad else "passed",
+        status = ("failed" if any(r.get("exit") not in (None, 0) and r["exit"] > 0 for r in bad)
+                  else "unavailable" if bad else "passed")
+        checks.append(_check("syntax", "Syntax of changed files", status,
                              "; ".join(f"{r['command']}: {r['output'][-200:]}" for r in bad[:3]) if bad
                              else f"{len(syn['results'])} check(s) passed"))
 
@@ -505,8 +507,10 @@ def judge(checklist: dict, claims: dict, facts: dict, claim: str, tools: bool = 
         if tests.get("reused"):
             checks.append(_check("tests", "Project tests (run by NOVA)", "passed", "unchanged since they passed"))
         elif tests.get("ran"):
-            ok = tests.get("exit") == 0
-            checks.append(_check("tests", "Project tests (run by NOVA)", "passed" if ok else "failed",
+            code = tests.get("exit")
+            ok = code == 0
+            status = "passed" if ok else "unavailable" if code is None or code < 0 else "failed"
+            checks.append(_check("tests", "Project tests (run by NOVA)", status,
                                  f"{tests.get('command')} → exit {tests.get('exit')}" + ("" if ok else f": {tests.get('output', '')[-400:]}")))
         else:
             checks.append(_check("tests", "Project tests (run by NOVA)", "skipped", tests.get("reason", ""), mandatory=False))
@@ -788,7 +792,7 @@ def _operability_checks(br: dict, vps: list, op: dict) -> list:
                 out.append(_check("input_integrity", "Stable, correct input (direction, release, multi-touch)",
                                   "skipped", "the agent image predates this check", mandatory=False))
         else:
-            probs, bits = [], []
+            probs, bits, unavailable = [], [], []
             if "reversible" in t and t.get("drag") != "not run" and t.get("reversible") is not None:
                 if t.get("reversible") is False:
                     probs.append("two opposite horizontal drags did not undo each other: the look direction is wrong or the gesture is one-way")
@@ -813,9 +817,15 @@ def _operability_checks(br: dict, vps: list, op: dict) -> list:
                     probs.append("on the phone, dragging left did not turn the view back")
                 elif dh.startswith("weak"):
                     probs.append("on the phone, dragging barely turned the view (the gesture barely works)")
+                elif dh != "ok":
+                    unavailable.append("mobile camera direction could not be measured without numeric yaw")
                 vv = str(t.get("vertical", ""))
                 if vv.startswith("inverted"):
                     probs.append("on the phone, dragging up looked down (vertical look is inverted)")
+                for value in (t.get("reversible"), t.get("settle"), cancel, ap):
+                    if str(value).startswith(("inconclusive", "unavailable")):
+                        unavailable.append("mobile gesture recovery or release could not be measured")
+                        break
                 bits.append(f"reversible: {t.get('reversible')}; direction: {t.get('dir_h')}; settles after release: {t.get('settle')}; "
                             f"interrupted gesture: {t.get('cancel')}; after two-finger: {t.get('after_pinch')}; vertical look: {t.get('vertical')}")
             if di:
@@ -830,16 +840,21 @@ def _operability_checks(br: dict, vps: list, op: dict) -> list:
                         probs.append("on desktop, dragging left did not turn the view back")
                     elif d.startswith("weak") or d.startswith("out of range"):
                         probs.append("the desktop look direction is weak or out of range: " + d)
+                    elif d != "ok":
+                        unavailable.append("desktop camera direction could not be measured")
                     vv = str(di.get("vertical", ""))
                     if vv.startswith("inverted"):
                         probs.append("on desktop, dragging up looked down (vertical look is inverted)")
                     sim = str(di.get("simultaneous", ""))
                     if sim.startswith("failed"):
                         probs.append("moving while turning the camera or acting does not all work together: " + sim[len("failed: "):])
+                    elif sim.startswith("unverified"):
+                        unavailable.append(sim)
                     bits.append(f"desktop direction: {d} ({di.get('sensitivity')} degrees/100px); vertical: {vv}; simultaneous: {sim}")
-            if probs or bits:
+            if probs or bits or unavailable:
                 out.append(_check("input_integrity", "Stable, correct input (direction, release, multi-touch)",
-                                  "failed" if probs else "passed", "; ".join(probs) if probs else "; ".join(bits)))
+                                  "failed" if probs else "unavailable" if unavailable else "passed",
+                                  "; ".join(probs or unavailable or bits)))
     inv = [dict(r, viewport=v["name"]) for v in vps for r in v.get("inventory") or []]
     if inv:
         bad = [r for r in inv if not r.get("ok")]
