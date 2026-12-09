@@ -33,7 +33,8 @@ NON_VISUAL_CLASSES = {"research", "analysis", "xbox_game"}   # xbox: native, no 
 GAMEPLAY = re.compile(r"\b(?:games?|gameplay|platformer|racing|shooter|joc(?:uri)?|FPS|TPS)\b", re.I)
 GAME_CONTROLS = re.compile(
     r"\b(?:on[- ]foot|third[- ]person|first[- ]person|camera joystick|camera swipe|boat steering|"
-    r"vehicle steering|reverse steering|mobile controls|control(?:e|uri) mobile)\b", re.I)
+    r"vehicle steering|reverse steering|mobile controls|control(?:e|uri) mobile|"
+    r"joystick (?:inversion|inverted|direction|steering)|(?:inverted|horizontal) joystick)\b", re.I)
 GAME_MOTION = re.compile(r"\b(?:movement|camera|steering|drive|driving|vehicles?|boats?|joystick|swipe)\b", re.I)
 TYPE_LINE = re.compile(r"^\s*Request NOVA-\d+ · ([^.\n]+)\.", re.M)
 
@@ -132,12 +133,16 @@ def classify(prompt: str, criteria: int = 0, design: bool = True, ttype: Optiona
             op["visual_states"] = True
     if gameplay_motion and op and op["viewport"]:
         op["touch"] = True
+    three_defaults = (gameplay and chosen["id"] in ("new_app", "visual_3d") and op and op["viewport"]
+                      and bool(re.search(r"\b3d\b", text, re.I))
+                      and not re.search(r"\b(?:unity|godot|babylon(?:\.js)?|playcanvas|unreal|webgpu|phaser|pixi(?:\.js)?|raw webgl)\b", text, re.I))
     return {"class": chosen["id"], "title": chosen["title"], "reason": reason, "ticket_type": ttype,
             "visual": visual, "scope": ("full" if full else "small") if visual else "", "large": large,
             "stages": [s for s in STAGE_ORDER if s in stages], "conditional": conditional,
             "skills": list(dict.fromkeys(skills)), "guidance": chosen["guidance"],
             "gameplay_controls": gameplay,
             "gameplay_motion": gameplay_motion,
+            "three_reference": bool(three_defaults or gameplay and op and re.search(r"\bthree(?:\.js|js)\b", text, re.I)),
             "operability": op,
             "presentation": presentation(chosen["id"], skills, low)}
 
@@ -220,12 +225,15 @@ def prompt_section(w: dict) -> str:
     if w["skills"]:
         lines.append("Skills chosen for this task (load each with the skill tool when you reach its step): " +
                      ", ".join(f"`{s}`" for s in w["skills"]) + ".")
+    if w.get("three_reference"):
+        lines.append("For a new 3D browser game without an engine choice, start with Three.js. Preserve the existing "
+                     "stack and explicit engine choices. In nova-game-visual, consult the Three.js reference for the component you need.")
     if w.get("gameplay_controls"):
         lines.append("Mobile gameplay is a default: apply the Mobile gameplay section of `nova-operability` "
                      "where movement or vehicles exist. Exercise actual world directions, stationary swipe look, "
                      "simultaneous inputs and pointer recovery with the project's existing tests and NOVA preview.")
     if w["visual"]:
-        lines.append("Design: follow the project's DESIGN.md if it exists; "
+        lines.append("Preview the first working interaction early. Design: follow the project's DESIGN.md if it exists; "
                      + ("for new work or a redesign write PRODUCT.md and DESIGN.md first (see `nova-design`). "
                         if w["scope"] == "full" else "keep the change consistent with the existing interface. ")
                      + "NOVA runs a design detector on the changed files after your run.")
@@ -236,8 +244,7 @@ def prompt_section(w: dict) -> str:
                      + ". NOVA activates each control after your run; declare key outcomes in `.nova/controls.json` "
                      "(see `nova-operability`).")
     lines.append(RUN_RULES)
-    lines.append("Learn: when you verified a reusable project fact (test command, convention, design rule), add one "
-                 "line to AGENTS.md or DESIGN.md; it is published with your change for the owner to review.")
+    lines.append("Report reusable verified facts with evidence. Update existing project guidance only when its rules change.")
     return "\n".join(lines)
 
 

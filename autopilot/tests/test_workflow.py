@@ -52,6 +52,14 @@ def test_mobile_gameplay_standards_are_selected_without_a_mobile_request():
     assert result["delivery"] == "unverified" and not result["correctable"]
 
 
+def test_browser_game_defaults_preserve_explicit_engine_choices():
+    three = wf.classify(req("Build a 3D browser game with character movement and swipe camera."))
+    assert three["three_reference"] and "nova-game-visual" in three["skills"]
+    assert "start with Three.js" in wf.prompt_section(three)
+    assert not wf.classify(req("Build a 3D browser game with Godot and keyboard movement."))["three_reference"]
+    assert not wf.classify(req("Build a 3D editor for switching camera angles."))["three_reference"]
+
+
 @pytest.mark.skipif(not shutil.which("node"), reason="Node is required for the browser adapter test")
 def test_mobile_control_adapter_keeps_held_inputs_independent():
     module = SKILLS / "nova-operability" / "references" / "mobile-controls.mjs"

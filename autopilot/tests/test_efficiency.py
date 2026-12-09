@@ -94,13 +94,14 @@ async def test_efficiency_api_reversible_toggles_and_router_telemetry(rig):
         assert off["active"] is False
 
         noisy_tool = "\x1b[31m" + ("verbose log line\n" * 350)
+        owner_request = ("Keep this requirement and exact reference text.\n" * 600) + "FINAL REQUIRED CONSTRAINT"
         payload = {
             "model": "vellur-coder",
             "messages": [
                 {"role": "system", "content": "sys"},
                 {"role": "user", "content": "go"},
                 {"role": "tool", "tool_call_id": "t1", "content": noisy_tool},
-                {"role": "user", "content": "next"},
+                {"role": "user", "content": owner_request},
             ],
         }
         r0 = await router.handle("POST", "chat/completions", "", {}, json.dumps(payload).encode(), tag="test")
@@ -120,6 +121,7 @@ async def test_efficiency_api_reversible_toggles_and_router_telemetry(rig):
         assert resp.status == 200
         assert int(resp.headers.get("X-Vellur-Tokens-Saved", "0")) > 100
         assert len(seen_upstream[-1]["messages"][2]["content"]) < len(noisy_tool)
+        assert seen_upstream[-1]["messages"][3]["content"] == owner_request
 
         st1 = (await client.get("/autopilot/api/efficiency", headers=ADMIN)).json()
         assert st1["metrics"]["compaction_tokens_saved"] > 100

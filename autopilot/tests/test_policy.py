@@ -45,6 +45,23 @@ async def test_modes_are_real_policies(stack):
     assert up.calls[-1][3]["model"] == "dear-coder"
 
 
+async def test_selected_task_route_wins_and_exposes_effective_target(stack):
+    ctrl, router, up, _, _ = stack()
+    setup(ctrl, router, auto_allowance_usd=5.0)
+    ctrl.db.kv_set("task_model_pinned_74", True)
+    payload = json.dumps(chat()).encode()
+    pinned = await router.handle("POST", "chat/completions", "", {}, payload, tag="task:74")
+    assert pinned.status == 200 and up.calls[-1][3]["model"] == "dear-coder"
+    assert ctrl.db.kv_get("task_effective_model_74") == DEAR
+    async for _ in pinned.stream:
+        pass
+    implicit = await router.handle("POST", "chat/completions", "", {}, payload, tag="task:75")
+    assert implicit.status == 200 and up.calls[-1][3]["model"] == "cheap-coder"
+    assert ctrl.db.kv_get("task_effective_model_75") == CHEAP
+    async for _ in implicit.stream:
+        pass
+
+
 async def test_required_capabilities_are_never_substituted(stack):
     ctrl, router, up, proxy, _ = stack()
     setup(ctrl, router, auto_allowance_usd=5.0)

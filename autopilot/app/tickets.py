@@ -284,7 +284,7 @@ class Tickets:
             "cost_usd": round(sum(costs), 4), "executions": len({r["task_id"] for r in runs}),
             "task_id": runs[-1]["task_id"] if runs else None,
             "execution": ({k: task.get(k) for k in ("id", "state", "outcome", "files_changed", "pr_url", "error",
-                                                    "runs", "model", "started", "ended")} if task else None),
+                                                    "runs", "model", "effective_model", "started", "ended")} if task else None),
             "owner_action": action,
             "options": json.loads(row.get("options") or "{}"),
             "budget_left_usd": (round(row["budget_usd"] - sum(costs), 4) if row["budget_usd"] else None),
@@ -354,7 +354,8 @@ class Tickets:
         row = self._row(tid)
         spec = self._tool_spec(row)
         task = await self.agent.create(prompt, row["model"], row["repo"], row["base"], visual, False, attachments,
-                                       spec.get("tools"), spec.get("tool_options"), spec.get("analysis"))
+                                       spec.get("tools"), spec.get("tool_options"), spec.get("analysis"),
+                                       pin_model=bool(json.loads(row.get("options") or "{}").get("pin_model")))
         self.db.x("INSERT INTO ticket_runs(ticket_id,task_id,revision,mode,created) VALUES(?,?,?,?,?)",
                   (tid, task["id"], row["revision"], mode, time.time()))
         self.agent.set_quality_budget(task["id"], float(row["budget_usd"] or 0))
@@ -380,7 +381,7 @@ class Tickets:
             raise TicketError("invalid", "budget must be 0–1000 USD")
         repo = str(body.get("repo") or "").strip()
         title = str(body.get("title") or "").strip()[:120] or _title_from(description)
-        options: dict[str, Any] = {}
+        options: dict[str, Any] = {"pin_model": True} if body.get("model") else {}
         studio = body.get("studio")
         if isinstance(studio, dict) and isinstance(studio.get("project_id"), int):
             options["studio"] = {"project_id": studio["project_id"]}     # NOVA Game Studio request (protection applies)
@@ -442,7 +443,8 @@ class Tickets:
             raise TicketError("invalid_transition", "questions and retries need a request that is waiting for you", 409)
         self._check_budget(row, override)
         if model:
-            self.db.x("UPDATE tickets SET model=? WHERE id=?", (model, tid))
+            options = {**json.loads(row.get("options") or "{}"), "pin_model": True}
+            self.db.x("UPDATE tickets SET model=?,options=? WHERE id=?", (model, json.dumps(options), tid))
         if retry:
             text = feedback
         elif question:
@@ -463,7 +465,9 @@ class Tickets:
             if task and task.get("started") and task["state"] in FINAL:
                 # Same agent session and workspace: the agent keeps its full context.
                 try:
-                    await self.agent.message(task["id"], text, model or None, False, False, attachments,
+                    pinned = json.loads(row.get("options") or "{}").get("pin_model")
+                    selected_model = row["model"] if pinned else model or None
+                    await self.agent.message(task["id"], text, selected_model, False, False, attachments,
                                              requirement="" if (question or retry) else feedback)
                     self.db.x("INSERT INTO ticket_runs(ticket_id,task_id,revision,mode,created) VALUES(?,?,?,?,?)",
                               (tid, task["id"], row["revision"], "continued", time.time()))
@@ -567,6 +571,9 @@ class Tickets:
                         raise TicketError("invalid", "budget must be 0–1000 USD")
                 sets.append(f"{key}=?")
                 args.append(str(value)[:4000] if isinstance(value, str) else value)
+        if ch.get("model"):
+            sets.append("options=?")
+            args.append(json.dumps({**json.loads(row.get("options") or "{}"), "pin_model": True}))
         if sets:
             self.db.x(f"UPDATE tickets SET {', '.join(sets)}, updated=? WHERE id=?", (*args, time.time(), row["id"]))
             self._event(tid, "updated", "owner", fields=sorted(k for k in ch if ch[k] is not None))

@@ -746,7 +746,7 @@ function TaskWorkspace({ id }: { id: number }) {
         <div className="ws-meta">
           <StatePill task={t} />
           {t.outcome ? <span className="n-chip"><span className={`n-dot is-${t.outcome === "completed" ? "ok" : "warn"}`} />Outcome: {t.outcome}</span> : null}
-          <span className="ws-meta-text">{t.repo || "empty workspace"}{t.base ? ` · ${t.base}` : ""} · {t.model || "model"} · {money(t.cost_usd)}</span>
+          <span className="ws-meta-text">{t.repo || "empty workspace"}{t.base ? ` · ${t.base}` : ""} · {t.effective_model || t.model || "model"} · {money(t.cost_usd)}</span>
         </div>
         <Lifecycle task={t} stages={delivery.data?.stages} />
         <NowStatus task={t} events={events} live={procs} />
@@ -1433,7 +1433,8 @@ export function Inspector({ task, running, onChanged }: { task: AgentTask; runni
     ["Changed files", String(task.files_changed ?? 0)],
     ["Repository", task.repo || "empty workspace"],
     ["Branch", String(task.branch || task.base || "default")],
-    ["Model", task.model || "—"],
+    ["Model route", task.model || "—"],
+    ["Effective model", task.effective_model || "—"],
     ["Started", task.started ? dateTime(task.started as number) : "—"],
     ["Ended", task.ended ? dateTime(task.ended as number) : running ? "still running" : "—"],
   ];

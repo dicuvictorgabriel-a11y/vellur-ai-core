@@ -435,7 +435,9 @@ COMPACTION_PROMPT = (
     "Always follow the exact output structure requested by the user prompt. Keep every section, preserve exact file paths "
     "and identifiers when known, and prefer terse bullets over paragraphs.\n\n"
     "Also keep, under Completed: every verification the agent ran with its exact command and real exit code, and every "
-    "clean-up that removed files, dependencies or tools. Keep the open items of the agent's todo list under Active. If "
+    "clean-up that removed files, dependencies or tools. Keep mandatory acceptance IDs and constraints, the latest "
+    "owner feedback, active files, pending todos and blockers with their evidence. Preserve the repo and task scope. "
+    "Do not bring in another project's details. Under Active name only work not already verified. If "
     "everything is done and only the final report remains, the Next Move must be exactly: \"Write the final report now "
     "from this summary and .nova/checks.md; do not re-run checks that are still valid there.\"\n\n"
     "Do not continue the conversation. Do not respond to any questions in the conversation. Only output the structured "
@@ -1651,7 +1653,9 @@ def rea_calls(t, limit=200):
 # The agent cannot write these results: they are produced here and returned straight to the controller, which judges
 # them (autopilot/app/quality.py). Nothing here trusts the agent's report; citations from it are only *checked*.
 WEB_EXTS = (".html", ".htm", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".css", ".scss", ".vue", ".svelte", ".json",
-            ".glsl", ".vert", ".frag", ".wgsl", ".wasm", ".svg")
+            ".glsl", ".vert", ".frag", ".wgsl", ".wasm", ".svg", ".png", ".jpg", ".jpeg", ".webp", ".avif",
+            ".gif", ".ico", ".glb", ".gltf", ".bin", ".ktx2", ".hdr", ".exr", ".woff", ".woff2", ".ttf",
+            ".mp3", ".ogg", ".wav", ".mp4", ".webm", ".lock", ".yaml", ".yml")
 VERIFY_TIMEOUT = {"syntax": 20, "tests": 300, "browser": 240}
 TEST_SKIP = "no test specified"
 
@@ -1693,7 +1697,7 @@ def fingerprint(repo, exts=None):
             if os.path.isfile(full) and not os.path.islink(full):
                 h.update(name.encode() + b"\0")
                 with open(full, "rb") as f:
-                    h.update(hashlib.sha256(f.read(MAX_FILE)).digest())
+                    h.update(hashlib.file_digest(f, "sha256").digest())
     return h.hexdigest()[:24]
 
 
@@ -1803,8 +1807,8 @@ def _run_check(cmd, repo, env, timeout):
         return {"command": " ".join(cmd)[:300], "exit": None, "seconds": 0, "output": str(e)[:300]}
 
 
-def syntax_facts(repo, env):
-    changed = [f["path"] for f in file_summary(repo) if f.get("status") != "D"]
+def syntax_facts(repo, env, files):
+    changed = [f["path"] for f in files if f.get("status") != "D"]
     results = []
     for p in [x for x in changed if x.endswith((".js", ".mjs", ".cjs"))][:60]:
         results.append(_run_check(["node", "--check", p], repo, env, VERIFY_TIMEOUT["syntax"]))
@@ -2024,9 +2028,10 @@ def verify_task(tid, t, spec):
 
     out["cites"] = check_cites(repo, spec.get("cites"))
     out["todos"] = last_todos(t)
-    out["changed"] = [f["path"] for f in file_summary(repo)][:300]
+    files = file_summary(repo)
+    out["changed"] = [f["path"] for f in files][:300]
     if spec.get("syntax", True):
-        out["syntax"] = syntax_facts(repo, env)
+        out["syntax"] = syntax_facts(repo, env, files)
     if spec.get("tests", True) and not reusable("tests", fingerprint(repo)):
         out["tests"] = test_facts(repo, env)
     if spec.get("browser") and not reusable("browser", browser_fingerprint(repo, spec)):

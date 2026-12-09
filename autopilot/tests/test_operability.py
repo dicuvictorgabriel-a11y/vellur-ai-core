@@ -364,8 +364,8 @@ def test_game_rotation_and_lighting_scenarios(rn, tmp_path, defect):
     assert ('inventory' in judged['failed']) == (defect == 'night-darkness')
 
 
-@pytest.mark.parametrize('world_inverted', [False, True])
-def test_real_simultaneous_touch_survives_rotation_and_cancellation(rn, tmp_path, world_inverted):
+@pytest.mark.parametrize('defect', ['none', 'inverted-look', 'inverted-strafe', 'no-horizontal'])
+def test_real_simultaneous_touch_survives_rotation_and_cancellation(rn, tmp_path, defect):
     if not _browser_ready(rn):
         pytest.skip('needs Chromium with playwright-core')
     html = (FIX / 'game-states.html').read_text().replace('<section id="title"', '''
@@ -375,21 +375,25 @@ def test_real_simultaneous_touch_survives_rotation_and_cancellation(rn, tmp_path
 <section id="title"''')
     html = html.replace('</script>', '''
 let x=0, z=0, yaw=0, action=0;
-window.novaProbe=()=>({x,z,yaw,pitch:0,action,caps:['look']});
+window.novaProbe=()=>({x,z,yaw,pitch:0,action,forwardX:Math.sin(yaw*Math.PI/180),forwardZ:-Math.cos(yaw*Math.PI/180),rightX:Math.cos(yaw*Math.PI/180),rightZ:Math.sin(yaw*Math.PI/180),caps:['look']});
 for(const id of ['stick','look']) {
  const el=document.getElementById(id); const pointers=new Map();
- el.onpointerdown=e=>{pointers.set(e.pointerId,e.clientX);el.setPointerCapture(e.pointerId)};
- el.onpointermove=e=>{if(!pointers.has(e.pointerId))return; if(id==='stick')z+=1;else yaw+=(e.clientX-pointers.get(e.pointerId))*.2;pointers.set(e.pointerId,e.clientX)};
+ el.onpointerdown=e=>{pointers.set(e.pointerId,[e.clientX,e.clientY]);el.setPointerCapture(e.pointerId)};
+ el.onpointermove=e=>{if(!pointers.has(e.pointerId))return; const [px,py]=pointers.get(e.pointerId); if(id==='stick'){x+=e.clientX-px;z+=e.clientY-py}else yaw+=(e.clientX-px)*.2;pointers.set(e.pointerId,[e.clientX,e.clientY])};
  for(const event of ['pointerup','pointercancel','lostpointercapture'])el.addEventListener(event,e=>pointers.delete(e.pointerId));
 }
 document.getElementById('act').onpointerdown=()=>action++;
 </script>''')
-    if world_inverted:
-        html = html.replace("caps:['look']", "forwardX:-Math.sin(yaw*Math.PI/180),forwardZ:-Math.cos(yaw*Math.PI/180),rightX:Math.cos(yaw*Math.PI/180),rightZ:-Math.sin(yaw*Math.PI/180),caps:['look']")
+    if defect == 'inverted-look':
+        html = html.replace('forwardX:Math.sin', 'forwardX:-Math.sin')
+    if defect == 'inverted-strafe':
+        html = html.replace('x+=e.clientX-px', 'x-=e.clientX-px')
+    if defect == 'no-horizontal':
+        html = html.replace('x+=e.clientX-px;', '')
     data = run_check(rn, tmp_path, 'simultaneous-game', {'matrix':'baseline','workspace':True,'orientation':True,'touch':True,'gameplay_inputs':True}, html=html)
     mob = next(v for v in data['viewports'] if v['name'] == 'mobile')
-    assert mob['mobile_gameplay']['status'] == ('failed' if world_inverted else 'passed'), mob['mobile_gameplay']
-    assert all(step['input']['status'] == ('failed' if world_inverted else 'passed') for step in mob['orientation']['steps']), mob['orientation']
+    assert mob['mobile_gameplay']['status'] == ('passed' if defect == 'none' else 'failed'), mob['mobile_gameplay']
+    assert all(step['input']['status'] == ('passed' if defect == 'none' else 'failed') for step in mob['orientation']['steps']), mob['orientation']
 
 
 def test_narrative_start_does_not_activate_a_purchase_label(rn, tmp_path):

@@ -922,10 +922,43 @@ class Session {
     }
     if (!before || [before.x, before.z, before.yaw, before.action].some(x => !Number.isFinite(x)))
       return { status: 'missing', reason: 'novaProbe needs x, z, yaw and action to measure touch outcomes' };
+    const hasBasis = (p) => p && [p.forwardX, p.forwardZ, p.rightX, p.rightZ].every(Number.isFinite)
+      && Math.hypot(p.forwardX, p.forwardZ) >= 0.01 && Math.hypot(p.rightX, p.rightZ) >= 0.01;
+    if (!hasBasis(before))
+      return { status: 'missing', reason: 'novaProbe needs the rendered view forward and right vectors to verify joystick direction' };
     let cdp;
     try {
       cdp = await this.ctx.newCDPSession(this.page);
       const points = zones.map((p, i) => ({ id: i + 1, ...p }));
+      const send = (type, touchPoints) => cdp.send('Input.dispatchTouchEvent', {type, touchPoints});
+      // Probe isolated inputs before looking or acting. Use the actual view's horizontal basis,
+      // not yaw sign or a second copy of the game's joystick transform.
+      const checks = [];
+      for (const [direction, dx, dy] of [['right', 30, 0], ['left', -30, 0], ['forward', 0, -30], ['back', 0, 30]]) {
+        const start = await this.probeState();
+        if (!hasBasis(start) || ![start.x, start.z].every(Number.isFinite))
+          return {status: 'unavailable', reason: 'view or player position readback disappeared'};
+        const x = start.rightX * dx - start.forwardX * dy;
+        const z = start.rightZ * dx - start.forwardZ * dy;
+        const length = Math.hypot(x, z);
+        const origin = points[0];
+        await send('touchStart', [origin]);
+        await send('touchMove', [{...origin, x: origin.x + dx, y: origin.y + dy}]);
+        await this.page.waitForTimeout(180);
+        const end = await this.probeState();
+        await send('touchEnd', []);
+        if (!end || ![end.x, end.z].every(Number.isFinite))
+          return {status: 'unavailable', reason: 'player position readback disappeared during joystick input'};
+        const mx = end.x - start.x, mz = end.z - start.z;
+        const distance = Math.hypot(mx, mz);
+        const alignment = distance > 0.001 ? (mx * x + mz * z) / (distance * length) : 0;
+        checks.push({direction, status: distance <= 0.001 ? 'no movement' :
+                     alignment < -0.5 ? 'inverted' : alignment > 0.6 ? 'passed' : 'off-axis'});
+        await this.page.waitForTimeout(100);
+      }
+      const combinedStart = await this.probeState();
+      if (!combinedStart || ![combinedStart.x, combinedStart.z, combinedStart.yaw, combinedStart.action].every(Number.isFinite))
+        return {status: 'unavailable', reason: 'input readback disappeared before the simultaneous check'};
       await cdp.send('Input.dispatchTouchEvent', {type: 'touchStart', touchPoints: points.slice(0, 2)});
       points[0].y -= 25;
       points[1].x += 35;
@@ -938,14 +971,15 @@ class Session {
       const after = await this.probeState();
       if (!during || !after || [during.x, during.z, during.yaw, after.action].some(x => !Number.isFinite(x)))
         return { status: 'unavailable', reason: 'input readback disappeared while inputs were held' };
-      const moved = Math.hypot(during.x - before.x, during.z - before.z) > 0.001;
-      let looked = during.yaw - before.yaw > 0.1;
-      if ([before.forwardX, before.forwardZ, before.rightX, before.rightZ, during.forwardX, during.forwardZ].every(Number.isFinite)) {
-        looked = looked && (during.forwardX - before.forwardX) * before.rightX + (during.forwardZ - before.forwardZ) * before.rightZ > 0.01;
-      }
-      const acted = after.action !== before.action;
-      return { status: moved && looked && acted ? 'passed' : 'failed',
-               reason: `simultaneous touch: movement ${moved}, right look ${looked}, action ${acted}` };
+      const moved = Math.hypot(during.x - combinedStart.x, during.z - combinedStart.z) > 0.001;
+      if (!hasBasis(combinedStart) || !hasBasis(during))
+        return {status: 'unavailable', reason: 'view readback disappeared during simultaneous touch'};
+      const looked = (during.forwardX - combinedStart.forwardX) * combinedStart.rightX +
+                     (during.forwardZ - combinedStart.forwardZ) * combinedStart.rightZ > 0.01;
+      const acted = after.action !== combinedStart.action;
+      const direction = checks.map(c => `${c.direction} ${c.status}`).join(', ');
+      return { status: moved && looked && acted && checks.every(c => c.status === 'passed') ? 'passed' : 'failed',
+               direction: checks, reason: `joystick: ${direction}; simultaneous touch: movement ${moved}, right look ${looked}, action ${acted}` };
     } catch (e) { return {status: 'unavailable', reason: short(e.message, 180)}; }
     finally {
       if (cdp) {
@@ -1278,12 +1312,13 @@ async function axe(s) {
       if (opts.workspace && vp.name === 'desktop' && await s.probeState()) {
         await s.goto(); s.out.input = await s.inputIntegrity(); lap('input');
       }
-      await s.close();
-      s.out.ms = timing;
       if (s.game && opts.touch && opts.gameplay_inputs && isPhone && !opts.orientation) {
         await s.goto();
         s.out.mobile_gameplay = await s.mobileGameplay();
+        lap('mobile_gameplay');
       }
+      await s.close();
+      s.out.ms = timing;
       result.viewports.push(s.out);
     }
     await probe.close();
