@@ -97,7 +97,8 @@ def test_prompt_retrieves_relevant_shared_feedback_and_verified_history(rig):
     report = {'outcome': 'completed', 'tests': [{'command': 'npm test', 'exit': 0}],
               'quality': {'delivery': 'unverified', 'summary': 'browser unavailable'}}
     assert k.record_run({'id': 42, 'repo': 'o/game'}, 1, report) is None
-    report['quality'] = {'delivery': 'verified', 'summary': 'Gameplay readable; p95 19ms in SwiftShader, emulation only'}
+    report['quality'] = {'delivery': 'verified', 'summary': '', 'evidence': [
+        {'id': 'frame_pacing', 'status': 'warning', 'detail': 'p95 19ms in SwiftShader, emulation only'}]}
     record = k.record_run({'id': 42, 'repo': 'o/game'}, 2, report)
     assert 'p95 19ms' in record['body']
     assert 'p95 19ms' not in agent._first_prompt('Fix boat camera', 'o/private-other')

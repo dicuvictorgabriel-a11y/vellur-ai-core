@@ -1005,6 +1005,12 @@ class AgentManager:
         self.db.kv_set(guard_key, {})
         text = qa.summary(verdict)
         report["quality"] = {"delivery": verdict["delivery"], "summary": text, "blockers": verdict["blockers"]}
+        # Successful verdict summaries contain only blockers, so retain measured checks separately for learning.
+        measured = {"frame_pacing", "gameplay", "gameplay_visibility", "text_contrast", "input_integrity", "webgl"}
+        report["quality"]["evidence"] = [
+            {"id": c["id"], "status": c["status"], "detail": str(c.get("detail") or "")[:600]}
+            for c in verdict["checks"] if c["id"] in measured and c["status"] in ("passed", "warning")
+        ]
         if report["outcome"] in ("completed", "unverified") and verdict["delivery"] == "failed":
             report["outcome"] = "needs_attention"
             report["why"] = (("The agent reported the task as complete, but " if report.get("claim") == "COMPLETE" else "")
