@@ -92,6 +92,10 @@ landscape, third-finger action with move/look, repeat after cancellation/rotatio
 inverted actual world direction. Existing conventional editors, explicit state/menu handling and backend workflows
 are included. Targeted results and full CI status are recorded in the PR.
 
+A sequential local probe comparison on the same NOVA build measured daylight at 892 ms before / 798 ms after,
+and midnight at 721 ms before / 1,380 ms after. The additional 659 ms confirms the detected defect with a second
+frame. These are individual software-browser samples, not a general speedup or a full-task benchmark.
+
 No dependency/download/model-call overhead was added. The extra central-region statistic uses the existing PNG.
 The 3D touch experiment runs only for matching gameplay requests, with two bounded 250 ms input samples and fresh
 local loads to isolate state-changing actions. Transition captures run only where declared/required; costly unrelated

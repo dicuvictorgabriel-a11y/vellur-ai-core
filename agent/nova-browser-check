@@ -912,12 +912,14 @@ class Session {
   async mobileGameplay() {
     const before = await this.probeState();
     const zones = [];
+    let holdMovement = false;
     for (const selector of ['[data-nova-input="move"]', '[data-nova-look]', '[data-nova-input="action"]']) {
       const el = this.page.locator(selector + ':visible').first();
       if (selector.includes('action') && await el.count() && await el.isDisabled())
         return { status: 'missing', reason: 'choose an available gameplay action for the simultaneous-input scenario; this action is disabled in the current state' };
       const box = await el.count() ? await el.boundingBox() : null;
       if (!box) return { status: 'missing', reason: 'mark move, look and action touch targets to measure simultaneous gameplay input' };
+      if (selector.includes('move')) holdMovement = await el.evaluate(e => e.matches('button,input[type=button]'));
       zones.push({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
     }
     if (!before || [before.x, before.z, before.yaw, before.action].some(x => !Number.isFinite(x)))
@@ -927,7 +929,7 @@ class Session {
       cdp = await this.ctx.newCDPSession(this.page);
       const points = zones.map((p, i) => ({ id: i + 1, ...p }));
       await cdp.send('Input.dispatchTouchEvent', {type: 'touchStart', touchPoints: points.slice(0, 2)});
-      points[0].y -= 25;
+      if (!holdMovement) points[0].y -= 25;
       points[1].x += 35;
       await cdp.send('Input.dispatchTouchEvent', {type: 'touchMove', touchPoints: points.slice(0, 2)});
       await this.page.waitForTimeout(200);
@@ -959,6 +961,7 @@ class Session {
     return this.page.evaluate(() => {
       const selector = 'button,[role="button"],[data-nova-input],[id*="joystick"],[id*="thumbstick"]';
       return Array.from(document.querySelectorAll(selector)).filter(el => {
+        if (el.matches(':disabled,[aria-disabled="true"]')) return false;
         const r = el.getBoundingClientRect(), style = getComputedStyle(el);
         if (r.width < 8 || r.height < 8 || style.visibility === 'hidden' || Number(style.opacity) === 0 ||
             r.right <= 0 || r.bottom <= 0 || r.left >= innerWidth || r.top >= innerHeight) return false;

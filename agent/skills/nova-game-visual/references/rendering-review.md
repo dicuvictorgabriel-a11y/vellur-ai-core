@@ -49,7 +49,9 @@ a new weather matrix. The existing per-task verification profile still applies.
 
 For 3D movement games mark `[data-nova-input="move"]`, `[data-nova-look]` and `[data-nova-input="action"]` on the real
 interactive surfaces. Expose the existing novaProbe numeric x, z, display-space yaw and action-event counter.
-NOVA holds move and look and taps the action with a third pointer in portrait and landscape, then cancels/repeats.
+For a vehicle use the dedicated accelerator as the move surface; steering still needs its own directional gameplay
+assertions. A native movement button is held, while a movement stick is dragged. Choose an available action at the
+scenario state rather than a disabled interaction. NOVA holds move and look and taps the action with a third pointer in portrait and landscape, then cancels/repeats.
 If the action opens a dialogue, it is measured after movement/look so an intentional pause is valid.
 For a world-direction cross-check, return forwardX/forwardY/forwardZ and rightX/rightZ read directly from the actual
 camera transform (e.g. getWorldDirection and its right basis). Never manufacture these from a sign-normalized counter.

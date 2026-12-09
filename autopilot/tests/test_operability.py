@@ -364,8 +364,8 @@ def test_game_rotation_and_lighting_scenarios(rn, tmp_path, defect):
     assert ('inventory' in judged['failed']) == (defect == 'night-darkness')
 
 
-@pytest.mark.parametrize('world_inverted', [False, True])
-def test_real_simultaneous_touch_survives_rotation_and_cancellation(rn, tmp_path, world_inverted):
+@pytest.mark.parametrize(('world_inverted', 'hold'), [(False, False), (True, False), (False, True)])
+def test_real_simultaneous_touch_survives_rotation_and_cancellation(rn, tmp_path, world_inverted, hold):
     if not _browser_ready(rn):
         pytest.skip('needs Chromium with playwright-core')
     html = (FIX / 'game-states.html').read_text().replace('<section id="title"', '''
@@ -384,6 +384,10 @@ for(const id of ['stick','look']) {
 }
 document.getElementById('act').onpointerdown=()=>action++;
 </script>''')
+    if hold:
+        html = html.replace('<div data-nova-input="move"', '<button data-nova-input="move"')
+        html = html.replace('height:70px;background:gray;touch-action:none"></div>', 'height:70px;background:gray;touch-action:none"></button>')
+        html = html.replace('pointers.set(e.pointerId,e.clientX);el.setPointerCapture', "if(id==='stick')z+=1;pointers.set(e.pointerId,e.clientX);el.setPointerCapture")
     if world_inverted:
         html = html.replace("caps:['look']", "forwardX:-Math.sin(yaw*Math.PI/180),forwardZ:-Math.cos(yaw*Math.PI/180),rightX:Math.cos(yaw*Math.PI/180),rightZ:-Math.sin(yaw*Math.PI/180),caps:['look']")
     data = run_check(rn, tmp_path, 'simultaneous-game', {'matrix':'baseline','workspace':True,'orientation':True,'touch':True,'gameplay_inputs':True}, html=html)
