@@ -44,6 +44,8 @@ sys.path.insert(0, os.path.join(ROOT, "autopilot"))
 from app import quality as qa  # noqa: E402  (pure modules: no FastAPI, no database)
 from app import workflow as wf  # noqa: E402
 
+LESSON = "Include an allergen note alongside the menu prices."
+
 VISUAL = """Create a website for a small bakery: a menu, opening hours and a contact form.
 
 Acceptance criteria (the owner checks these):
@@ -99,10 +101,13 @@ class ScriptedModel:
         self.tool_results[self.task] = [text_of(m.get("content")) for m in msgs if m.get("role") == "tool"]
         step = len(calls)
         if self.task == "visual":
+            learned = any(LESSON in result for result in self.tool_results[self.task])
+            page = PAGE.replace("</body>", "<p>Allergen details on request</p></body>") if learned else PAGE
+            self.applied_lesson = learned and step >= 3
             plan = [("skill", {"name": "nova-design"}),
                     ("bash", {"command": 'python3 "$NOVA_SKILLS/ui-ux-pro-max/scripts/search.py" '
                                          '"bakery small business warm local" --design-system', "description": "design search"}),
-                    ("write", {"filePath": os.path.join(cwd, "index.html"), "content": PAGE})]
+                    ("write", {"filePath": os.path.join(cwd, "index.html"), "content": page})]
             if step < len(plan):
                 return {"tool": plan[step][0], "args": plan[step][1]}
             text = ("## Summary\nBakery page.\n## Acceptance\n- C1: done — `index.html` `Sourdough loaf`\n"
@@ -173,12 +178,14 @@ def tarball() -> bytes:
     return buf.getvalue()
 
 
-def run_task(rport, mport, model, tid, name, prompt, skills, timeout):
+def run_task(rport, mport, model, tid, name, prompt, skills, timeout, addenda=None):
     model.task = name
     meta = {"id": tid, "prompt": prompt, "model": "vellur-coder", "proxy_url": f"http://127.0.0.1:{mport}/v1",
             "proxy_token": "scripted", "max_minutes": 5}
     if skills is not None:
         meta["skills"] = skills
+    if addenda:
+        meta["skill_addenda"] = addenda
     call(rport, "POST", "/tasks", meta)
     call(rport, "PUT", f"/tasks/{tid}/source", raw=tarball())
     call(rport, "POST", f"/tasks/{tid}/start")
@@ -221,12 +228,24 @@ def main() -> int:
                 time.sleep(0.1)
         wv = wf.classify(VISUAL, len(qa.build_checklist(VISUAL)["criteria"]))
         wb = wf.classify(BACKEND, len(qa.build_checklist(BACKEND)["criteria"]))
+        from app.db import DB
+        from app.knowledge import Knowledge
+        from app.learning import Learning
+
+        dbfile = os.path.join(work, "knowledge.db")
+        writer = Learning(Knowledge(DB(dbfile)))
+        receipt = writer.execute({"action": "save", "skill": "nova-design", "title": "Menu accessibility",
+                                  "lesson": LESSON}, "owner/bakery", 11, 12)
+        reader = Learning(Knowledge(DB(dbfile)))
+        addenda = reader.addenda("owner/bakery", wv["skills"])
+        assert receipt["persisted"] and not reader.addenda("owner/unrelated", wv["skills"])
+
         cv = qa.build_checklist(VISUAL)
         pv = VISUAL + wf.prompt_section(wv) + qa.prompt_section(cv)
         states = {
             "none": run_task(rport, mport, model, 4, "none", BACKEND, [], a.timeout),
             "baseline": run_task(rport, mport, model, 1, "baseline", BACKEND, None, a.timeout),
-            "visual": run_task(rport, mport, model, 2, "visual", pv, wv["skills"], a.timeout),
+            "visual": run_task(rport, mport, model, 2, "visual", pv, wv["skills"], a.timeout, addenda),
             "backend": run_task(rport, mport, model, 3, "backend", BACKEND + wf.prompt_section(wb), wb["skills"], a.timeout),
         }
         claims = qa.parse_acceptance(model.final.get("visual", ""))
@@ -250,6 +269,10 @@ def main() -> int:
                             "tools_bytes": first(k).get("tools_bytes"), "requests": len(model.requests.get(k) or [])}
                         for k in ("none", "baseline", "visual", "backend")},
             "prompt_section_chars": {"visual": len(wf.prompt_section(wv)), "backend": len(wf.prompt_section(wb))},
+            "persisted_lesson_applied": (
+                getattr(model, "applied_lesson", False)
+                and "Allergen details on request" in open(os.path.join(work, "t2", "repo", "index.html"), encoding="utf-8").read()
+            ) if os.path.isfile(os.path.join(work, "t2", "repo", "index.html")) else False,
             "skill_body_loaded": any("NOVA design method" in r for r in results),
             "design_search_ran": any("PATTERN" in r.upper() or "STYLE" in r.upper() for r in results[1:2]),
             "design_search_output_chars": len(results[1]) if len(results) > 1 else 0,
@@ -265,7 +288,7 @@ def main() -> int:
             all(s["state"] == "done" for s in out["states"].values())
             and vis == set(wv["skills"]) & set(installed) and back == set(wb["skills"]) & set(installed)
             and base == set(installed) and not out["listing"]["none"]["skills_listed"] and out["skill_body_loaded"] and out["design_search_output_chars"] > 500
-            and design_check.get("status") == "warning" and "gradient-text" in (out["design_facts"]["counts"] or {}))
+            and out["persisted_lesson_applied"] and design_check.get("status") == "warning" and "gradient-text" in (out["design_facts"]["counts"] or {}))
         text = json.dumps(out, indent=2, ensure_ascii=False)
         print(text)
         if a.out:

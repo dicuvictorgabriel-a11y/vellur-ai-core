@@ -237,6 +237,20 @@ async def test_corrections_stop_at_the_limit_and_never_report_success(agents):
     assert runner.messages == [] and t2["outcome"] == "needs_attention"
 
 
+async def test_incomplete_delivery_report_gets_one_focused_correction(agents):
+    _, _, mgr, runner, _, _ = agents(quality=True)
+    runner.runs = [run_with("STATUS: COMPLETE")]
+    runner.verify_facts = lambda spec: {}
+    tid = (await mgr.create("Add a health endpoint to app.py", "vellur-coder"))["id"]
+    task = await wait_final(mgr, tid)
+    assert task["outcome"] == "needs_attention" and task["runs"] == 2
+    assert len(runner.messages) == 1
+    prompt = runner.messages[0]["prompt"]
+    assert prompt.startswith("NOVA needs the missing delivery evidence")
+    assert "Do not repeat passed checks" in prompt and "playwright-cli" not in prompt
+    assert mgr.quality_view(tid)["criteria"][0]["status"] == "missing"
+
+
 async def test_same_failure_and_same_workspace_stops_a_second_correction(agents):
     _, _, mgr, runner, _, _ = agents(quality=True)
     runner.runs = [run_with(SUCCESS_WITHOUT_EVIDENCE)]

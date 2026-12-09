@@ -684,6 +684,10 @@ class Router:
         sse = "text/event-stream" in r.headers.get("content-type", "")
         sniff = _Sniffer(sse)
         status = r.status_code
+        if status == 200 and tag.startswith("task:") and tag[5:].isdigit():
+            key = f"task_effective_model_{tag[5:]}"
+            if self.db.kv_get_shared(key) != target:
+                self.db.kv_set(key, target)
 
         usage_ids = []
 

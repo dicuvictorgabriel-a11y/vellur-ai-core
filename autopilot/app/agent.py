@@ -113,7 +113,8 @@ browsers in the working tree): use your home directory or /tmp. Remove generated
 never delete dependencies or build folders outside it (NOVA cleans the workspace and its verification may use them).
 
 How to work:
-- Explore the relevant files first, then write a short plan with the todo tool and keep it updated.
+- Inspect the affected area and reuse existing components. Track multi-step work with the todo tool.
+  For a straightforward change, implement it once the requirements and affected files are clear.
 - Before each group of actions write ONE short plain sentence saying what you are about to do; the owner reads these
   as live progress updates.
 - Work in small steps. Never write a very large file in a single tool call (one reply is limited to about 16 000
@@ -702,6 +703,7 @@ class AgentManager:
         if t:
             t["cost_usd"] = round(self.router.tag_cost(f"task:{tid}"), 4)
             t["cost"] = self.router.tag_costs(f"task:{tid}")
+            t["effective_model"] = self.db.kv_get_shared(f"task_effective_model_{tid}") or ""
             t["report"] = _loads(t.get("report"), {})
             t["activity"] = self.activity.get(tid, [])
         return t
@@ -1006,7 +1008,8 @@ class AgentManager:
         q["last"] = verdict
         q.setdefault("history", []).append({"run": run, "delivery": verdict["delivery"], "failed": verdict["failed"][:12],
                                             "attempt": int(q.get("attempts") or 0), "at": verdict["at"],
-                                            "fingerprints": verdict.get("fingerprints") or {}})
+                                            "fingerprints": verdict.get("fingerprints") or {},
+                                            "reporting_only": qa.reporting_only(verdict)})
         self._save_quality(tid, q)
         self.db.kv_set(guard_key, {})
         text = qa.summary(verdict)
@@ -1066,6 +1069,9 @@ class AgentManager:
         if len(history) >= 2:
             old, last = history[-2:]
             fingerprints = last.get("fingerprints") or {}
+            if (last.get("attempt") and last.get("run") == old.get("run", 0) + 1
+                    and old.get("reporting_only") and last.get("reporting_only")):
+                return "the delivery evidence is still incomplete after one reporting correction"
             if (last.get("attempt") and fingerprints.get("tests") and fingerprints == old.get("fingerprints")
                     and last.get("failed") == old.get("failed") and last.get("run") == old.get("run", 0) + 1):
                 return "the correction left the project and verification failures unchanged"
@@ -1090,7 +1096,7 @@ class AgentManager:
     async def create(self, prompt: str, model: str, repo: str = "", base: str = "", visual_inspection: bool = False,
                      auto_screenshots: bool = False, attachments: Optional[list[str]] = None,
                      tools: Optional[list] = None, tool_options: Optional[dict] = None,
-                     analysis: Optional[dict] = None) -> dict:
+                     analysis: Optional[dict] = None, *, pin_model: bool = True) -> dict:
         prompt, repo, base = (prompt or "").strip(), (repo or "").strip(), (base or "").strip()
         tool_spec = self._check_tools(tools, tool_options, analysis)
         if not 5 <= len(prompt) <= 20000:
@@ -1111,6 +1117,8 @@ class AgentManager:
         cur = self.db.x("INSERT INTO tasks(created,updated,state,repo,base,model,prompt,outcome,runs) VALUES(?,?,?,?,?,?,?,?,?)",
                         (now, now, "queued", repo, base, model, prompt, "", 1))
         tid = cur.lastrowid
+        if pin_model:
+            self.db.kv_set(f"task_model_pinned_{tid}", True)
         if tool_spec["tools"]:
             self.db.kv_set(f"task_tools_{tid}", tool_spec)
         st = self.ctrl.settings.get()
@@ -1171,6 +1179,9 @@ class AgentManager:
                 q["announce"] = True                 # the follow-up prompt repeats the (extended) checklist
                 self._save_quality(tid, q)
         run = int(t["runs"] or 1) + 1
+        if model:
+            self.db.kv_set(f"task_model_pinned_{tid}", True)
+            self.db.kv_set(f"task_effective_model_{tid}", "")
         self._set(tid, state="queued", runs=run, error="", outcome="", model=model or t["model"], ended=None)
         self._ev(tid, run, "user", text=text, attachments=[self.attachments.public(r) for r in rows])
         if vision_note:
@@ -1188,58 +1199,21 @@ class AgentManager:
                       "copy: the live server is not affected until the owner publishes and installs a release. Read "
                       "AGENTS.md first; never change the frozen login files; run the tests it names before reporting.")
         
-        # Get context from Context Bridge (includes knowledge, tasks, runs, decisions, sessions, health, screenshots)
-        project = repo or "default"
-        task_id_str = str(task_id) if task_id else None
-        context = self.context.get_agent_context(project, task_id_str, max_items=30, max_tokens=6000)
-        
-        # Format context for agent prompt
-        context_parts = []
-        
-        # Search the authoritative Knowledge table by this request, including workspace owner decisions.
-        # Context Bridge's most recent records are not relevance-ranked and may be stale after an edit.
-        knowledge, _ = self.knowledge.for_task(prompt, repo)
-        if knowledge:
-            context_parts.append("=== PROJECT KNOWLEDGE ===\n" + knowledge)
-
-        if context["recent_decisions"]:
-            context_parts.append("\n=== RECENT DECISIONS & EVENTS ===")
-            for d in context["recent_decisions"][:8]:
-                title = d.get("title", "")
-                summary = d.get("summary", "")
-                source = d.get("source", "")
-                context_parts.append(f"- [{source}] {title}: {summary[:200] if summary else 'N/A'}")
-        
-        if context["active_sessions"]:
-            context_parts.append("\n=== ACTIVE GPU SESSIONS ===")
-            for s in context["active_sessions"]:
-                summary = s.get("summary", "")
-                meta = s.get("metadata", {})
-                profile = meta.get("profile", "unknown") if isinstance(meta, dict) else "unknown"
-                context_parts.append(f"- {profile}: {summary}")
-        
-        if context["health_status"] != "unknown":
-            context_parts.append(f"\n=== SYSTEM HEALTH: {context['health_status'].upper()} ===")
-        
-        if context["latest_release"]:
-            rel = context["latest_release"]
-            meta = rel.get("metadata", {})
-            version = meta.get("version", "unknown") if isinstance(meta, dict) else "unknown"
-            status = rel.get("summary", "unknown")
-            context_parts.append(f"\n=== LATEST RELEASE: {version} ({status}) ===")
-        
-        if context["screenshots"]:
-            context_parts.append("\n=== RECENT SCREENSHOTS (metadata only) ===")
-            for s in context["screenshots"][:3]:
-                title = s.get("title", "")
-                meta = s.get("metadata", {})
-                viewport = meta.get("viewport", "") if isinstance(meta, dict) else ""
-                context_parts.append(f"- {title} [{viewport}]")
-        
-        context_block = "\n".join(context_parts) if context_parts else ""
-        context_block = f"\n\n{context_block}\n" if context_block else ""
-        
-        return f"{AGENT_GUIDE}{extra}{context_block}{notes}Task from the owner:\n{prompt}"
+        # Retrieval is based on the request, without ticket headings or unrelated operational history.
+        _, request = wfi._text(prompt)
+        selected = self.workflow(task_id) if task_id else {}
+        if selected.get("gameplay_motion"):
+            # Long game briefs often place controls at the end, beyond the FTS term budget.
+            control_terms = list(dict.fromkeys(wfi.GAME_MOTION.findall(request.lower())))
+            request = " ".join(control_terms + [request])
+        knowledge, _ = self.knowledge.for_task(request, repo)
+        context = f"\n\n=== PROJECT KNOWLEDGE ===\n{knowledge}\n\n" if knowledge else "\n"
+        if repo and repo == self.env.self_repo:
+            installed = (self.db.kv_get("release") or {}).get("installed") or "unrecorded"
+            context += (f"NOVA installed revision: {installed}. The checkout can differ. "
+                        "Use AGENTS.md as the architecture index and `nova-capabilities search <need>` "
+                        "for installed worker capabilities.\n")
+        return f"{AGENT_GUIDE}{extra}{context}{notes}Task from the owner:\n{prompt}"
 
     async def _drive(self, tid: int, prompt: str, first: bool, visual_inspection: bool = False,
                      auto_screenshots: bool = False) -> None:

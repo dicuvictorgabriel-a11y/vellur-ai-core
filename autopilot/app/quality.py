@@ -558,7 +558,7 @@ def judge(checklist: dict, claims: dict, facts: dict, claim: str, tools: bool = 
                     if (operability or {}).get("orientation") and len((phone.get("orientation") or {}).get("steps") or []) != 2:
                         inputs.append({"status": "unavailable", "reason": "portrait/landscape input outcomes are missing"})
                     status = "failed" if any(x["status"] == "failed" for x in inputs) else "missing" if any(x["status"] == "missing" for x in inputs) else "unavailable" if any(x["status"] != "passed" for x in inputs) else "passed"
-                    checks.append(_check("mobile_gameplay", "Simultaneous gameplay touch controls", status,
+                    checks.append(_check("mobile_gameplay", "Directional and simultaneous gameplay touch controls", status,
                                          "; ".join(x.get("reason", "") for x in inputs)))
                 if (operability or {}).get("visual_states"):
                     scenarios = [item for v in vps for item in v.get("inventory") or [] if item.get("visual_state") or item.get("visual")]
@@ -983,6 +983,14 @@ def summary(verdict: dict) -> str:
     return "; ".join(parts)
 
 
+def reporting_only(verdict: dict) -> bool:
+    """Missing claims/citations and an open todo are bookkeeping. Keep the verdict strict."""
+    problems = [c for c in verdict["checks"] if c["mandatory"] and c["status"] in ("failed", "missing", "unavailable")]
+    criteria = [c for c in verdict["criteria"] if c["level"] == "mandatory" and c["status"] in ("failed", "missing", "unverified")]
+    return bool(problems or criteria) and all(c["id"] == "todos" for c in problems) and all(
+        c["status"] == "missing" for c in criteria)
+
+
 def correction_prompt(verdict: dict, attempt: int, limit: int, shots: list[str], vision: bool) -> str:
     """Specific feedback for one bounded correction in the same session and workspace."""
     lines = [f"NOVA verified your result and it is not accepted yet (automatic correction {attempt} of {limit}). Keep "
@@ -993,7 +1001,13 @@ def correction_prompt(verdict: dict, attempt: int, limit: int, shots: list[str],
     for c in verdict["criteria"]:
         if c["level"] == "mandatory" and c["status"] in ("failed", "missing"):
             lines.append(f"- {c['id']} ({c['text'][:160]}) — {c['status']}: {c['why']}")
-    ops = {"interaction", "workspace", "panels", "orientation", "touch", "input_integrity", "hover", "mobile_reach", "inventory"}
+    if reporting_only(verdict):
+        lines[0] = (f"NOVA needs the missing delivery evidence (correction {attempt} of {limit}). "
+                    "Inspect the existing changes and recorded checks, reconcile the todo list, and cite real evidence. "
+                    "Do not repeat passed checks or change product files just to fix the report. "
+                    "If an item is genuinely unfinished, report it honestly.")
+        return "\n".join(lines)
+    ops = {"mobile_gameplay", "interaction", "workspace", "panels", "orientation", "touch", "input_integrity", "hover", "mobile_reach", "inventory"}
     if any(c["id"] in ops and c["mandatory"] and c["status"] == "failed" for c in verdict["checks"]):
         lines.append("Operability: fix the function, never hide or remove a requested control to pass; a control must do its "
                      "job on desktop and on a phone (tap, portrait). Use the `nova-operability` skill.")
@@ -1008,7 +1022,8 @@ def correction_prompt(verdict: dict, attempt: int, limit: int, shots: list[str],
         lines.append("Unity: fix compiler errors first (they stop every test and build), run `nova-unity check .` until ok; "
                      "NOVA then runs GitHub Actions again. Unity cannot run in your workspace: that is expected and is not "
                      "a reason to report PARTIAL.")
-    else:
-        lines.append("Use the `playwright-cli` skill to check the page on $VELLUR_PREVIEW_URL before you report.")
+    elif verdict.get("browser_needed") and any(c["id"] in ops | {"browser", "webgl", "gameplay", "gameplay_visibility", "gameplay_states"}
+                                               and c["status"] in ("failed", "missing") for c in verdict["checks"]):
+        lines.append("Use the `playwright-cli` skill to reproduce the affected behavior on $VELLUR_PREVIEW_URL.")
     lines.append("End with the report, the ## Acceptance section (with exact citations) and the STATUS line.")
     return "\n".join(lines)

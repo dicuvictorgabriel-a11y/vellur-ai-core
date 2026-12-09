@@ -34,6 +34,8 @@ report, and never stop to ask: there is no one to answer during the run.
   toolbar, contextual inspector, real controls wired to the scene. No dashboard chrome, no hero, no stat cards.
 - **Enterprise / admin:** hierarchy and readability first. Dense but aligned tables, clear primary action per view,
   predictable navigation, visible filters and states. Restrained colour.
+- **Game HUD:** start in playable state. Prioritize threat, objective and action feedback. Keep secondary status out
+  of aim and thumb regions. See the rendering review in `nova-game-visual` for screenshots across game states.
 - **Consumer app:** one obvious next step per screen, generous touch targets, friendly copy, coherent identity.
 - **eCommerce:** product imagery and price first, trust signals, short path to cart, editorial typography.
 - **Experimental / brand site:** original composition, motion and type are welcome; keep text readable, keep
@@ -64,9 +66,12 @@ products. These are tells of a default, not banned styles: a deliberate directio
 
 ## 6. Verify before you report
 
-1. Open the page with the `playwright-cli` skill at 1280×800 and 390×844; look at the screenshots; fix what you see.
-2. Run the design detector on the files you changed (free, deterministic):
-   `impeccable detect --json <changed .html/.css/.jsx/.tsx/.vue/.svelte files>` and fix real findings.
+1. Pick one real user task. At desktop and phone width, follow it from entry through success and a relevant error,
+   pending or empty state. Inspect comparable screenshots. Can the user tell what to do, what changed and how to recover?
+   Check reading order, actionable focus and feedback. Keep motion tied to a state change and preserve reduced motion.
+2. Use the existing Impeccable result to find patterns worth inspecting. Run it locally only when a specific change
+   needs another check. For uncertain keyboard or touch patterns, use the [WAI-ARIA APG](https://www.w3.org/WAI/ARIA/apg/patterns/)
+   and the design system already in the project.
 3. Update DESIGN.md if you introduced a new token or component rule. NOVA re-runs the browser, accessibility and
    design checks itself; a screenshot you did not look at is not evidence.
 

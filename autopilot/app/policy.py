@@ -104,6 +104,9 @@ class Policy:
     def plan(self, role: str, capability: Optional[str], payload: dict, tag: str = "") -> tuple[list[str], dict]:
         cfg = self.config()
         req = self.required(role, capability, payload)
+        if tag.startswith("task:") and self.db.kv_get_shared(f"task_model_pinned_{tag[5:]}"):
+            return self.r.chain(role, capability), {"mode": cfg["mode"], "policy": "manual", "required": req,
+                                                      "reason": "The owner selected this task's model route."}
         if not cfg["active"]:
             why = ("Manual mode: the saved route for this name." if cfg["mode"] == "manual" else
                    "Automatic routing is waiting for a spending allowance; the saved route is used until one is set.")

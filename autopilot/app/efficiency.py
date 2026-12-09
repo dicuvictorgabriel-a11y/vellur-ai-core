@@ -269,11 +269,6 @@ class TokenEfficiencyManager:
                     if saved > 0:
                         m["content"] = compacted
                         rtk_saved_chars += saved
-                elif role == "user" and isinstance(content, str) and ("\x1b[" in content or len(content) > cfg["max_tool_output_chars"] * 2):
-                    compacted, saved = rtk_compact_text(content, max_chars=cfg["max_tool_output_chars"] * 2)
-                    if saved > 0:
-                        m["content"] = compacted
-                        rtk_saved_chars += saved
 
         if cfg["ponytail_enabled"]:
             working, ponytail_saved_chars = ponytail_compact_messages(

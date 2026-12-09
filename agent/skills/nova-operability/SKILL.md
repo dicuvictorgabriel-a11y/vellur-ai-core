@@ -74,7 +74,10 @@ loop.
   their midpoint; ignore stale ids and handle a pointer leaving the element mid-gesture.
 - **Let NOVA read the result.** Expose `window.novaProbe()` returning `{ yaw, pitch, x, z, action, caps }` with
   `caps: ["look","move","action"]` (subset is fine). `yaw`/`pitch` are **display-space degrees**: a right drag must
-  increase `yaw`, an up drag must increase `pitch` (convert an opposite internal sign in the probe). NOVA uses it to
+  increase `yaw`, an up drag must increase `pitch` (convert an opposite internal sign in the probe). For 3D mobile
+  gameplay also expose `forwardX, forwardZ, rightX, rightZ` from the actual rendered view in world space. These are
+  horizontal travel directions as seen by the player. Use the projected view-up vector for an overhead camera.
+  NOVA measures isolated joystick movement in four directions before playing the simultaneous touch scenario. It uses the probe to
   prove the sign and that movement + look + action work at once (measured while the pointer is held); without it those
   behaviours stay unverified. Keep it a cheap pure read — no side effects.
 - **Frame pacing and adaptive quality.** Drive rendering from `requestAnimationFrame`, decouple it from input, clamp

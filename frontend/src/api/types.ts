@@ -267,6 +267,7 @@ export interface AgentTask {
   can_message?: boolean;
   branch?: string;
   model?: string;
+  effective_model?: string;
   created?: number;
   updated?: number;
   started?: number;

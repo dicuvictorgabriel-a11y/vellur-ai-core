@@ -131,6 +131,12 @@ async def test_chat_learning_survives_new_conversation_and_controller(rig, tmp_p
     effective = (Path(folder)/'nova-game-visual/SKILL.md').read_text()
     assert 'Preserve readable player silhouettes' in effective and 'version' in effective
     assert (ROOT/'agent/skills/nova-game-visual/SKILL.md').read_text() == original
+    long_brief = ("Create an atmospheric archipelago with abandoned buildings, "
+                  "collectibles, weather, swimming, daylight progression, landmarks, ropes, docks, "
+                  "storytelling, audio, particles, fog and sea spray. Include a stationary camera.")
+    control_workflow = workflow.classify("Build a 3D browser game. " + long_brief)
+    ctrl2.db.kv_set(f'task_workflow_{tid}', control_workflow)
+    assert "Keep camera movement independent" in fresh._first_prompt(long_brief, 'o/game', tid)
     assert 'skill_addenda' not in fresh._workflow_payload(999)
     records = fresh.knowledge.search('Stationary camera')
     history = await client2.get(f"/autopilot/api/knowledge/{records[0]['id']}/history",headers=ADMIN)

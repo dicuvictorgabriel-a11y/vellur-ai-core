@@ -337,7 +337,7 @@ function TicketWorkspace({ id }: { id: number }) {
           <StatusPill status={s} />
           <span className="n-chip">{t.profile_label}</span>
           <span className="ws-meta-text">
-            {t.repo || "empty workspace"} · {t.model} · {money(t.cost_usd)}{t.budget_usd ? ` of ${money(t.budget_usd)}` : ""}
+            {t.repo || "empty workspace"} · {task?.effective_model || t.model} · {money(t.cost_usd)}{t.budget_usd ? ` of ${money(t.budget_usd)}` : ""}
           </span>
         </div>
         {task ? <Lifecycle task={task} stages={data.delivery.data?.stages} /> : null}

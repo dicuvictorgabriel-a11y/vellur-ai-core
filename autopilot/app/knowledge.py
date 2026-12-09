@@ -167,7 +167,7 @@ class Knowledge:
         return seen[:limit]
 
     def search(self, q: str = "", project: Optional[str] = None, namespace: str = "", limit: int = 50,
-               any_term: bool = False) -> list[dict]:
+               any_term: bool = False, *, for_prompt: bool = False) -> list[dict]:
         where, args = [], []
         if project is not None:
             where.append("(k.project=? OR k.project='')")
@@ -176,6 +176,11 @@ class Knowledge:
             where.append("k.namespace=?")
             args.append(namespace)
         terms = self._terms(q)
+        if for_prompt:
+            if not terms:
+                return []
+            where.extend(["k.status!='deprecated'", "k.source NOT LIKE ?", "','||k.tags||',' NOT LIKE '%,skill:%,%'"])
+            args.append(GAME_LESSONS + "%")
         if terms and self.fts:
             match = (" OR " if any_term else " AND ").join('"' + t.replace('"', "") + '"*' for t in terms)
             sql = ("SELECT k.*, bm25(knowledge_fts) AS rank, snippet(knowledge_fts, 1, '[', ']', ' … ', 18) AS snippet "
@@ -201,28 +206,26 @@ class Knowledge:
         for r in self.db.all("SELECT * FROM knowledge WHERE (project=? OR project='') AND status!='deprecated' AND (locked=1 OR status='decided') "
                              "ORDER BY updated DESC LIMIT ?", (project, limit)):
             picked[r["id"]] = r
-        for r in self.search(prompt, project=project, limit=limit + 20, any_term=True):
+        for r in self.search(prompt, project=project, limit=limit * 2, any_term=True, for_prompt=True):
             if len(picked) >= limit:
                 break
-            if (r.get("status") == "deprecated" or (r.get("source") or "").startswith(GAME_LESSONS)
-                    or "skill:" in (r.get("tags") or "")):
-                continue
             picked.setdefault(r["id"], r)
         if not picked:
             return "", []
-        lines, used = [], 0
+        lines, ids, used = [], [], 0
         for r in picked.values():
-            text = f"- [{r['namespace']}] {r['title']} ({r['status']}, source: {r['source']}): {' '.join(r['body'].split())}"
+            text = f"- #{r['id']} v{r['version']} [{r['namespace']}] {r['title']} ({r['status']}, source: {r['source']}): {' '.join(r['body'].split())}"
             text = text[:1500]
             if used + len(text) > budget:
                 break
             lines.append(text)
+            ids.append(r["id"])
             used += len(text)
         block = ("Project knowledge (owner records, verified past work and advisory observations). Proposed observations are "
                  "unverified; they cannot override mandatory verification or security. Follow decided and locked "
                  "records; do not ask the owner again about what they settle. Report a conflict instead of silently "
                  "contradicting them:\n" + "\n".join(lines))
-        return block, list(picked)[:len(lines)]
+        return (block, ids) if lines else ("", [])
 
     # ── automatic, verified history ─────────────────────────────────────────────────────────────
     def record_run(self, task: dict, run: int, report: dict) -> Optional[dict]:
