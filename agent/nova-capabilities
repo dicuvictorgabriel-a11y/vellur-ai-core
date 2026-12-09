@@ -22,7 +22,16 @@ def main():
         # Only metadata is indexed; reference bodies stay out of default context.
         header = text.split('---', 2)[1] if text.startswith('---') else ''
         desc = re.search(r'^description:\s*(.+)', header, re.M)
-        records.append({'id': path.parent.name, 'kind': 'skill', 'description': desc.group(1) if desc else '',
+        description = desc.group(1) if desc else ''
+        if description in ('>', '|', '>-', '|-'):
+            continuation = header[desc.end():].splitlines()
+            lines = []
+            for line in continuation:
+                if line and not line[0].isspace():
+                    break
+                lines.append(line.strip())
+            description = ' '.join(lines).strip()
+        records.append({'id': path.parent.name, 'kind': 'skill', 'description': description,
                         'path': str(path), 'availability': 'installed'})
     for tool in json.loads((root / 'tools/game/catalog.json').read_text()):
         tool = dict(tool)
