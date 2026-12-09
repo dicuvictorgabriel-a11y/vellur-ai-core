@@ -145,6 +145,11 @@ export const api = {
   repos: () => request<AgentRepos>("agent/repos"),
   branches: (repo: string) => request<AgentBranches>(`agent/branches?repo=${encodeURIComponent(repo)}`),
   task: (id: number) => request<AgentTask>(`agent/tasks/${id}`),
+  setVerificationProfile: (id: number, profile: "auto" | "game") =>
+    request<{ verification_profile: "auto" | "game" }>(`agent/tasks/${id}/verification-profile`, {
+      method: "PATCH",
+      body: JSON.stringify({ profile }),
+    }),
   createTask: (body: Json) => request<AgentTask>("agent/tasks", { method: "POST", body: JSON.stringify(body) }),
   sendTaskMessage: (id: number, text: string, attachments: string[] = []) =>
     request<Json>(`agent/tasks/${id}/messages`, {

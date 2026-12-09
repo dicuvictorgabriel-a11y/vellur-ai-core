@@ -489,9 +489,11 @@ def judge(checklist: dict, claims: dict, facts: dict, claim: str, tools: bool = 
     todos = facts.get("todos") or {}
     if todos.get("recorded"):
         open_items = todos.get("open") or []
-        checks.append(_check("todos", "Agent's own todo list", "failed" if open_items else "passed",
+        passed_tests = (facts.get("tests") or {}).get("exit") == 0
+        stale = bool(open_items) and claim == "COMPLETE" and bool(checklist.get("criteria")) and passed_tests
+        checks.append(_check("todos", "Agent's own todo list", "warning" if stale else "failed" if open_items else "passed",
                              ("still open: " + "; ".join(x["content"] for x in open_items[:6])) if open_items
-                             else f"{todos.get('total', 0)} items, all completed"))
+                             else f"{todos.get('total', 0)} items, all completed", mandatory=not stale))
 
     syn = facts.get("syntax")
     if syn and syn.get("results"):
@@ -520,7 +522,8 @@ def judge(checklist: dict, claims: dict, facts: dict, claim: str, tools: bool = 
     elif tests_required and "tests" not in (facts.get("reused") or []):
         checks.append(_check("tests", "Project tests (run by NOVA)", "unavailable", "no project test result"))
 
-    browser_needed = (bool(needs.get("browser")) and not xbox) or web_changed
+    force_game = (operability or {}).get("verification_profile") == "game"
+    browser_needed = ((bool(needs.get("browser")) or force_game) and not xbox) or web_changed
     if xbox and (facts.get("xbox") or {}).get("engine") == "unity6":
         # A Unity project carries NOVA's WebGL template (index.html, nova-live.js), but it has no page to preview: its
         # browser build comes from GitHub Actions and nova-webcheck plays it (unity_web_build, web_runtime_health).
@@ -539,10 +542,17 @@ def judge(checklist: dict, claims: dict, facts: dict, claim: str, tools: bool = 
             checks.append(_check("browser", "Page in a real browser", status, br.get("reason", "")))
         else:
             vps = br.get("viewports") or []
+            game = br.get("profile") == "game"
+            if force_game and not game:
+                checks.append(_check("gameplay", "Reach the playable game", "unavailable",
+                                     "the browser did not return gameplay evidence for this profile"))
+            gameplay = [v for v in vps if (v.get("gameplay") or {}).get("status") == "passed"]
+            if game:
+                checks.extend(_gameplay_checks(vps))
             errors = [f"{v['name']}: {e}" for v in vps for e in (v.get("page_errors") or [])]
             failed_req = [f"{v['name']}: {e}" for v in vps for e in (v.get("failed_requests") or [])]
             load = [f"{v['name']}: {v['load_error']}" for v in vps if v.get("load_error")]
-            blank = [v["name"] for v in vps if v.get("blank")]
+            blank = [v["name"] for v in (gameplay if game else vps) if v.get("blank")]
             problems = load + errors[:5] + failed_req[:5] + [f"{n}: the page is blank" for n in blank]
             checks.append(_check("browser", "Page in a real browser", "failed" if problems else "passed",
                                  "; ".join(problems) if problems else
@@ -556,9 +566,12 @@ def judge(checklist: dict, claims: dict, facts: dict, claim: str, tools: bool = 
                                  ", ".join(shots) if shots else "no screenshot could be taken"))
             if needs.get("webgl"):
                 gl2 = (br.get("webgl2") or {}).get("supported")
-                ctxs = {c.get("type") for v in vps for c in (v.get("contexts") or []) if c.get("ok")}
-                canv = [c for v in vps for c in (v.get("canvases") or [])]
-                if not gl2:
+                rendered_vps = gameplay if game else vps
+                ctxs = {c.get("type") for v in rendered_vps for c in (v.get("contexts") or []) if c.get("ok")}
+                canv = [c for v in rendered_vps for c in (v.get("canvases") or [])]
+                if game and not gameplay:
+                    checks.append(_check("webgl", "WebGL rendering", "unavailable", "gameplay could not be reached"))
+                elif not gl2:
                     checks.append(_check("webgl", "WebGL rendering", "unavailable", "the browser has no WebGL2"))
                 elif not ({"webgl2", "webgl", "experimental-webgl"} & ctxs):
                     checks.append(_check("webgl", "WebGL rendering", "failed", "the page never created a WebGL context"))
@@ -585,9 +598,23 @@ def judge(checklist: dict, claims: dict, facts: dict, claim: str, tools: bool = 
             elif needs.get("interaction"):
                 checks.append(_check("interaction", "Buttons clicked by NOVA", "warning", "no clickable button was found",
                                      mandatory=False))
-            checks.extend(_operability_checks(br, vps, operability or {}))
+            op = dict(operability or {})
+            if game and gameplay:
+                op["workspace"] = True
+            checks.extend(_operability_checks(br, gameplay if game else vps, op))
+            pacing = [f"{v['name']}: p95 {p['p95_ms']} ms, {p['over_50_ms']}/{p['frames']} frames over 50 ms"
+                      + (f", {p['script_ms']} ms in scripts on long frames" if p.get("script_ms") else "")
+                      for v in vps if (p := v.get("performance"))]
+            if pacing:
+                renderer = (br.get("webgl2") or {}).get("renderer") or "renderer unspecified"
+                checks.append(_check("frame_pacing", "Frame pacing in the test browser", "warning",
+                                     "; ".join(pacing) + f". {renderer}. Emulated viewport, not a physical device benchmark.",
+                                     mandatory=False))
             axe = (vps[0].get("axe") if vps else None) or []
             serious = [a for a in axe if a.get("impact") in ("serious", "critical")]
+            if any(a.get("id") == "color-contrast" for a in serious):
+                checks.append(_check("text_contrast", "Readable interface text", "failed",
+                                     "axe-core found text below the WCAG AA contrast threshold in the visible interface"))
             if axe or (vps and "axe" in vps[0]):
                 checks.append(_check("accessibility", "Accessibility (axe-core)", "warning" if serious else "passed",
                                      "; ".join(f"{a['id']} ({a['nodes']})" for a in serious[:5]) if serious else "no serious issues",
@@ -660,14 +687,42 @@ def judge(checklist: dict, claims: dict, facts: dict, claim: str, tools: bool = 
 
 
 LINKED = ("browser", "webgl", "responsive", "interaction", "workspace", "panels", "orientation", "touch",
-          "input_integrity", "hover", "mobile_reach", "inventory", "tests", "xbox_tests")
+          "input_integrity", "hover", "mobile_reach", "inventory", "tests", "xbox_tests", "gameplay", "gameplay_visibility")
+
+
+def _gameplay_checks(vps: list) -> list:
+    checks = []
+    for key, label in (("gameplay", "Reach the playable game"), ("gameplay_visibility", "Gameplay visibility")):
+        rows = []
+        targets = vps if key == "gameplay" else [v for v in vps if v["name"] in ("desktop", "mobile")]
+        for v in targets:
+            facts = v.get("gameplay") or {}
+            if key == "gameplay_visibility":
+                if facts.get("status") != "passed":
+                    continue
+                facts = facts.get("visual") or {}
+            status = facts.get("status", "unavailable")
+            detail = facts.get("reason") or ""
+            if key == "gameplay_visibility" and status == "failed":
+                l = facts["luma"]
+                detail = (f"two gameplay frames are nearly black (median {l['p50']}/255, "
+                          f"90th percentile {l['p90']}/255). Improve playable silhouettes and navigation cues.")
+            if status != "passed":
+                rows.append((status, f"{v['name']}: {detail or 'not measured'}"))
+        if targets:
+            status = "failed" if any(s == "failed" for s, _ in rows) else "unavailable" if rows else "passed"
+            if key == "gameplay_visibility" and not any((v.get("gameplay") or {}).get("status") == "passed" for v in targets):
+                status = "unavailable"
+                rows.append((status, "gameplay was not reached"))
+            checks.append(_check(key, label, status, "; ".join(m for _, m in rows) or "checked in the playable state"))
+    return checks
 
 
 def _controls_check(vps: list, needs: dict) -> dict:
     """Functional integrity: NOVA activated every visible control (click on desktop, tap on the phone) and observed its
     effect (a DOM change that is not background noise, canvas pixels, a valid downloaded file, navigation, storage,
     audio, clipboard, a request…). A click alone proves nothing."""
-    problems, scanned, where, unsafe = [], 0, [], []
+    problems, unknown, scanned, where, unsafe = [], [], 0, [], []
     for v in vps:
         c = v.get("controls")
         if not c:
@@ -677,14 +732,15 @@ def _controls_check(vps: list, needs: dict) -> dict:
         where.append(f"{v['name']} ({c.get('scanned', 0)})")
         problems += [f"{v['name']}: “{n}” did nothing observable" for n in c.get("dead") or []]
         problems += [f"{v['name']}: “{n}” cannot be pressed (another element covers it)" for n in c.get("covered") or []]
+        unknown += [f"{v['name']}: “{n}” could not be activated by the browser" for n in c.get("unavailable") or []]
         problems += [f"{v['name']}: “{e['name']}” — {e['why']}" for e in c.get("exports") or []]
         problems += [f"{v['name']}: “{r['name']}” raised an error: {r['errors'][0][:120]}" for r in c.get("results") or [] if r.get("errors")]
     label = "Controls do what they show (NOVA activated each one)"
-    if not scanned and not problems:
+    if not scanned and not problems and not unknown:
         return _check("interaction", label, "warning", "no visible control was found", mandatory=bool(needs.get("interaction")))
     note = (f"; not pressed (possibly destructive or external): {', '.join(sorted(set(unsafe))[:5])}" if unsafe else "")
-    return _check("interaction", label, "failed" if problems else "passed",
-                  ("; ".join(problems[:10]) if problems else
+    return _check("interaction", label, "failed" if problems else "unavailable" if unknown else "passed",
+                  ("; ".join((problems or unknown)[:10]) if problems or unknown else
                    f"{scanned} activation(s) in {', '.join(where)}: each one changed something observable") + note)
 
 

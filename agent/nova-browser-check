@@ -81,6 +81,7 @@ const CONTROL_SEL = 'button, [role=button], [role=tab], [role=menuitem], [role=m
 const DANGER_RX = /\b(delete|remove|erase|wipe|destroy|drop|clear all|reset (all|account|everything|data)|log ?out|sign ?out|pay|buy|purchase|checkout|place order|order now|subscribe|unsubscribe|donate|send|publish|deploy|deactivate|close account|transfer)\b/i;
 const EXPORT_RX = /\b(export|download|save (as|image|png|jpe?g|file|snapshot)|snapshot|screenshot)\b/i;
 const TOGGLE_RX = /\b(hide|show|collapse|expand|toggle|close|open|panel|inspector|hud|sidebar|drawer|sheet|menu|more|settings|controls|tools|layers|properties|options)\b|[×✕☰⋮⋯]/i;
+const START_GAME = /^(?:(?:start|play|begin)(?: (?:the )?(?:game|mission|run))?|play now|new game|jouer|joc nou|începe(?: jocul)?)$/i;
 
 // Decode a PNG inside a blank page (no extra npm dependency): visual information, a colour histogram and a coarse
 // luminance grid (to tell "something moved" from "colours changed").
@@ -100,6 +101,7 @@ async function pixelStats(page, png, rects) {
       const d = g.getImageData(x, y, w, h).data;
       const step = Math.max(1, Math.floor(Math.sqrt((w * h) / 4096)));
       const colors = new Set(), hist = new Array(64).fill(0), grid = new Array(64).fill(0), gn = new Array(64).fill(0);
+      const luminance = new Array(256).fill(0);
       let n = 0, sum = 0, sq = 0;
       for (let yy = 0; yy < h; yy += step) for (let xx = 0; xx < w; xx += step) {
         const i = (yy * w + xx) * 4;
@@ -107,12 +109,19 @@ async function pixelStats(page, png, rects) {
         colors.add((r >> 3) << 10 | (gg >> 3) << 5 | (b >> 3));
         hist[(r >> 6) << 4 | (gg >> 6) << 2 | (b >> 6)]++;
         const l = 0.2126 * r + 0.7152 * gg + 0.0722 * b;
+        luminance[Math.round(l)]++;
         const cell = Math.min(7, Math.floor(yy * 8 / h)) * 8 + Math.min(7, Math.floor(xx * 8 / w));
         grid[cell] += l; gn[cell]++;
         n++; sum += l; sq += l * l;
       }
       const mean = sum / n;
+      const percentile = (q) => {
+        let count = 0;
+        return luminance.findIndex(v => (count += v) >= n * q);
+      };
       return { colors: colors.size, std: Math.round(Math.sqrt(Math.max(0, sq / n - mean * mean)) * 10) / 10, area: w * h,
+               luma: { p10: percentile(0.1), p50: percentile(0.5), p90: percentile(0.9),
+                       crushed: luminance.slice(0, 9).reduce((a, b) => a + b, 0) / n },
                hist: hist.map((v) => v / n), grid: grid.map((v, i) => (gn[i] ? v / gn[i] : 0)) };
     };
     return { page: measure(0, 0, c.width, c.height), rects: rects.map((r) => measure(r.x, r.y, r.width, r.height)) };
@@ -335,7 +344,7 @@ class Session {
     await this.goto();
   }
 
-  async goto() {
+  async goto(entry = false) {
     const again = this.loaded;
     this.loaded = true;
     try {
@@ -345,9 +354,78 @@ class Session {
       this.out.load_error = String(e.message || e).split('\n')[0].slice(0, 300);
     }
     await this.page.waitForTimeout(again ? Math.min(900, this.vp.wait_ms || this.opts.wait_ms || 2500) : (this.vp.wait_ms || this.opts.wait_ms || 2500));
+    if (this.game && !entry) await this.enterGameplay();
   }
 
   async workspace() { return this.page.evaluate(pageWorkspace, { wsSel: this.wsSel || null }).catch(() => null); }
+
+  async gameState() {
+    const state = this.page.locator('[data-nova-state]:visible').first();
+    return await state.count() ? (await state.getAttribute('data-nova-state', { timeout: 500 }).catch(() => '')) || '' : '';
+  }
+
+  async gameStart() {
+    const marked = this.page.getByRole('button').and(this.page.locator('[data-nova-start]:visible'));
+    if (await marked.count() === 1) {
+      const label = await marked.evaluate(el => el.getAttribute('aria-label') || el.innerText || el.value || '',
+                                          undefined, { timeout: 500 }).catch(() => '');
+      if (label && !DANGER_RX.test(label)) return marked;
+    }
+    const buttons = this.page.getByRole('button', { name: START_GAME });
+    return await buttons.count() === 1 && await buttons.first().isVisible() ? buttons.first() : null;
+  }
+
+  async enterGameplay() {
+    const ready = async () => {
+      const w = await this.workspace();
+      const state = await this.gameState();
+      return w?.tag === 'canvas' && w.unoccluded >= 0.2 && (!state || state === 'gameplay');
+    };
+    if (await this.gameState() === 'gameplay' && await ready()) return { status: 'passed' };
+    const start = await this.gameStart();
+    if (start) {
+      try {
+        if (this.vp.mobile) await start.tap({ timeout: 2500 });
+        else await start.click({ timeout: 2500 });
+      } catch (e) {
+        const blocker = await this.blocker(start);
+        return blocker ? { status: 'failed', reason: `Start is covered by ${blocker}` }
+          : { status: 'unavailable', reason: short(e.message, 180) };
+      }
+    } else if (await ready()) return { status: 'passed' };
+    else if (!await this.gameState()) return { status: 'unavailable', reason: 'no unique Start or Play control was found' };
+    for (let i = 0; i < 10; i++) {
+      if (await ready()) return { status: 'passed' };
+      await this.page.waitForTimeout(250);
+    }
+    if (await this.gameState() === 'loading') return { status: 'unavailable', reason: 'still loading after the gameplay probe' };
+    return start ? { status: 'failed', reason: 'Start did not expose a playable canvas' }
+      : { status: 'unavailable', reason: 'gameplay state did not become visible' };
+  }
+
+  async detectGame() {
+    const state = await this.gameState();
+    const ws = await this.workspace();
+    if (this.opts.verification_profile === 'game' ||
+        /^(title|loading|pause|gameplay|victory|defeat)$/.test(state)) return true;
+    return ws?.tag === 'canvas' && (this.opts.gameplay ||
+      (ws.in_view >= 0.5 && ws.unoccluded < 0.2 && Boolean(await this.gameStart())));
+  }
+
+  async blocker(loc) {
+    try {
+      return await loc.evaluate(el => {
+        const r = el.getBoundingClientRect();
+        const x = Math.max(0, r.left), y = Math.max(0, r.top);
+        const w = Math.min(innerWidth, r.right) - x, h = Math.min(innerHeight, r.bottom) - y;
+        if (w < 1 || h < 1) return '';
+        const hits = [0.25, 0.5, 0.75].map(f => document.elementFromPoint(x + w * f, y + h * 0.5));
+        if (hits.some(hit => !hit || el.contains(hit))) return '';
+        const hit = hits[1];
+        return hit.id ? '#' + hit.id : hit.tagName.toLowerCase();
+      }, undefined, { timeout: 400 });
+    } catch (e) { return ''; }
+  }
 
   async canvas(ws) {
     const rect = ws && ws.css.w > 2 && ws.css.h > 2 ? await this.page.$eval('[data-nova-ws]', (e) => { const r = e.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height }; }).catch(() => null) : null;
@@ -587,7 +665,7 @@ class Session {
 
   // Activate every visible control once and record what it observably did.
   async scanControls(tap, limit) {
-    const res = { scanned: 0, total: 0, dead: [], covered: [], exports: [], skipped: [], disabled_unexplained: [], results: [] };
+    const res = { scanned: 0, total: 0, dead: [], covered: [], unavailable: [], exports: [], skipped: [], disabled_unexplained: [], results: [] };
     let controls = await this.page.evaluate(pageControls, { sel: CONTROL_SEL, origin: this.origin }).catch(() => []);
     res.total = controls.length;
     for (const c of controls) if (c.disabled && !c.explained) res.disabled_unexplained.push(c.name || c.tag);
@@ -613,13 +691,11 @@ class Session {
           note = await this.activate(c, tap);
         } catch (e) {
           const msg = String(e.message || e);
-          if (/intercepts pointer events|not receive|outside of the viewport|Timeout/i.test(msg)) {
-            await this.page.keyboard.press('Escape').catch(() => {});
-            res.covered.push(c.name || c.tag);
-            res.results.push({ name: c.name, effects: [], note: 'could not be activated: another element covers it' });
-            continue;
-          }
-          note = 'error: ' + short(msg.split('\n')[0], 120);
+          const target = await this.blocker(loc);
+          if (target) res.covered.push(c.name || c.tag);
+          else res.unavailable.push(c.name || c.tag);
+          res.results.push({ name: c.name, effects: [], note: target ? `covered by ${target}` : short(msg, 150) });
+          continue;
         }
         if (note) { res.skipped.push(`${c.name || c.tag} (${note})`); continue; }
         res.scanned++;
@@ -642,7 +718,8 @@ class Session {
         } else if (!row.effects.length) {
           res.dead.push(row.name);
         }
-        if (navigated) {
+        const state = this.game && await this.gameState();
+        if (navigated || (state && state !== 'gameplay')) {
           await this.goto();
           controls = await this.page.evaluate(pageControls, { sel: CONTROL_SEL, origin: this.origin }).catch(() => []);
           controls = controls.filter((x) => !x.disabled);
@@ -854,11 +931,12 @@ class Session {
 
   async inventory(items) {
     const out = [];
-    await this.goto();
+    await this.goto(this.game);
     await this.noise();
     for (const it of items) {
       const r = { name: short(it.name || 'control', 80), ok: false, why: '', viewport: this.vp.name };
       try {
+        if (this.game && it.initial_state) await this.goto(it.initial_state === 'entry');
         const before = await this.state();
         const dl = this.downloads.length;
         for (const st of (it.steps || []).slice(0, 12)) {
@@ -886,6 +964,7 @@ class Session {
         } else if (ex.canvas) {
           const after = await this.state();
           r.ok = this.effects(before, after, []).includes('canvas'); r.why = r.ok ? 'the canvas changed' : 'the canvas did not change';
+        } else if (ex.state) { const state = await this.gameState(); r.ok = state === ex.state; r.why = `state “${state || 'unknown'}”, expected “${ex.state}”`;
         } else if (ex.visible) { r.ok = await loc(ex.visible).isVisible(); r.why = r.ok ? `${ex.visible} is visible` : `${ex.visible} is not visible`;
         } else if (ex.hidden) { r.ok = !(await loc(ex.hidden).isVisible()); r.why = r.ok ? `${ex.hidden} is hidden` : `${ex.hidden} is still visible`;
         } else if (ex.value) { const v = await loc(ex.value[0]).inputValue({ timeout: 3000 }); r.ok = String(v) === String(ex.value[1]); r.why = `value is “${short(v, 40)}”, expected “${short(ex.value[1], 40)}”`;
@@ -919,6 +998,64 @@ async function basics(s, first) {
   if (stats) { out.pixels = { colors: stats.page.colors, std: stats.page.std, area: stats.page.area }; out.blank = !(stats.page.colors >= 3 || stats.page.std >= 2); }
   if (c) out.canvases = c.rects.slice(0, 8).map((r, i) => ({ width: Math.round(r.width), height: Math.round(r.height), colors: c.all[i].colors,
                                                              std: c.all[i].std, area: c.all[i].area, rendered: visible(c.all[i]) }));
+}
+
+// Measure the existing rendered viewport without a second browser, and never during screenshot processing.
+async function framePacing(page) {
+  return page.evaluate(() => new Promise(resolve => {
+    const frames = [];
+    const longFrames = [];
+    const observer = PerformanceObserver.supportedEntryTypes?.includes('long-animation-frame')
+      ? new PerformanceObserver(list => longFrames.push(...list.getEntries())) : null;
+    observer?.observe({ type: 'long-animation-frame' });
+    let before, first, frame;
+    const done = () => {
+      cancelAnimationFrame(frame);
+      if (observer) {
+        longFrames.push(...observer.takeRecords());
+        observer.disconnect();
+      }
+      if (frames.length < 5) { resolve(null); return; }
+      const sorted = frames.slice().sort((a, b) => a - b);
+      const q = p => Math.round(sorted[Math.ceil(sorted.length * p) - 1] * 10) / 10;
+      resolve({ frames: frames.length, p50_ms: q(0.5), p95_ms: q(0.95),
+                over_50_ms: frames.filter(x => x > 50).length,
+                script_ms: observer ? Math.round(longFrames.reduce((total, entry) =>
+                  total + (entry.scripts || []).reduce((ms, script) => ms + script.duration, 0), 0)) : null });
+    };
+    const timeout = setTimeout(done, 1800);
+    function tick(now) {
+      if (before !== undefined) frames.push(now - before);
+      before = now;
+      first ??= now;
+      if (now - first >= 750) { clearTimeout(timeout); done(); }
+      else frame = requestAnimationFrame(tick);
+    }
+    frame = requestAnimationFrame(tick);
+  })).catch(() => null);
+}
+
+async function gameplayVisuals(s) {
+  const clip = await s.page.locator('[data-nova-ws="1"]').first().evaluate(el => {
+    const r = el.getBoundingClientRect();
+    const x = Math.max(0, r.left), y = Math.max(0, r.top);
+    const width = Math.min(innerWidth, r.right) - x, height = Math.min(innerHeight, r.bottom) - y;
+    return width > 1 && height > 1 ? { x, y, width, height } : null;
+  }, undefined, { timeout: 500 }).catch(() => null);
+  const sample = async () => {
+    if (!clip) return null;
+    const png = await s.page.screenshot({ clip, timeout: 3000 }).catch(() => null);
+    return png ? (await pixelStats(s.probe, png, []).catch(() => null))?.page?.luma : null;
+  };
+  const l = await sample();
+  if (!l) return { status: 'unavailable', reason: 'no gameplay canvas pixels could be sampled' };
+  // Only flag severe darkness. Dark artwork with bright cues or a usable luminance range passes.
+  const dark = x => x.p90 <= 30 && x.p50 <= 12 && (x.p90 - x.p10 <= 22 || x.crushed >= 0.6);
+  if (!dark(l)) return { status: 'passed', luma: l };
+  await s.page.waitForTimeout(300);
+  const second = await sample();
+  return { status: !second ? 'unavailable' : dark(second) ? 'failed' : 'passed', luma: l,
+           second, reason: !second ? 'could not confirm darkness in a second frame' : '' };
 }
 
 async function axe(s) {
@@ -963,9 +1100,25 @@ async function axe(s) {
       let t0 = Date.now();
       const lap = (k) => { const t = Date.now(); timing[k] = (timing[k] || 0) + t - t0; t0 = t; };
       await s.open();
+      s.game = await s.detectGame();
+      if (s.game) {
+        result.profile = 'game';
+        const entry = await s.gameState() || (await s.gameStart() ? 'title' : 'gameplay');
+        if (entry !== 'gameplay') {
+          const file = path.join(opts.outdir, `${opts.prefix}-${vp.name}-entry.png`);
+          if (await s.page.screenshot({ path: file, timeout: 3000 }).catch(() => null)) s.out.entry_screenshot = path.basename(file);
+        }
+        s.out.gameplay = { entry, ...(await s.enterGameplay()) };
+        if (s.out.gameplay.status !== 'passed') {
+          await basics(s, i === 0);
+          result.viewports.push(s.out);
+          await s.close();
+          continue;
+        }
+      }
       await basics(s, i === 0);
       lap('load');
-      if (opts.workspace) {
+      if (opts.workspace || s.game) {
         const ws = await s.workspace();
         s.wsInfo = ws;
         s.out.workspace = ws;
@@ -975,7 +1128,11 @@ async function axe(s) {
       if (i === 0) s.out.hover_only = await s.page.evaluate(pageHoverOnly, { sel: CONTROL_SEL }).catch(() => []);
       if (i === 0) await axe(s);
       const isPhone = vp.name === 'mobile';
-      if (opts.workspace && isPhone) s.out.panels = await s.panels(s.wsInfo);
+      if (!s.game && opts.workspace && isPhone) s.out.panels = await s.panels(s.wsInfo);
+      if ((i === 0 || isPhone) && (s.game || (opts.workspace && s.out.contexts.some(c => c.ok && /^webgl/.test(c.type))))) {
+        s.out.performance = await framePacing(s.page);
+        if (s.game) s.out.gameplay.visual = await gameplayVisuals(s);
+      }
       lap('basics');
       if (opts.reach && isPhone && desktopNames) {
         const norm = (n) => n.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();

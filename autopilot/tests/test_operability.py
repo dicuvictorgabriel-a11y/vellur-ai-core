@@ -50,9 +50,9 @@ class Quiet(http.server.SimpleHTTPRequestHandler):
         pass
 
 
-def run_check(rn, tmp_path: Path, name: str, op: dict, controls=None) -> dict:
+def run_check(rn, tmp_path: Path, name: str, op: dict, controls=None, html=None) -> dict:
     """The runner's own options (browser_opts) against a local static server; returns nova-browser-check's facts."""
-    files = {"index.html": fixture_html(name)}
+    files = {"index.html": fixture_html(name) if html is None else html}
     if controls is not None:
         files[".nova/controls.json"] = json.dumps({"controls": controls})
     t = make_task(rn, tmp_path / name, files)
@@ -296,3 +296,40 @@ def test_missing_operability_evidence_is_never_a_pass():
     gone = verdict({"ran": False, "unavailable": True, "reason": "no browser"}, VIEWPORT_APP)
     assert gone["delivery"] == "unverified" and not gone["correctable"]
     assert {c["status"] for c in gone["criteria"]} == {"unverified"}
+
+
+@pytest.mark.parametrize("dark", [False, True])
+def test_browser_game_checks_playable_state_and_readability(rn, tmp_path, dark):
+    if not _browser_ready(rn):
+        pytest.skip("needs Chromium with playwright-core")
+    html = (FIX / "game-states.html").read_text()
+    # Discovery works without a workflow hint or state marker in the title.
+    html = html.replace(' data-nova-state="title"', '')
+    if dark:
+        html = html.replace('<button id="start">Play</button>', '<button id="start" data-nova-start>Enter arena</button>')
+        html = html.replace("['#121a24', '#222e40', '#24374f', '#91b5cc']", "['#020202', '#070707', '#111111', '#171717']")
+    op = {"matrix": "baseline", "workspace": True}
+    controls = [{"name": "Pause from gameplay", "initial_state": "gameplay",
+                 "steps": [{"tap": "#pause"}], "expect": {"state": "pause"}, "viewport": "mobile"}]
+    data = run_check(rn, tmp_path, "browser-game", op, controls, html=html)
+    assert data["profile"] == "game"
+    for vp in data["viewports"]:
+        assert vp["entry_screenshot"] != vp["screenshot"]
+        assert vp["gameplay"]["status"] == "passed"
+        assert vp["workspace"]["unoccluded"] >= 0.2
+        assert "panels" not in vp
+        assert 0 < vp["performance"]["p50_ms"] <= vp["performance"]["p95_ms"]
+    mob = next(v for v in data["viewports"] if v["name"] == "mobile")
+    assert mob["inventory"][0]["ok"], mob["inventory"]
+    result = verdict(data, op)
+    assert ("gameplay_visibility" in result["failed"]) == dark
+    assert "workspace" not in result["failed"] and "panels" not in result["failed"]
+
+
+def test_conventional_editor_does_not_get_gameplay_checks(rn, tmp_path):
+    if not _browser_ready(rn):
+        pytest.skip("needs Chromium with playwright-core")
+    html = fixture_html("9-good").replace("Export PNG", "Play recording")
+    data = run_check(rn, tmp_path, "editor", {"matrix": "baseline", "workspace": True}, html=html)
+    assert data.get("profile") != "game"
+    assert next(v for v in data["viewports"] if v["name"] == "mobile").get("panels") is not None

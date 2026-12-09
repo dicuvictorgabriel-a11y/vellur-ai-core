@@ -112,6 +112,13 @@ loop.
 
 ## 4. Declare what matters: `.nova/controls.json`
 
+For games, mark the active screen with `data-nova-state` (`title`, `loading`, `gameplay`, `pause`, `victory`, or
+`defeat`) and mark the visible Play action with `data-nova-start`. Play must enter the game through normal input.
+Check the screenshot **after** Play on desktop and phone. In a dark scene, keep the player, obstacles, routes and
+important actions legible against their surroundings. Use the existing browser pacing measurements to locate stalls,
+and report them as measurements of the test browser. For menus and transitions, a control inventory entry can add
+`"initial_state": "entry"` or `"initial_state": "gameplay"` and use `"expect": {"state": "pause"}` or another state.
+
 NOVA scans controls generically, but it cannot know every intended result. For each important control, declare
 steps and the expected outcome; **NOVA executes these itself** in an isolated browser (your file is a list of things
 to check, not evidence). Format (≤ 30 entries; one action per step; one expectation per entry):

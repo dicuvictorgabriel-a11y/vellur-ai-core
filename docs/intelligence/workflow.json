@@ -684,7 +684,7 @@
     ],
     "viewport_criteria": [
       {
-        "text": "The primary workspace stays visible and operable on a phone in portrait and landscape (touch orbit/pan/zoom where they apply); secondary panels (HUD, inspector) can be collapsed and restored without losing state",
+        "text": "The primary workspace stays visible and usable in its active state in portrait and landscape. Where applicable, secondary editing panels can be collapsed and restored without losing state. For games, verify entry into gameplay and readability after the title screen",
         "needs": [
           "browser",
           "workspace",

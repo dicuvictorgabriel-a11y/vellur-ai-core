@@ -889,7 +889,7 @@ export function Overview({
       {isXbox ? <XboxCard taskId={task.id} running={RUNNING.has(s)} /> : null}
 
       {task.quality && "delivery" in task.quality ? (
-        <Verification q={task.quality as TaskQuality} running={RUNNING.has(s)} shotSrc={shotSrc} onZoom={onZoom} />
+        <Verification key={task.id} taskId={isXbox ? undefined : task.id} q={task.quality as TaskQuality} running={RUNNING.has(s)} shotSrc={shotSrc} onZoom={onZoom} />
       ) : null}
 
       {tests.length ? (
@@ -977,7 +977,23 @@ export function WorkflowCard({ w }: { w: TaskWorkflow }) {
   );
 }
 
-export function Verification({ q, running, shotSrc, onZoom }: { q: TaskQuality; running: boolean; shotSrc: (n: string) => string; onZoom: (z: { url: string; caption: string }) => void }) {
+export function Verification({ q, taskId, running, shotSrc, onZoom }: { q: TaskQuality; taskId?: number; running: boolean; shotSrc: (n: string) => string; onZoom: (z: { url: string; caption: string }) => void }) {
+  const [profile, setProfile] = useState<TaskQuality["verification_profile"]>();
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [profileError, setProfileError] = useState("");
+  const selectProfile = async (choice: "auto" | "game") => {
+    if (taskId === undefined) return;
+    setSavingProfile(true);
+    setProfileError("");
+    try {
+      const saved = await api.setVerificationProfile(taskId, choice);
+      setProfile(saved.verification_profile);
+    } catch (e) {
+      setProfileError(e instanceof Error ? e.message : "Could not save verification profile.");
+    } finally {
+      setSavingProfile(false);
+    }
+  };
   const failed = q.checks.filter((c) => ["failed", "missing"].includes(c.status));
   const passed = q.checks.filter((c) => c.status === "passed").length;
   const met = q.criteria.filter((c) => ["verified", "evidenced"].includes(c.status)).length;
@@ -995,6 +1011,18 @@ export function Verification({ q, running, shotSrc, onZoom }: { q: TaskQuality; 
           ? "NOVA checks the result itself (tests, a real browser, screenshots) before it can count as done. Accepting it stays your decision."
           : "Verification is turned off (Settings → Agent tools)."}
       </p>
+      {q.enabled && taskId !== undefined && q.verification_profile !== undefined ? (
+        <label className="ws-verify-note">
+          Browser checks for the next run{" "}
+          <select className="n-control" value={profile ?? q.verification_profile}
+            disabled={running || savingProfile}
+            onChange={(e) => void selectProfile(e.target.value === "game" ? "game" : "auto")}>
+            <option value="auto">Automatic</option>
+            <option value="game">Browser game</option>
+          </select>
+        </label>
+      ) : null}
+      {profileError ? <p role="alert" className="ws-verify-note">{profileError}</p> : null}
       <p className="ws-verify-note">
         {q.run ? `Run ${q.run} · ` : ""}{q.seconds ? `${Math.round(q.seconds)} s · ` : ""}automatic corrections {q.attempts}/{q.limit} · cost {money(q.cost_usd)}{q.budget_usd ? ` of ${money(q.budget_usd)}` : ""}
       </p>

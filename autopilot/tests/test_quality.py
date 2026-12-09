@@ -236,6 +236,31 @@ async def test_corrections_stop_at_the_limit_and_never_report_success(agents):
     assert runner.messages == [] and t2["outcome"] == "needs_attention"
 
 
+async def test_same_failure_and_same_workspace_stops_a_second_correction(agents):
+    _, _, mgr, runner, _, _ = agents(quality=True)
+    runner.runs = [run_with(SUCCESS_WITHOUT_EVIDENCE)]
+    runner.verify_facts = lambda spec: {"browser": browser(rendered=False), "fingerprints": {"tests": "same-workspace"}}
+    tid = (await mgr.create(BENCHMARK, "vellur-coder"))["id"]
+    t = await wait_final(mgr, tid)
+    assert len(runner.messages) == 1 and t["outcome"] == "needs_attention"
+    assert any("verification failures unchanged" in e["data"].get("text", "") for e in mgr.events(tid))
+
+
+async def test_task_profile_overrides_product_detection_without_skipping_checks(agents):
+    _, _, mgr, runner, _, _ = agents(quality=True)
+    runner.runs = [run_with("STATUS: PARTIAL")]
+    tid = (await mgr.create("Revise the preview", "vellur-coder"))["id"]
+    await wait_final(mgr, tid)
+    assert mgr.set_verification_profile(tid, "game")["verification_profile"] == "game"
+    specs = []
+    runner.verify_facts = lambda spec: specs.append(spec) or {"browser": browser(webgl=False)}
+    report = {"outcome": "completed", "final_text": "STATUS: COMPLETE", "claim": "COMPLETE", "why": ""}
+    await mgr._verify(tid, 2, report)
+    assert specs[0]["browser"] and specs[0]["tests"] and specs[0]["syntax"]
+    assert specs[0]["operability"]["verification_profile"] == "game"
+    assert any("gameplay" in b.lower() for b in mgr.quality_view(tid)["blockers"])
+
+
 async def test_no_correction_when_the_request_budget_is_used_or_the_browser_is_missing(agents):
     ctrl, router, mgr, runner, gh, admin = agents(quality=True)
     runner.runs = [run_with(SUCCESS_WITHOUT_EVIDENCE)]
