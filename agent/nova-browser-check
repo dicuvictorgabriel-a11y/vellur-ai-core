@@ -22,6 +22,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
+const { createHash } = require('node:crypto');
 
 function load() {
   try { return require('playwright-core'); } catch (e) { return require('playwright'); }
@@ -318,6 +319,10 @@ class Session {
                                                hasTouch: !!vp.mobile, isMobile: !!vp.mobile,
                                                acceptDownloads: true });
     await this.ctx.addInitScript(HOOKS);
+    if (this.opts.three_diagnostics && vp.name === 'desktop') {
+      const file = path.join(process.env.NOVA_SKILLS || '/usr/local/share/nova/skills', 'nova-game-visual/tools/scene-doctor.js');
+      if (fs.existsSync(file)) await this.ctx.addInitScript({path: file});
+    }
     this.origin = new URL(this.opts.url).origin;
     // Isolation: nothing outside the preview origin is reached during verification.
     await this.ctx.route('**/*', (route) => {
@@ -341,7 +346,49 @@ class Session {
     this.page.on('download', (d) => this.downloads.push(d));
     this.page.on('dialog', (d) => { this.dialogs++; d.dismiss().catch(() => {}); });
     this.ctx.on('page', (p) => { if (p !== this.page) { this.popups++; p.close().catch(() => {}); } });
+    if (this.opts.port_scripts?.length && vp.name === 'desktop') {
+      // DevTools supplies the scripts that actually executed. Never trust a page-provided hash.
+      await this.page.coverage.startJSCoverage({resetOnNavigation: false});
+      this.media = new Map();
+      this.page.on('requestfinished', req => {
+        if (this.opts.port_media?.length && this.media.size < 80 && this.productUrl(req.url()) &&
+            ['image', 'media', 'fetch', 'xhr'].includes(req.resourceType())) this.media.set(req.url(), req);
+      });
+    }
     await this.goto();
+  }
+
+  productUrl(url) {
+    try {
+      const u = new URL(url);
+      const base = new URL(this.opts.url);
+      const dir = base.pathname.slice(0, base.pathname.lastIndexOf('/') + 1);
+      return u.origin === base.origin && u.pathname.startsWith(dir) &&
+        !/\/(?:\.vellur|\.nova|\.git)\//.test(decodeURIComponent(u.pathname));
+    } catch { return false; }
+  }
+
+  async originalResources() {
+    const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+    const scripts = new Set(), media = new Set();
+    for (const script of await this.page.coverage.stopJSCoverage()) {
+      if (!this.productUrl(script.url) || !script.source ||
+          !script.functions.some(fn => fn.ranges.some(r => r.count > 0 && r.endOffset > r.startOffset))) continue;
+      const digest = hash(script.source);
+      if (this.opts.port_scripts.includes(digest)) scripts.add(digest);
+    }
+    let remaining = 60 * 1024 * 1024;
+    for (const req of this.media.values()) {
+      try {
+        const response = await req.response();
+        const size = (await req.sizes()).responseBodySize;
+        if (!response?.ok() || size <= 0 || size > remaining || response.headers()['content-encoding']) continue;
+        remaining -= size;
+        const digest = hash(await response.body());
+        if (this.opts.port_media.includes(digest)) media.add(digest);
+      } catch { /* evicted, interrupted or ranged resources remain unverified */ }
+    }
+    return {executed_originals: [...scripts], loaded_originals: [...media]};
   }
 
   async goto(entry = false) {
@@ -1239,6 +1286,23 @@ async function axe(s) {
       let t0 = Date.now();
       const lap = (k) => { const t = Date.now(); timing[k] = (timing[k] || 0) + t - t0; t0 = t; };
       await s.open();
+      if (opts.godot4_web) {
+        const ready = await s.page.waitForFunction(() => {
+          const status = document.querySelector('#status');
+          const canvas = document.querySelector('#canvas');
+          const resources = performance.getEntriesByType('resource').map(e => new URL(e.name).pathname);
+          return typeof Engine === 'function' && (!status || getComputedStyle(status).display === 'none') &&
+            canvas?.width > 0 && canvas?.height > 0 &&
+            resources.some(p => p.endsWith('.wasm')) && resources.some(p => p.endsWith('.pck'));
+        }, null, {timeout: 12000}).then(() => true, () => false);
+        if (ready) s.out.godot4 = {status: 'passed'};
+        else {
+          const notice = await s.page.locator('#status-notice:visible').first().textContent({timeout: 300}).catch(() => '');
+          const infra = /(?:WebGL|browser).*(?:unavailable|not supported|missing)/i.test(notice);
+          s.out.godot4 = {status: infra ? 'unavailable' : 'failed',
+            reason: short(notice || 'Godot Web export did not expose a running canvas', 240)};
+        }
+      }
       s.game = await s.detectGame();
       if (s.game) {
         result.profile = 'game';
@@ -1293,6 +1357,39 @@ async function axe(s) {
         s.out.reach = { desktop: desktopNames.length, missing: missing.slice(0, 12), revealed_by: revealed };
         lap('reach');
       }
+      if (opts.three_diagnostics && vp.name === 'desktop') {
+        s.out.three = await s.page.evaluate(async marks => {
+          const doctor = window.threejsDoctor;
+          if (!doctor?.captured.rendered.size) return null;
+          const report = await doctor.report({sampleMs: 0, silent: true});
+          const placement = [];
+          // Match unambiguous objects in a rendered scene, in the authored parent's space. A
+          // wrapper or global import transform is harmless. Missing names provide no evidence.
+          for (const mark of marks) {
+            const pairs = [];
+            for (const scene of doctor.captured.rendered.keys()) {
+              scene.traverse(parent => {
+                if (parent.name !== mark.parent) return;
+                parent.traverse(node => { if (node !== parent && node.name === mark.node) pairs.push([parent, node]); });
+              });
+            }
+            if (pairs.length !== 1) { placement.push({name: mark.node, state: 'unavailable'}); continue; }
+            const [parent, node] = pairs[0];
+            node.updateWorldMatrix(true, false);
+            const relative = parent.matrixWorld.clone().invert().multiply(node.matrixWorld);
+            const expected = mark.matrix ? node.matrix.clone().fromArray(mark.matrix) : node.matrix.clone().compose(
+              node.position.clone().fromArray(mark.translation || [0,0,0]),
+              node.quaternion.clone().fromArray(mark.rotation || [0,0,0,1]),
+              node.scale.clone().fromArray(mark.scale || [1,1,1]));
+            const error = Math.max(...relative.elements.map((n, i) => Math.abs(n - expected.elements[i])));
+            placement.push({name: mark.node, state: error <= 0.001 ? 'passed' : 'failed', error});
+          }
+          return {placement, revision: report.renderer?.revision, meshes: report.scene?.meshes,
+                  mixers: report.scene?.mixers?.length, draw_calls: report.renderer?.drawCalls,
+                  findings: report.findings.filter(f => !['slow-frames', 'long-frames'].includes(f.code))
+                    .slice(0, 8).map(f => ({code: f.code, message: String(f.message).slice(0, 240)}))};
+        }, opts.landmarks || []).catch(() => null);
+      }
       if (opts.touch && isPhone) { if (!s.wsInfo) s.wsInfo = await s.workspace(); await s.goto(); s.wsInfo = await s.workspace(); s.out.touch = await s.touch(s.wsInfo); lap('touch'); }
       if (opts.orientation && isPhone) { await s.goto(); s.wsInfo = await s.workspace(); s.out.orientation = await s.orientation(); lap('orientation'); }
       if (scanOn.has(vp.name) || (i === 0 && opts.interact && !scanOn.size)) {
@@ -1317,6 +1414,7 @@ async function axe(s) {
         s.out.mobile_gameplay = await s.mobileGameplay();
         lap('mobile_gameplay');
       }
+      if (s.media) Object.assign(result, await s.originalResources());
       await s.close();
       s.out.ms = timing;
       result.viewports.push(s.out);

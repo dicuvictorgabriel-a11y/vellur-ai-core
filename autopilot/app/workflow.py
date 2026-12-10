@@ -99,6 +99,11 @@ def classify(prompt: str, criteria: int = 0, design: bool = True, ttype: Optiona
     large = len(text) > 1500 or criteria > 6
     visual = bool(design and chosen["id"] not in NON_VISUAL_CLASSES and
                   (ttype in VISUAL_TYPES or chosen.get("visual") or qa.NEEDS["browser"].search(text)))
+    godot = (chosen["id"] not in NON_VISUAL_CLASSES | {"infrastructure", "creative"}
+             and re.search(r"\bgodot(?:\s*4(?:\.\d+)*)?\b", text, re.I)
+             and not re.search(r"\bgodot\s*3(?:\.\d+)?\b|(?:instead of|without|avoid|do not use|don't use|no) godot\b", text, re.I))
+    godot_target = ("web" if re.search(r"\b(?:web|browser|webgl2?|safari|navigat(?:or|orul))\b", text, re.I)
+                    else "native") if godot else ""
     full = visual and (chosen["id"] in ("new_app", "redesign", "visual_3d") or large)
     skills = list(chosen["skills"]) + contextual_skills(text, chosen["id"])
     gameplay = chosen["id"] not in {"infrastructure", "research", "analysis"} and bool(
@@ -133,16 +138,36 @@ def classify(prompt: str, criteria: int = 0, design: bool = True, ttype: Optiona
             op["visual_states"] = True
     if gameplay_motion and op and op["viewport"]:
         op["touch"] = True
-    three_defaults = (gameplay and chosen["id"] in ("new_app", "visual_3d") and op and op["viewport"]
+    port = qa.source_port(text)
+    three_defaults = (not port and gameplay and chosen["id"] in ("new_app", "visual_3d") and op and op["viewport"]
                       and bool(re.search(r"\b3d\b", text, re.I))
                       and not re.search(r"\b(?:unity|godot|babylon(?:\.js)?|playcanvas|unreal|webgpu|phaser|pixi(?:\.js)?|raw webgl)\b", text, re.I))
+    explicit_three = bool(re.search(r"\bthree(?:\.js|js)\b", text, re.I)) and not re.search(
+        r"(?:instead of|without|avoid|do not use|don't use|no) three(?:\.js|js)\b", text, re.I)
+    three = bool((three_defaults or explicit_three and visual and chosen["id"] != "infrastructure")
+                 and not re.search(r"(?:instead of|without|avoid|do not use|don't use|no) three(?:\.js|js)\b", text, re.I))
+    if godot:
+        skills.extend(["nova-godot4", "nova-game-visual", "nova-operability"])
+        three = False
+        if godot_target == "web":
+            op = {**(op or {}), "godot4": "web", "gameplay": gameplay}
+            skills.append("playwright-cli")
+        else:
+            mobile_target = bool(re.search(r"\b(?:mobile|touch|android|ios|phone)\b", text, re.I))
+            gameplay_motion = gameplay_motion and mobile_target
+            op = {"godot4": "native", **({"gameplay": True} if gameplay else {})}
+            skills = [skill for skill in skills if skill not in ("playwright-cli", "frontend-design")]
+    if three and op:
+        op["three_diagnostics"] = True
+    if three and "nova-game-visual" not in skills:
+        skills.append("nova-game-visual")
     return {"class": chosen["id"], "title": chosen["title"], "reason": reason, "ticket_type": ttype,
             "visual": visual, "scope": ("full" if full else "small") if visual else "", "large": large,
             "stages": [s for s in STAGE_ORDER if s in stages], "conditional": conditional,
             "skills": list(dict.fromkeys(skills)), "guidance": chosen["guidance"],
             "gameplay_controls": gameplay,
             "gameplay_motion": gameplay_motion,
-            "three_reference": bool(three_defaults or gameplay and op and re.search(r"\bthree(?:\.js|js)\b", text, re.I)),
+            "three_reference": three, "source_port": port,
             "operability": op,
             "presentation": presentation(chosen["id"], skills, low)}
 
@@ -201,6 +226,8 @@ def operability_criteria(w: dict) -> list[dict]:
             out += [dict(c, source="presentation") for c in load()["unity_presentation"]["criteria"]]
         return out + mobile
     op = w.get("operability")
+    if (op or {}).get("godot4") == "native":
+        return mobile
     if not op or w.get("scope") != "full" or w.get("class") not in ("new_app", "visual_3d", "redesign"):
         return mobile
     data = load()["operability"]
@@ -225,16 +252,27 @@ def prompt_section(w: dict) -> str:
     if w["skills"]:
         lines.append("Skills chosen for this task (load each with the skill tool when you reach its step): " +
                      ", ".join(f"`{s}`" for s in w["skills"]) + ".")
+    if w.get("source_port"):
+        lines.append("Open the supplied source and prove one original behavior with its original resources first. "
+                     "Preserve the source engine and transforms unless the owner requires a change. "
+                     "Report a missing essential input as BLOCKED before layout or polish.")
+    godot = (w.get("operability") or {}).get("godot4")
+    if godot == "web":
+        lines.append("Godot Web: prove the first playable export with `nova-godot4 preview` and open $VELLUR_PREVIEW_URL. "
+                     "Confirm the renderer and export preset first, then test in-game controls.")
+    elif godot:
+        lines.append("Godot native: prove the main scene and one interaction using the Godot editor. "
+                     "Use the requested native renderer and confirm the export target.")
     if w.get("three_reference"):
         lines.append("For a new 3D browser game without an engine choice, start with Three.js. Preserve the existing "
                      "stack and explicit engine choices. In nova-game-visual, consult the Three.js reference for the component you need.")
-    if w.get("gameplay_controls"):
+    if w.get("gameplay_controls") and (godot != "native" or w.get("gameplay_motion")):
         lines.append("Mobile gameplay is a default: apply the Mobile gameplay section of `nova-operability` "
                      "where movement or vehicles exist. Exercise actual world directions, stationary swipe look, "
                      "simultaneous inputs and pointer recovery with the project's existing tests and NOVA preview.")
-    if w["visual"]:
+    if w["visual"] and godot != "native":
         lines.append("Preview the first working interaction early. Design: follow the project's DESIGN.md if it exists; "
-                     + ("for new work or a redesign write PRODUCT.md and DESIGN.md first (see `nova-design`). "
+                     + ("capture and compare the working port first. " if w.get("source_port") else "for new work or a redesign write PRODUCT.md and DESIGN.md first (see `nova-design`). "
                         if w["scope"] == "full" else "keep the change consistent with the existing interface. ")
                      + "NOVA runs a design detector on the changed files after your run.")
         op = w.get("operability") or {}

@@ -7,6 +7,7 @@ import hashlib
 import html
 import io
 import json
+import math
 import mimetypes
 import os
 import re
@@ -401,6 +402,33 @@ def _archive_info(data: bytes) -> tuple[dict, str]:
     return info, text
 
 
+def _landmarks(doc: dict) -> list:
+    """Static named parent/child placements in the authored scene, independent of the product.
+    Sample only explicit transforms. Animated nodes and skin joints have pose-dependent placement."""
+    nodes = doc.get("nodes", [])
+    moving = {channel.get("target", {}).get("node") for animation in doc.get("animations", [])
+              for channel in animation.get("channels", [])}
+    moving.update(i for skin in doc.get("skins", []) for i in skin.get("joints", []))
+    out = []
+    for parent in nodes:
+        if not isinstance(parent.get("name"), str) or not parent["name"]:
+            continue
+        for idx in parent.get("children", []):
+            if not isinstance(idx, int) or not 0 <= idx < len(nodes) or idx in moving:
+                continue
+            node = nodes[idx]
+            if not isinstance(node.get("name"), str) or not node["name"]:
+                continue
+            trs = {k: node[k] for k, n in (("translation", 3), ("rotation", 4), ("scale", 3), ("matrix", 16))
+                   if isinstance(node.get(k), list) and len(node[k]) == n and all(
+                       isinstance(x, (int, float)) and math.isfinite(x) for x in node[k])}
+            if trs and max(len(parent["name"]), len(node["name"])) <= 128:
+                out.append({"parent": parent["name"], "node": node["name"], **trs})
+                if len(out) == 24:
+                    return out
+    return out
+
+
 def _model_info(data: bytes, mime: str) -> dict:
     info: dict = {}
     if mime in ("model/gltf+json", "model/gltf-binary"):
@@ -412,8 +440,11 @@ def _model_info(data: bytes, mime: str) -> dict:
                 doc = json.loads(data.decode("utf-8"))
             info = {"generator": (doc.get("asset") or {}).get("generator", ""),
                     "nodes": len(doc.get("nodes") or []), "meshes": len(doc.get("meshes") or []),
-                    "materials": len(doc.get("materials") or [])}
-        except (ValueError, KeyError, struct.error, UnicodeDecodeError):
+                    "materials": len(doc.get("materials") or []), "skins": len(doc.get("skins") or []),
+                    "clips": len(doc.get("animations") or [])}
+            if marks := _landmarks(doc):
+                info["landmarks"] = marks
+        except (ValueError, TypeError, AttributeError, IndexError, KeyError, OverflowError, struct.error, UnicodeDecodeError):
             pass
     elif mime == "text/plain" and data[:64].lstrip().startswith((b"v ", b"vn ", b"vt ", b"f ", b"o ", b"#", b"mtllib")):
         info = {"vertices": len(re.findall(rb"^v\s", data, re.M)), "faces": len(re.findall(rb"^f\s", data, re.M))}
@@ -600,6 +631,66 @@ class AttachmentStore:
         prefix = row["id"][-8:] + "-"
         return prefix + _truncate_name(row["name"], WORKSPACE_NAME_LIMIT - len(prefix))
 
+    def check_requested_files(self, rows: list[dict], request: str) -> None:
+        from . import quality as qa
+
+        present = {row["name"].casefold() for row in rows}
+        for row in rows:
+            present.update(e["name"].rsplit("/", 1)[-1].casefold() for e in (row.get("meta") or {}).get("entries", []))
+        for clause in qa.owner_clauses(request):
+            if (qa.OPTIONAL.search(clause) or qa.CONDITIONAL.match(clause) or qa.PREFERENCE.match(clause)
+                    or clause.endswith("?") or re.search(r"\b(?:ignore|without|do not use|don't use)\b", clause, re.I)):
+                continue
+            for match in re.finditer(r"\b(?:attached|uploaded)\s+(?:[`\"']([^`\"']+\.\w+)[`\"']|([\w.-]+\.[a-z0-9]{1,6})\b)", clause, re.I):
+                name = (match[1] or match[2]).rsplit("/", 1)[-1]
+                if name.casefold() not in present:
+                    raise ValueError(f"Required attachment {name} is missing from the delivered inputs.")
+
+    def port_inputs(self, rows: list[dict], request: str) -> dict:
+        """Index the owner's bytes, outside the agent workspace. Only a directly executed JS port can
+        currently be proven automatically. Translations and conversions require independent review."""
+        from . import quality as qa
+
+        if not rows:
+            if qa.attachment_required(request):
+                raise ValueError("The port requires the owner's attachment. Attach the original source before starting.")
+            return {"detail": "The original is outside the upload store. Compare the port with the repository or external reference."}
+        code = {".js", ".mjs", ".cjs", ".ts", ".c", ".cpp", ".cs", ".py", ".bb", ".bmx", ".lua", ".gd",
+                ".java", ".rs", ".bas", ".swift", ".go", ".tsx", ".jsx", ".h", ".hpp", ".hx"}
+        media = {".glb", ".gltf", ".fbx", ".b3d", ".x", ".obj", ".bvh", ".png", ".jpg", ".jpeg", ".tga",
+                 ".ogg", ".mp3", ".wav", ".bmp", ".dds", ".webp", ".ktx2", ".bin"}
+        scripts, assets, other_source = [], [], []
+        def record(name, read):
+            suffix = _ext(name)
+            if suffix in (".js", ".mjs"):
+                scripts.append(hashlib.sha256(read()).hexdigest())
+            elif suffix in code:
+                other_source.append(name)
+            elif suffix in media:
+                assets.append(hashlib.sha256(read()).hexdigest())
+
+        for row in rows:
+            data = self.content(row)
+            if hashlib.sha256(data).hexdigest() != row["sha256"]:
+                raise ValueError(f"Original attachment {row['name']} failed its integrity check")
+            if row["kind"] == "archive":
+                with zipfile.ZipFile(io.BytesIO(data)) as z:
+                    _zip_guard(z)
+                    for member in z.infolist():
+                        if not member.is_dir():
+                            record(member.filename, lambda: z.read(member))
+            else:
+                record(row["name"], lambda: data)
+        if not scripts and not other_source:
+            return {"detail": "No recognized source module in the uploads. Check the original format and source location.",
+                    "unknown_source": True}
+        if not assets and re.search(r"\b(?:original|supplied|attached) (?:models?|animations?|textures?|audio|assets?)\b", request, re.I):
+            return {"detail": "The original media was not identified in the uploads. Verify its source or embedded representation."}
+        if other_source or len(scripts) + len(assets) > 40:
+            return {"detail": "Translation or a larger source tree needs a reference comparison. "
+                              "A running approximation and code citations cannot prove that port."}
+        return {"scripts": sorted(set(scripts)), "media": sorted(set(assets)), "detail": "Every original JavaScript module must execute in the preview."}
+
     def prompt_manifest(self, rows: list[dict], vision: bool = True) -> str:
         if not rows:
             return ""
@@ -615,16 +706,20 @@ class AttachmentStore:
                 except ValueError:
                     meta = {}
             if meta:
-                bits = ", ".join(f"{k}={v}" for k, v in meta.items() if k not in ("entries",))
+                bits = ", ".join(f"{k}={v}" for k, v in meta.items() if k not in ("entries", "landmarks"))
                 if bits:
                     detail += " — " + bits[:300]
             lines.append(detail)
             if row.get("extracted"):
-                lines.append(f"  Extracted text from {row['name']}:\n" + row["extracted"][:lim])
+                lines.append(f"  Extracted text from {row['name']}:\n" + row["extracted"][:min(lim, 1200)])
+                if len(row["extracted"]) > min(lim, 1200):
+                    lines.append("  … Read the delivered file for the full text.")
             elif row["kind"] == "archive":
                 entries = meta.get("entries") or []
                 lines.append("  Archive contents:\n" + "\n".join(
-                    f"  - {e.get('name')} ({e.get('size')} bytes)" for e in entries[:200]))
+                    f"  - {e.get('name')} ({e.get('size')} bytes)" for e in entries[:12]))
+                if len(entries) > 12:
+                    lines.append(f"  … {len(entries)} entries total. List the archive locally for all paths.")
             elif row["kind"] == "image":
                 if vision:
                     lines.append("  This is an image. Open it with the read tool to see it; do not guess its contents.")

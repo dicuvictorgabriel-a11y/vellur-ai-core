@@ -16,6 +16,7 @@ import re
 import secrets
 import time
 import unicodedata
+import zipfile
 from typing import Optional
 from urllib.parse import quote
 
@@ -133,8 +134,8 @@ How to work:
 - Screenshots for the owner: only when requested, with `vellur-screenshot <url-or-html-file> <name> [desktop|mobile]`.
   Never describe screenshots you did not take.
 - If the task needs a real image (illustration, icon, texture, hero image), use `vellur-image "<prompt>" [--size 1024x1024]`
-  when available. It saves the generated file under generated-images/ and also shows it to the owner in this task. Do not
-  claim an image exists unless the command succeeded; if image generation is unavailable, say so and use a placeholder.
+  only for authorized new artwork. It saves the generated file under generated-images/ and also shows it to the owner in this task. Do not
+  claim an image exists unless the command succeeded; if image generation is unavailable, report it. Preserve all required originals.
 - The owner watches a LIVE PREVIEW of the project next to this conversation. A static site (an index.html in the
   project root or in dist/, build/, public/) is shown automatically. If the project needs a server, create
   `.vellur/preview.json` like {"command": "npm run dev -- --port $PORT --host 127.0.0.1", "dir": "."}; the command must
@@ -850,6 +851,7 @@ class AgentManager:
         q = self.quality(tid)
         if q and q.get("enabled"):
             qa.add_criterion(q["checklist"], text)
+            q.setdefault("revision_briefs", []).append(text)
             q["attempts"] = 0                   # a new request from the owner gets its own correction budget
             self._save_quality(tid, q)
 
@@ -953,6 +955,18 @@ class AgentManager:
         xbox = bool(self.xbox and self.xbox.task_enabled(tid))
         spec = qa.verify_spec(q["checklist"], claims, tools, q.get("previous"), design=design, operability=operability,
                               xbox={"build_number": self.xbox.next_build_number()} if xbox else None)
+        if (operability or {}).get("three_diagnostics") and any(
+            re.search(r"\b(?:reconstruct|reconstruction|preserve|match)\b.{0,60}\b(?:placement|transforms?|positions?|layout)\b",
+                      c["text"], re.I) for c in q["checklist"]["criteria"] if c.get("level") == "mandatory"
+        ):
+            models = [r for r in self._attachment_rows(tid) if r["kind"] == "model"]
+            if len(models) == 1 and models[0]["meta"].get("landmarks"):
+                spec["landmarks"] = models[0]["meta"]["landmarks"]
+        if q["checklist"].get("source_port"):
+            spec["port_scripts"] = (self.db.kv_get(f"task_port_{tid}") or {}).get("scripts", [])
+            spec["port_media"] = (self.db.kv_get(f"task_port_{tid}") or {}).get("media", [])
+            if spec["port_scripts"] and not xbox:
+                spec["browser"] = True
         # A controller restart during verification (e.g. out of memory while signing a large package) used to repeat
         # the whole verification after every restart, forever (incident 2026-12-05). Count the attempts per run.
         guard_key = f"task_verifying_{tid}"
@@ -985,6 +999,18 @@ class AgentManager:
                     self._ev(tid, run, "notice", text=f"Unity build could not run: {ci.get('reason', '?')}"[:600])
                 elif ci.get("url"):
                     self._ev(tid, run, "notice", text=f"Unity GitHub Actions run: {ci.get('conclusion')} — {ci['url']}")
+            if q["checklist"].get("source_port"):
+                proof = self.db.kv_get(f"task_port_{tid}") or {}
+                expected = set(proof.get("scripts") or [])
+                executed = set((facts.get("browser") or {}).get("executed_originals") or [])
+                media = set(proof.get("media") or [])
+                loaded = set((facts.get("browser") or {}).get("loaded_originals") or [])
+                facts["source_port"] = {"measured": bool(expected and "executed_originals" in (facts.get("browser") or {})),
+                                        "verified": bool(expected and expected <= executed and media <= loaded),
+                                        "detail": (f"{len(expected & executed)}/{len(expected)} original modules executed, {len(media & loaded)}/{len(media)} media loaded."
+                                                   if expected else proof.get("detail", "Original source is unverified."))}
+            if spec.get("landmarks"):
+                facts["placement_required"] = True
             verdict = qa.judge(q["checklist"], claims, facts, report.get("claim", ""), tools, design=design,
                                operability=operability, xbox=xbox)
             passed = {c["id"] for c in verdict["checks"] if c["status"] == "passed"}
@@ -1015,7 +1041,7 @@ class AgentManager:
         text = qa.summary(verdict)
         report["quality"] = {"delivery": verdict["delivery"], "summary": text, "blockers": verdict["blockers"]}
         # Successful verdict summaries contain only blockers, so retain measured checks separately for learning.
-        measured = {"frame_pacing", "gameplay", "gameplay_visibility", "text_contrast", "input_integrity", "webgl"}
+        measured = {"frame_pacing", "gameplay", "gameplay_visibility", "text_contrast", "input_integrity", "webgl", "source_port", "three_scene"}
         report["quality"]["evidence"] = [
             {"id": c["id"], "status": c["status"], "detail": str(c.get("detail") or "")[:600]}
             for c in verdict["checks"] if c["id"] in measured and c["status"] in ("passed", "warning")
@@ -1072,6 +1098,8 @@ class AgentManager:
             if (last.get("attempt") and last.get("run") == old.get("run", 0) + 1
                     and old.get("reporting_only") and last.get("reporting_only")):
                 return "the delivery evidence is still incomplete after one reporting correction"
+            if last.get("attempt") and "source_port" in last.get("failed", []) and "source_port" in old.get("failed", []):
+                return "original source use is still unproven after one focused correction"
             if (last.get("attempt") and fingerprints.get("tests") and fingerprints == old.get("fingerprints")
                     and last.get("failed") == old.get("failed") and last.get("run") == old.get("run", 0) + 1):
                 return "the correction left the project and verification failures unchanged"
@@ -1096,7 +1124,8 @@ class AgentManager:
     async def create(self, prompt: str, model: str, repo: str = "", base: str = "", visual_inspection: bool = False,
                      auto_screenshots: bool = False, attachments: Optional[list[str]] = None,
                      tools: Optional[list] = None, tool_options: Optional[dict] = None,
-                     analysis: Optional[dict] = None, *, pin_model: bool = True) -> dict:
+                     analysis: Optional[dict] = None, *, pin_model: bool = True,
+                     inherited: Optional[list[str]] = None, prior_requirements: Optional[list[str]] = None, owner_brief: str = "") -> dict:
         prompt, repo, base = (prompt or "").strip(), (repo or "").strip(), (base or "").strip()
         tool_spec = self._check_tools(tools, tool_options, analysis)
         if not 5 <= len(prompt) <= 20000:
@@ -1113,16 +1142,28 @@ class AgentManager:
             rows = self.attachments.select(attachments or [])
         except ValueError as e:
             raise AgentError("invalid", str(e))
+        # Inherited IDs are supplied only by the ticket service after resolving this ticket's own executions.
+        inherited_rows = [self.attachments.get(aid) for aid in inherited or []]
+        if any(not r for r in inherited_rows):
+            raise AgentError("attachment", "An original attachment from this request is no longer available.", 410)
+        if len(inherited_rows) + len(rows) > self.attachments.limits()["max_count"]:
+            raise AgentError("attachment", "The combined inputs exceed the task attachment limit.")
         now = time.time()
         cur = self.db.x("INSERT INTO tasks(created,updated,state,repo,base,model,prompt,outcome,runs) VALUES(?,?,?,?,?,?,?,?,?)",
                         (now, now, "queued", repo, base, model, prompt, "", 1))
         tid = cur.lastrowid
+        if inherited:
+            self.db.kv_set(f"task_inherited_{tid}", inherited)
+        if rows or inherited:
+            self.db.kv_set(f"task_inputs_{tid}", [r["id"] for r in inherited_rows + rows])
         if pin_model:
             self.db.kv_set(f"task_model_pinned_{tid}", True)
         if tool_spec["tools"]:
             self.db.kv_set(f"task_tools_{tid}", tool_spec)
         st = self.ctrl.settings.get()
-        checklist = qa.build_checklist(prompt)
+        checklist = qa.build_checklist(owner_brief or prompt)
+        for revision in prior_requirements or []:
+            qa.add_criterion(checklist, revision)
         if st.get("agent_workflow_intelligence", True):
             w = wfi.classify(prompt, len(checklist["criteria"]), bool(st.get("agent_design_intelligence", True)))
             self.db.kv_set(f"task_workflow_{tid}", w)
@@ -1131,8 +1172,9 @@ class AgentManager:
             crit = wfi.operability_criteria(w)                                  # docs/intelligence/OPERABILITY.md
             qa.add_standard_criteria(checklist, [c for c in crit if c.get("source") != "presentation"])
             qa.add_standard_criteria(checklist, [c for c in crit if c.get("source") == "presentation"], "presentation")
-        if st.get("agent_quality_gate", True):
+        if st.get("agent_quality_gate", True) or checklist.get("source_port"):
             self._save_quality(tid, {"enabled": True, "checklist": checklist, "attempts": 0,
+                                     "owner_brief": owner_brief, "revision_briefs": list(prior_requirements or []),
                                      "limit": int(st.get("agent_quality_corrections", 2)), "history": [], "budget_usd": 0})
         self.attachments.select([r["id"] for r in rows], task_id=tid)
         self._ev(tid, 1, "user", text=prompt, attachments=[self.attachments.public(r) for r in rows])
@@ -1168,12 +1210,18 @@ class AgentManager:
         if not info.get("session"):
             raise AgentError("expired", "the agent workspace has no agent session for this task to continue; "
                                         "start a new execution", 410)
+        current = {r["id"] for r in self._attachment_rows(tid)}
+        if len(current | {a for a in attachments or [] if isinstance(a, str)}) > self.attachments.limits()["max_count"]:
+            raise AgentError("attachment", "The combined inputs exceed the task attachment limit.")
         try:
             rows = self.attachments.select(attachments or [], task_id=tid)
         except ValueError as e:
             raise AgentError("invalid", str(e))
-        if requirement:
-            self.add_requirement(tid, requirement)
+        if rows:
+            ids = self.db.kv_get(f"task_inputs_{tid}") or []
+            self.db.kv_set(f"task_inputs_{tid}", list(dict.fromkeys(ids + [r["id"] for r in rows])))
+        if requirement or qa.source_port(text):
+            self.add_requirement(tid, requirement or text)
             q = self.quality(tid)
             if q:
                 q["announce"] = True                 # the follow-up prompt repeats the (extended) checklist
@@ -1280,6 +1328,26 @@ class AgentManager:
         info: dict = {}
         try:
             self._set(tid, state="preparing")
+            quality = self.quality(tid)
+            checklist = quality.get("checklist") or {}
+            brief = "\n\n".join([quality.get("owner_brief") or t["prompt"], *quality.get("revision_briefs", [])])
+            strict = checklist.get("source_port") or qa.source_port(t["prompt"]) or qa.source_port(prompt)
+            rows = self._attachment_rows(tid)
+            try:
+                self.attachments.check_requested_files(rows, brief)
+            except ValueError as e:
+                raise AgentError("attachment", str(e), 410) from e
+            if strict:
+                try:
+                    proof = self.attachments.port_inputs(rows, brief)
+                except (ValueError, OSError, RuntimeError, zipfile.BadZipFile) as e:
+                    raise AgentError("attachment", str(e), 410) from e
+                if proof.get("unknown_source") and qa.attachment_required(brief) and (not t["repo"] or
+                        re.search(r"(?:attached|uploaded) (?:original )?(?:source|code)", brief, re.I)):
+                    raise AgentError("attachment", proof["detail"], 410)
+                self.db.kv_set(f"task_port_{tid}", proof)
+            owner_terms = "\n".join(f"{c['id']} ({c['level']}): {c['text']}" for c in checklist.get("criteria", [])
+                                    if c.get("source") not in ("presentation", "operability"))
             if first:
                 source, base = None, t["base"]
                 if t["repo"]:
@@ -1311,7 +1379,7 @@ class AgentManager:
                                                            "vision": vision,
                                                            "auto_screenshots": auto_screenshots,
                                                            "tools": self._allowed_tools(spec), "tool_options": spec.get("tool_options") or {},
-                                                           **self._workflow_payload(tid)})
+                                                           "owner_terms": owner_terms, "owner_brief": brief, **self._workflow_payload(tid)})
                 if source is not None:
                     await self._runner("PUT", f"/tasks/{tid}/source", content=source)
                 await self._deliver_attachments(tid)
@@ -1327,14 +1395,14 @@ class AgentManager:
                     "vision": vision,
                     "auto_screenshots": auto_screenshots,
                     "tools": self._allowed_tools(spec), "tool_options": spec.get("tool_options") or {},
-                    **self._workflow_payload(tid)})
+                    "owner_terms": owner_terms, "owner_brief": brief, **self._workflow_payload(tid)})
             started = time.time()
             self._set(tid, state="running", started=t["started"] or started)
             self._ev(tid, run, "status", text="Agent started" if first else "Agent continues", state="running")
             self.db.kv_set(f"task_run_{tid}", {"run": run, "cost0": cost0, "started": started})
             await self._follow(tid, run, tag, cost0, started)
         except AgentError as e:
-            self._set(tid, state="failed", outcome="failed", error=e.message, ended=time.time())
+            self._set(tid, state="failed", outcome="blocked" if e.code == "attachment" else "failed", error=e.message, ended=time.time())
             self._ev(tid, run, "error", message=e.message)
         finally:
             if not self._closing:          # a shutdown keeps the token: the agent may still be working (see recover)
@@ -1475,6 +1543,13 @@ class AgentManager:
         rows = self.db.all("SELECT * FROM attachments WHERE task_id=? ORDER BY created,id", (tid,))
         for row in rows:
             row["meta"] = json.loads(row.get("meta") or "{}")
+        for aid in self.db.kv_get(f"task_inherited_{tid}") or []:
+            row = self.attachments.get(aid)
+            if row:
+                rows.append(row)
+        present = {r["id"] for r in rows}
+        if set(self.db.kv_get(f"task_inputs_{tid}") or []) - present:
+            raise AgentError("attachment", "An expected owner attachment is missing. Restore the original input.", 410)
         return rows
 
     def _attachment_manifest(self, tid: int, vision: bool = True) -> str:
@@ -1795,8 +1870,14 @@ class AgentManager:
             return {"mode": "none", "why": e.message, "running": False}
 
     async def preview_fetch(self, tid: int, method: str, path: str, query: str, headers: dict, body: bytes) -> httpx.Response:
-        url = f"/tasks/{tid}/preview/{path}" + (f"?{query}" if query else "")
+        from urllib.parse import quote
+        if any(part == ".." for part in path.replace("\\", "/").split("/")):
+            raise AgentError("not_found", "Invalid preview path", 404)
+        url = f"/tasks/{tid}/preview/{quote(path, safe='/')}" + (f"?{query}" if query else "")
         try:
+            if method == "GET" and path.lower().endswith((".wasm", ".pck")):
+                req = self.runner.build_request(method, url, content=None, headers=headers)
+                return await self.runner.send(req, stream=True)
             return await self.runner.request(method, url, content=body or None, headers=headers)
         except httpx.HTTPError as e:
             raise AgentError("runner", f"agent workspace unreachable ({e.__class__.__name__})", 502)
@@ -2025,7 +2106,7 @@ class AgentManager:
             if t["state"] in ("publishing", "cancelling") and t["outcome"] == "completed":
                 await self._auto_publish(tid)
         except AgentError as e:
-            self._set(tid, state="failed", outcome="failed", error=e.message, ended=time.time())
+            self._set(tid, state="failed", outcome="blocked" if e.code == "attachment" else "failed", error=e.message, ended=time.time())
             self._ev(tid, run, "error", message=e.message)
         finally:
             if not self._closing:

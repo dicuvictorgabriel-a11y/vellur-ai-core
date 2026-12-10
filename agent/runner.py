@@ -458,6 +458,25 @@ def opencode_config(meta, t=None):
         "autoupdate": False, "share": "disabled",
     }
     cfg["agent"] = {"compaction": {"prompt": COMPACTION_PROMPT}}
+    if t and meta.get("owner_terms"):
+        # OpenCode restores configured instruction files even after compaction. Only the compact reminder
+        # is injected. The owner text stays in a task-local file, outside repository publication.
+        folder = os.path.join(t["dir"], "home")
+        os.makedirs(folder, exist_ok=True)
+        repo = os.path.realpath(os.path.join(t["dir"], "repo"))
+        notes = os.path.join(repo, ".nova")
+        if os.path.islink(notes):
+            raise ValueError("the task notes directory must be inside the workspace")
+        os.makedirs(notes, exist_ok=True)
+        brief = os.path.join(notes, "owner-brief.md")
+        with tempfile.NamedTemporaryFile(mode="w", dir=notes, delete=False, encoding="utf-8") as f:
+            f.write(meta.get("owner_brief", "") + "\n\n" + meta["owner_terms"])
+        os.replace(f.name, brief)
+        reminder = os.path.join(folder, "nova-owner-context.md")
+        with open(reminder, "w", encoding="utf-8") as f:
+            f.write(f"After compaction or a revision consult the owner's exact brief and typed requirements in {brief}. "
+                    "Prove required source and assets before polishing.")
+        cfg["instructions"] = [reminder]
     skills = task_skills_dir(meta, t)
     if skills:
         cfg["skills"] = {"paths": [skills]}     # native OpenCode skills: only name + description until used
@@ -663,7 +682,7 @@ EXCLUDES = (".nova/", ".playwright-cli/", ".playwright/", "__pycache__/", "*.pyc
             ".DS_Store", ".vellur/attachments/", ".vellur/shots/",
             # Built Xbox/Windows packages and Godot exports: NOVA keeps verified builds itself (Xbox → builds), they
             # never belong in the source change (2026-12-05: a game's dist/*.msix, over the size limit, blocked Publish).
-            "*.msix", "*.appx", "*.msixbundle", "*.appxbundle", "*.pck")
+            ".godot/", "*.msix", "*.appx", "*.msixbundle", "*.appxbundle", "*.pck")
 
 
 def ensure_excludes(repo):
@@ -719,8 +738,12 @@ def run_task(tid):
         initialize_repo(repo)
         ensure_excludes(repo)
         cfg = os.path.join(home, "opencode.json")
+        meta = t["meta"]
+        if "skills" in meta and "nova-godot4" not in (meta["skills"] or []) and godot4_project(repo):
+            if not re.search(r"\b(?:migrate|rewrite|replace|port)\b.{0,80}\b(?:three\.js|unity|unreal)\b", meta["prompt"], re.I):
+                meta = {**meta, "skills": [*(meta["skills"] or []), "nova-godot4"]}
         with open(cfg, "w") as f:
-            json.dump(opencode_config(t["meta"], t), f)
+            json.dump(opencode_config(meta, t), f)
         shots = os.path.join(d, "shots")
         os.makedirs(shots, exist_ok=True)
         env = task_env(t, tid)
@@ -1139,6 +1162,9 @@ def preview_plan(t):
             return {"mode": "command", "command": cfg["command"].strip()[:1000], "dir": sub, "key": f"{t['dir']}|{cfg['command']}|{sub}"}
         if cfg.get("static"):
             return {"mode": "static", "root": sub}
+    godot_web = ".nova/godot-web"
+    if all(os.path.isfile(os.path.join(repo, godot_web, "index" + ext)) for ext in (".html", ".js", ".wasm", ".pck")):
+        return {"mode": "static", "root": godot_web}
     for sub in STATIC_ROOTS:
         if os.path.isfile(os.path.join(repo, sub, "index.html")):
             return {"mode": "static", "root": sub}
@@ -1342,6 +1368,8 @@ def in_preview(html, tid):
 def serve_static(handler, tid, t, plan, rel):
     import mimetypes
     root = os.path.realpath(os.path.join(t["dir"], "repo", plan["root"]))
+    if not _inside(os.path.join(t["dir"], "repo"), root):
+        return handler.send(404, {"error": "not found"})
     rel = rel.split("?", 1)[0].split("#", 1)[0]
     from urllib.parse import unquote
     target = os.path.realpath(os.path.join(root, unquote(rel).lstrip("/")))
@@ -1355,6 +1383,28 @@ def serve_static(handler, tid, t, plan, rel):
         target = os.path.join(root, "index.html")             # single-page apps route in the browser
         if not os.path.isfile(target):
             return handler.send(404, {"error": "not found"})
+    private_brief = os.path.join(t["dir"], "repo", ".nova", "owner-brief.md")
+    if os.path.realpath(target) == os.path.realpath(private_brief) or not _inside(root, os.path.realpath(target)):
+        return handler.send(404, {"error": "not found"})
+    ext = os.path.splitext(target)[1].lower()
+    if ext in (".wasm", ".pck"):
+        with open(target, "rb") as stream:
+            size = os.fstat(stream.fileno()).st_size
+            if size > MAX_XBOX_WEB:
+                return handler.send(413, {"error": "file too large for the preview"})
+            handler.send_response(200)
+            handler.send_header("content-type", "application/wasm" if ext == ".wasm" else "application/octet-stream")
+            handler.send_header("content-length", str(size))
+            handler.end_headers()
+            remaining = size
+            while remaining and handler.command != "HEAD":
+                chunk = stream.read(min(remaining, 256 * 1024))
+                if not chunk:
+                    handler.close_connection = True
+                    break
+                handler.wfile.write(chunk)
+                remaining -= len(chunk)
+            return
     if os.path.getsize(target) > MAX_PREVIEW_BODY:
         return handler.send(413, {"error": "file too large for the preview"})
     ctype = mimetypes.guess_type(target)[0] or "application/octet-stream"
@@ -1655,7 +1705,7 @@ def rea_calls(t, limit=200):
 WEB_EXTS = (".html", ".htm", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".css", ".scss", ".vue", ".svelte", ".json",
             ".glsl", ".vert", ".frag", ".wgsl", ".wasm", ".svg", ".png", ".jpg", ".jpeg", ".webp", ".avif",
             ".gif", ".ico", ".glb", ".gltf", ".bin", ".ktx2", ".hdr", ".exr", ".woff", ".woff2", ".ttf",
-            ".mp3", ".ogg", ".wav", ".mp4", ".webm", ".lock", ".yaml", ".yml")
+            ".mp3", ".ogg", ".wav", ".mp4", ".webm", ".lock", ".yaml", ".yml", ".gd", ".godot", ".tscn", ".tres", ".gdshader", ".pck")
 VERIFY_TIMEOUT = {"syntax": 20, "tests": 300, "browser": 240}
 TEST_SKIP = "no test specified"
 
@@ -1705,6 +1755,14 @@ def browser_fingerprint(repo, spec):
     """Web files + the declared controls (.nova/ is outside the workspace hash) + the operability profile asked for."""
     h = hashlib.sha256(fingerprint(repo, WEB_EXTS).encode())
     h.update(json.dumps(spec.get("operability") or {}, sort_keys=True).encode())
+    if spec.get("landmarks"):
+        h.update(json.dumps(spec["landmarks"], sort_keys=True).encode())
+    if (spec.get("operability") or {}).get("three_diagnostics"):
+        doctor = os.path.join(SKILLS_DIR, "nova-game-visual", "tools", "scene-doctor.js")
+        with contextlib.suppress(OSError), open(doctor, "rb") as f:
+            h.update(hashlib.file_digest(f, "sha256").digest())
+    if spec.get("port_scripts"):
+        h.update(json.dumps([spec["port_scripts"], spec.get("port_media", [])]).encode())
     # A release can improve the verifier without changing project files. Old evidence must not bypass new checks.
     with contextlib.suppress(OSError):
         with open(BROWSER_CHECK, "rb") as f:
@@ -1818,6 +1876,14 @@ def syntax_facts(repo, env, files):
     return {"files": len(changed), "results": results}
 
 
+def godot4_project(project):
+    try:
+        with open(os.path.join(project, "project.godot"), encoding="utf-8", errors="replace") as f:
+            return bool(re.search(r"(?m)^config_version\s*=\s*5\s*$", f.read(65536)))
+    except OSError:
+        return False
+
+
 def test_facts(repo, env):
     """Run the project's own declared tests (NOVA runs them; a test report written by the agent is not evidence)."""
     pkg = os.path.join(repo, "package.json")
@@ -1831,6 +1897,15 @@ def test_facts(repo, env):
                     return {"kind": "npm", "ran": False, "reason": "package.json declares dependencies but they are "
                                                                    "not installed (no node_modules)"}
                 return {"kind": "npm", "ran": True, **_run_check(["npm", "test", "--silent"], repo, env, VERIFY_TIMEOUT["tests"])}
+    # A project's SceneTree test entry point executes its actual scenes and exits with an assertion status.
+    if os.path.isfile(os.path.join(repo, "tests", "run.gd")) and godot4_project(repo):
+        if not shutil.which("nova-godot4", path=env.get("PATH")):
+            return {"kind": "godot4", "ran": False, "reason": "Godot 4 editor unavailable"}
+        result = _run_check(["nova-godot4", "--headless", "--path", repo, "--script", "res://tests/run.gd"],
+                            repo, env, VERIFY_TIMEOUT["tests"])
+        if result["exit"] == 0 and "SCRIPT ERROR:" in result["output"]:
+            result["exit"] = 1
+        return {"kind": "godot4", "ran": True, **result}
     pytests = [n for n in workspace_files(repo, (".py",)) if re.search(r"(^|/)(test_[^/]*|[^/]*_test)\.py$", n)]
     if pytests:
         if subprocess.run(["python3", "-c", "import pytest"], capture_output=True, env=env).returncode != 0:
@@ -1961,6 +2036,13 @@ def browser_opts(tid, t, spec, exe):
             "reach": responsive, "workspace": bool(op.get("workspace")), "orientation": bool(op.get("orientation")) and responsive,
             "touch": bool(op.get("touch")) and responsive, "webkit": op.get("matrix") == "full",
             "inventory": inventory, "downloads": downloads}
+    if op.get("godot4") == "web":
+        opts["godot4_web"] = True
+    if op.get("three_diagnostics"):
+        opts["three_diagnostics"] = True
+        opts["landmarks"] = spec.get("landmarks") or []
+    if spec.get("port_scripts"):
+        opts.update(port_scripts=spec["port_scripts"], port_media=spec.get("port_media", []))
     return opts, inv_note
 
 
@@ -2034,7 +2116,26 @@ def verify_task(tid, t, spec):
         out["syntax"] = syntax_facts(repo, env, files)
     if spec.get("tests", True) and not reusable("tests", fingerprint(repo)):
         out["tests"] = test_facts(repo, env)
-    if spec.get("browser") and not reusable("browser", browser_fingerprint(repo, spec)):
+    godot = (spec.get("operability") or {}).get("godot4")
+    if godot:
+        candidates = [p for p in workspace_files(repo, (".godot",)) if os.path.basename(p) == "project.godot"]
+        if len(candidates) != 1:
+            out["godot4"] = {"status": "unavailable" if candidates else "failed",
+                             "detail": "Expected one identifiable Godot project, found " + str(len(candidates))}
+        elif not shutil.which("nova-godot4", path=env.get("PATH")) or not os.path.isfile("/opt/nova-godot4/godot"):
+            out["godot4"] = {"status": "unavailable", "detail": "Godot 4 editor unavailable"}
+        else:
+            project = os.path.dirname(os.path.join(repo, candidates[0]))
+            if godot4_project(project):
+                result = _run_check(["nova-godot4", "--headless", "--path", project, "--fixed-fps", "60", "--quit-after", "12"],
+                                    repo, env, 30)
+                bad = result["exit"] != 0 or re.search(r"(?:SCRIPT ERROR|^ERROR):", result["output"], re.M)
+                status = "unavailable" if result["exit"] is None else "failed" if bad else "passed"
+                out["godot4"] = {"status": status, "detail": result["output"][-600:] or "Main scene ran for 12 ticks"}
+            else:
+                out["godot4"] = {"status": "failed", "detail": "project.godot is not a Godot 4 project"}
+    if spec.get("browser") and (godot or spec.get("port_scripts") or spec.get("landmarks") or
+                                not reusable("browser", browser_fingerprint(repo, spec))):
         out["browser"] = browser_facts(tid, t, spec, env)
     if spec.get("design") and not reusable("design", fingerprint(repo, DESIGN_EXTS)):
         out["design"] = design_facts(repo, env, out["changed"])
@@ -2690,7 +2791,7 @@ class H(BaseHTTPRequestHandler):
                 if not t.get("session"):
                     return self.send(410, {"error": "this task has no agent session to continue"})
                 t["meta"].update({k: body[k] for k in ("prompt", "proxy_token", "proxy_url", "model", "max_minutes", "vision",
-                                                       "tools", "tool_options", "skills", "skill_addenda") if k in body})
+                                                       "tools", "tool_options", "skills", "skill_addenda", "owner_terms", "owner_brief") if k in body})
                 t["meta"]["auto_screenshots"] = body.get("auto_screenshots") is True
                 t.update(state="running", started=time.time(), ended=None, exit=None, error="", cancel=False,
                          run=int(t.get("run") or 1) + 1)
