@@ -25,3 +25,16 @@ slow Godot page narrow the problem to the loaded workload and its rendering envi
 scene, shadows/materials, draw calls, physics cost and CPU throttling before attribution. Stable DOM geometry or a
 forced click does not repair a blocked main thread. After two equivalent timeouts, switch to this comparison and
 preserve the result. A lower resolution alone cannot establish physical-device performance.
+
+AFTERMATH lesson: use `nova-godot4 verify [project-dir] [Web-preset]` from the task repository root for one combined
+export, project-test, startup and existing browser-verifier report at `.nova/godot-check/evidence.json`. The browser
+profile reuses desktop, phone, landscape, orientation, simultaneous inputs, visibility and frame pacing checks;
+`.nova/controls.json` supplies project-specific outcomes. `tests/run.gd` or `tests/run.tscn` must exercise actual physics
+and gameplay. A startup smoke test does not prove physics. Missing probes and unavailable rendering remain unverified.
+
+`preview` reuses a complete export only when source contents, preset, engine/templates and output hashes match.
+`preview --force` bypasses reuse for a specific diagnosed cache problem. Group changes before exporting. Reuse the
+report until relevant inputs change. The runner records export/diagnostic repetition and notifies the normal model
+boundary; this is a recovery signal, never a time cap or permission to skip mandatory requirements. For identical
+pass/fail changes preserve the failing output, seed, resource state and timing; investigate instead of rerunning until
+green or relaxing assertions. Keep production rendering settings intact when the sandbox uses SwiftShader.

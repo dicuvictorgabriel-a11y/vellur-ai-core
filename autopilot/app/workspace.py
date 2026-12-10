@@ -3,6 +3,7 @@ agent tasks. Registered from api.py with the same `admin` / `admin_write` guards
 from __future__ import annotations
 
 import hmac
+import contextlib
 import json
 import os
 import time
@@ -903,7 +904,11 @@ def register(app: FastAPI, ctrl: Controller, router: Router, agent: AgentManager
     async def configure_critic(tid: int, body: CriticConfig):
         if not agent.task(tid):
             raise HTTPException(404, "unknown task")
-        return agent.critic.configure(tid, body)
+        state = agent.critic.configure(tid, body)
+        # Native hooks are present for all new tasks; permission changes also reach an active runner.
+        with contextlib.suppress(Exception):
+            await agent._runner("POST", f"/tasks/{tid}/critic-configure", json={"enabled": body.enabled})
+        return state
 
     @app.get("/autopilot/api/agent/tasks/{tid}/visual-critic", dependencies=[Depends(admin)])
     async def critic_state(tid: int):
@@ -913,6 +918,19 @@ def register(app: FastAPI, ctrl: Controller, router: Router, agent: AgentManager
     async def request_critic(tid: int, body: ReviewInput, request: Request):
         runner_only(request)
         return await agent.critic.submit(tid, body)
+
+    @app.post("/autopilot/api/agent/critic/{tid}/delivery")
+    async def critic_boundary_delivery(tid: int, body: dict, request: Request):
+        runner_only(request)
+        state = agent.critic.state(tid)
+        result = state.get("result") or {}
+        if not body.get("id") or body["id"] != result.get("id") or result.get("status") != "ready":
+            raise HTTPException(409, "stale feedback")
+        agent.critic.record(tid, "delivery", {"consumer": "native model request boundary", **result})
+        state = agent.critic.state(tid)
+        state["delivered_revision"] = result.get("revision")
+        agent.db.kv_set(f"visual_critic_{tid}", state)
+        return {"ok": True}
 
     @app.get("/autopilot/api/agent/critic/{tid}")
     async def read_critic(tid: int, request: Request):

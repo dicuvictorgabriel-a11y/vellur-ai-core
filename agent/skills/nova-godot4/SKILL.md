@@ -5,6 +5,9 @@ description: Professional Godot 4 gameplay and rendering, GDScript scenes, asset
 
 Keep the requested engine, version and original project resources. Read `project.godot`, the main scene, Input Map and the relevant imported asset or script before editing. Test the riskiest original scene or feature first.
 
+For Web verification reuse `nova-godot4 verify` and `.nova/godot-check/evidence.json`; see exports. It uses the installed
+checks, not a new project-specific diagnostic suite. Export reuse is content-bound; a passing startup is not gameplay proof.
+
 - Web and iPhone Safari. Start with Compatibility, WebGL 2 and a single-thread GDScript export. Give the player a first gesture for audio and immersive mode. Run `nova-godot4 preview [project-dir] [Web-preset]` and open `$VELLUR_PREVIEW_URL` immediately. See [exports](references/exports.md).
 - Native desktop. Start the scene headless using `nova-godot4`, then play the rendered build. Keep the project's selected renderer and test the requested export. See [exports](references/exports.md).
 - For rendering, shaders, environments, GLB/FBX or authored transforms, read [scenes and rendering](references/scenes.md).

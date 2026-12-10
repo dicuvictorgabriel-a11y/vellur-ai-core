@@ -48,6 +48,7 @@ class SceneRelation(BaseModel):
 
 class ReviewInput(BaseModel):
     purpose: str = Field(default="", max_length=2000)
+    revision: str = Field(default="", max_length=64)
     shots: list[str] = Field(default_factory=list, max_length=3)
     relations: list[SceneRelation] = Field(default_factory=list, max_length=64)
 
@@ -105,8 +106,12 @@ class VisualCritic:
         if not cfg.enabled:
             return {"status": "disabled"}
         if tid in self.jobs and not self.jobs[tid].done():
-            return {"status": "pending"}
+            return {"status": "pending", "in_flight": True}
+        if s.get("attempts", 0) and time.time() - s.get("submitted", 0) < 60 and data.revision:
+            return {"status": "cooldown"}
         revision = await self.revision(tid)
+        if data.revision and data.revision != revision:
+            return {"status": "stale"}
         task = self.agent.task(tid)
         if not task or task["state"] in ("cancelling", "cancelled", "failed", "timeout"):
             return {"status": "unavailable"}
@@ -156,6 +161,8 @@ class VisualCritic:
             s["result"] = result
             s["seen"] = [*s.get("seen", []), digest][-12:]
             self.db.kv_set(f"visual_critic_{tid}", s)
+            if local:
+                await self.queue_feedback(tid, result)
             return result
         if s.get("attempts", 0) >= 3:
             return {"status": "limit"}
@@ -227,9 +234,27 @@ class VisualCritic:
                       recorded_usd=self.router.tag_cost(tag))
         s["result"] = result
         self.db.kv_set(f"visual_critic_{tid}", s)
+        if result.get("status") == "ready" and result.get("findings"):
+            await self.queue_feedback(tid, result)
         self.record(tid, "assessment", result)
         self.agent._ev(tid, int((self.agent.task(tid) or {}).get("runs") or 1), "notice",
                        text=f"Visual critic {result['status']}. Advisory evidence available at the next checkpoint.")
+
+    async def queue_feedback(self, tid, result):
+        result["id"] = hashlib.sha256(json.dumps([result["revision"], result.get("target"), result["findings"]],
+                                               sort_keys=True).encode()).hexdigest()[:24]
+        s = self.state(tid)
+        s["result"] = result
+        self.db.kv_set(f"visual_critic_{tid}", s)
+        try:
+            pushed = await self.agent._runner("POST", f"/tasks/{tid}/critic-feedback", json=result, timeout=2)
+            result["boundary_queued"] = pushed.status_code == 200
+        except Exception:
+            result["boundary_queued"] = False
+        s = self.state(tid)  # preserve a concurrent delivery receipt/history update
+        if (s.get("result") or {}).get("id") == result["id"]:
+            s["result"] = result
+            self.db.kv_set(f"visual_critic_{tid}", s)
 
     async def findings(self, tid, consumer=""):
         s = self.state(tid)
