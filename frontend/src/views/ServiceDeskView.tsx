@@ -414,7 +414,7 @@ function TicketWorkspace({ id }: { id: number }) {
             {activeTab === "activity" ? (current ? <ActivityFeed events={data.events} running={RUNNING_STATES.has(execState)} earlier={data.earlier} onLoadEarlier={data.loadEarlier} loadingEarlier={data.loadingEarlier} /> : <p className="n-empty-line">No execution yet.</p>) : null}
             {activeTab === "evidence" ? (current ? <EvidencePane id={current} /> : <p className="n-empty-line">No execution yet.</p>) : null}
             {activeTab === "changes" && current ? <Changes id={current} files={files} /> : null}
-            {activeTab === "preview" && current ? <PreviewPane id={current} shots={data.shots} shotSrc={data.shotSrc} onZoom={setZoom} /> : null}
+            {activeTab === "preview" && current ? <PreviewPane id={current} modified={data.previewModified} shots={data.shots} shotSrc={data.shotSrc} onZoom={setZoom} /> : null}
             {activeTab === "delivery" && task ? <DeliveryPane task={task} delivery={data.delivery} onChanged={() => { data.reloadAll(); tk.reload(); }} onReview={() => setTab("changes")} /> : null}
             {activeTab === "costs" ? <Costs ticket={t} /> : null}
           </div>

@@ -249,6 +249,7 @@ export interface AgentModelToken {
 }
 
 export interface AgentTask {
+  preview_modified?: number | null;
   id: number;
   tools?: string[];
   project?: string;
@@ -439,6 +440,7 @@ export interface Delivery {
 }
 
 export interface PreviewInfo {
+  modified?: number | null;
   mode?: string;
   why?: string;
   url?: string;

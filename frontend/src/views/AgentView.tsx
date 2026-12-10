@@ -626,6 +626,7 @@ export function useTaskData(id: number | null) {
   const [earlier, setEarlier] = useState(false);
   const [shotNames, setShotNames] = useState<string[]>([]);
   const [live, setLive] = useState<LiveProcess[]>([]);
+  const [previewModified, setPreviewModified] = useState<number | null>(null);
   const [eventError, setEventError] = useState("");
   const cursorRef = useRef(0);
   const eventsRef = useRef<AgentEvent[]>([]);
@@ -638,6 +639,7 @@ export function useTaskData(id: number | null) {
     putEvents([]);
     setEarlier(false);
     setShotNames([]);
+    setPreviewModified(null);
   }, [tid]);
 
   // Screenshot names are kept apart from the bounded event list, so trimming old events never hides a screenshot.
@@ -669,6 +671,7 @@ export function useTaskData(id: number | null) {
         const fresh = result.events as unknown as AgentEvent[];
         const procs = (result.task as { activity?: LiveProcess[] } | undefined)?.activity;
         setLive(Array.isArray(procs) ? procs : []);
+        setPreviewModified((result.task as AgentTask | undefined)?.preview_modified ?? null);
         if (!cursor) {
           setEarlier(Boolean((result as { earlier?: boolean }).earlier));
           // A task with no events yet keeps the cursor at 0 and asks for the tail again (same result: new events).
@@ -736,12 +739,12 @@ export function useTaskData(id: number | null) {
     delivery.reload();
     cps.reload();
   };
-  return { task, delivery, cps, events, earlier, loadEarlier, loadingEarlier, live, eventError, report, shots, shotSrc, reloadAll };
+  return { task, delivery, cps, events, earlier, loadEarlier, loadingEarlier, live, previewModified, eventError, report, shots, shotSrc, reloadAll };
 }
 
 function TaskWorkspace({ id }: { id: number }) {
   const live = useLive();
-  const { task, delivery, cps, events, earlier, loadEarlier, loadingEarlier, live: procs, eventError, report, shots, shotSrc, reloadAll } = useTaskData(id);
+  const { task, delivery, cps, events, earlier, loadEarlier, loadingEarlier, live: procs, previewModified, eventError, report, shots, shotSrc, reloadAll } = useTaskData(id);
   const [tab, setTab] = useState<Tab | null>(null);
   const [zoom, setZoom] = useState<{ url: string; caption: string } | null>(null);
   useEffect(() => setTab(null), [id]);
@@ -803,7 +806,7 @@ function TaskWorkspace({ id }: { id: number }) {
             {activeTab === "activity" ? <ActivityFeed events={events} running={running} earlier={earlier} onLoadEarlier={loadEarlier} loadingEarlier={loadingEarlier} /> : null}
             {activeTab === "evidence" ? <EvidencePane id={id} /> : null}
             {activeTab === "changes" ? <Changes id={id} files={files} /> : null}
-            {activeTab === "preview" ? <PreviewPane id={id} shots={shots} shotSrc={shotSrc} onZoom={setZoom} /> : null}
+            {activeTab === "preview" ? <PreviewPane id={id} modified={previewModified} shots={shots} shotSrc={shotSrc} onZoom={setZoom} /> : null}
             {activeTab === "delivery" ? <DeliveryPane task={t} delivery={delivery} onChanged={refresh} onReview={() => setTab("changes")} /> : null}
           </div>
 
@@ -1292,8 +1295,13 @@ function DiffBlock({ text }: { text: string }) {
  * web pages. "web" is accepted for older runners. */
 export const WEB_PREVIEW = new Set(["static", "command", "web"]);
 
-export function PreviewPane({ id, shots, shotSrc, onZoom }: { id: number; shots: string[]; shotSrc: (n: string) => string; onZoom: (z: { url: string; caption: string }) => void }) {
+export function PreviewPane({ id, modified, shots, shotSrc, onZoom }: { id: number; modified?: number | null; shots: string[]; shotSrc: (n: string) => string; onZoom: (z: { url: string; caption: string }) => void }) {
   const [preview, setPreview] = useState<PreviewInfo | null>(null);
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const timer = window.setInterval(() => tick((n) => n + 1), 10000);
+    return () => window.clearInterval(timer);
+  }, []);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [key, setKey] = useState(0);
@@ -1321,6 +1329,7 @@ export function PreviewPane({ id, shots, shotSrc, onZoom }: { id: number; shots:
   const previewUrl = preview?.url
     ? (String(preview.url).startsWith("/autopilot/") ? String(preview.url).slice("/autopilot/".length) : String(preview.url))
     : "";
+  const changedAt = Math.max(modified || 0, preview?.modified || 0);
   const root = String(preview?.root || "");
   const command = String(preview?.command || "");
   const log = String(preview?.log || "").trim();
@@ -1346,6 +1355,10 @@ export function PreviewPane({ id, shots, shotSrc, onZoom }: { id: number; shots:
             </div>
           ) : null}
           {web && source ? <span className="ws-preview-src" title={source}>{source}</span> : null}
+          {web ? <span className="ws-preview-src" data-testid="preview-modified" title="Last file change in the preview source or exported build; Reload loads the latest version.">
+            {changedAt ? `Content modified ${timeAgo(changedAt)}` : "Content change time unavailable"}
+            {modified && preview?.modified && modified > preview.modified ? " · changed since opening; reload for latest" : ""}
+          </span> : null}
         </div>
         {error ? <InlineNotification kind="error" lowContrast title="Preview could not start" subtitle={error} hideCloseButton /> : null}
         {web ? (

@@ -16,3 +16,25 @@ Check render and physics time, draw calls, memory, initial download and spawn de
 - [Web export and browser caveats](https://docs.godotengine.org/en/stable/tutorials/export/exporting_for_web.html)
 - [Renderers and feature matrix](https://docs.godotengine.org/en/stable/tutorials/rendering/renderers.html)
 - [Linux export](https://docs.godotengine.org/en/stable/tutorials/export/exporting_for_linux.html) · [Windows export](https://docs.godotengine.org/en/stable/tutorials/export/exporting_for_windows.html) · [macOS export](https://docs.godotengine.org/en/stable/tutorials/export/exporting_for_macos.html)
+
+For browser timeouts, run the existing checker once in preflight mode:
+`nova-browser-check '{"preflight_only":true}'` (use the installed Chromium path through its existing `exe` option if needed).
+It reports blank-page rAF responsiveness, renderer and GL clear timings. Compare with gameplay at identical backing
+resolution. Read `.nova/browser-diagnostics.json` before repeating diagnostics. A successful plain-page click and a
+slow Godot page narrow the problem to the loaded workload and its rendering environment. Measure an empty Godot
+scene, shadows/materials, draw calls, physics cost and CPU throttling before attribution. Stable DOM geometry or a
+forced click does not repair a blocked main thread. After two equivalent timeouts, switch to this comparison and
+preserve the result. A lower resolution alone cannot establish physical-device performance.
+
+AFTERMATH lesson: use `nova-godot4 verify [project-dir] [Web-preset]` from the task repository root for one combined
+export, project-test, startup and existing browser-verifier report at `.nova/godot-check/evidence.json`. The browser
+profile reuses desktop, phone, landscape, orientation, simultaneous inputs, visibility and frame pacing checks;
+`.nova/controls.json` supplies project-specific outcomes. `tests/run.gd` or `tests/run.tscn` must exercise actual physics
+and gameplay. A startup smoke test does not prove physics. Missing probes and unavailable rendering remain unverified.
+
+`preview` reuses a complete export only when source contents, preset, engine/templates and output hashes match.
+`preview --force` bypasses reuse for a specific diagnosed cache problem. Group changes before exporting. Reuse the
+report until relevant inputs change. The runner records export/diagnostic repetition and notifies the normal model
+boundary; this is a recovery signal, never a time cap or permission to skip mandatory requirements. For identical
+pass/fail changes preserve the failing output, seed, resource state and timing; investigate instead of rerunning until
+green or relaxing assertions. Keep production rendering settings intact when the sandbox uses SwiftShader.

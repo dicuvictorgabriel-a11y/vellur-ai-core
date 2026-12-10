@@ -289,6 +289,19 @@ def dumps(rows: list) -> str:
 # Records shipped with the recovery release (2026-11-16). Verified facts are "implemented"; the incident's root cause is
 # "proposed" until the server's logs confirm it (docs/RECOVERY.md lists the commands).
 RELEASE_RECORDS = [
+    ("release:aftermath-browser-diagnostics-2026-12-10", {
+        "namespace": "Known Issues", "status": "proposed",
+        "title": "Godot browser timeouts require a renderer and control-page comparison",
+        "tags": "godot,web,playwright,performance,timeout,software rendering",
+        "paths": "agent/skills/nova-godot4/references/exports.md",
+        "body": "Owner NOVA-0079 transcript reports rAF 0.4 FPS at 1440x900 and 0.89 at 800x450, "
+                "with engine FPS near 1. A plain-page locator click succeeded, while repeated Godot-page clicks timed out. "
+                "The page was visible and focused. These observations narrow the fault but do not establish its cause. "
+                "After two equivalent interaction failures, preserve evidence and compare blank browser preflight, "
+                "empty engine scene and workload at the same backing resolution, with renderer and cgroup counters. "
+                "Avoid repeating unchanged reload, font and click diagnostics. Consult .nova/browser-diagnostics.json. "
+                "A sparse rAF sample is evidence of low responsiveness, not proof that no performance issue exists."}),
+
     ("release:blackwater-2026-12-09:coverage", {
         "namespace": "Known Issues", "status": "implemented", "title": "Gameplay QA must cover rotation and changing light",
         "tags": "gameplay,landscape,weather,night,benchmark", "paths": "docs/BLACKWATER-AUDIT.md",
