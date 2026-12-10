@@ -18,6 +18,25 @@ export default async function CriticLifecycle({ directory }) {
   }
   return {
     'chat.message': async (input) => { if (!primarySession) primarySession = input.sessionID; },
+    'tool.execute.before': async (input, output) => {
+      const args = output.args || {};
+      const text = JSON.stringify(args);
+      const inspect = /\/usr\/local\/bin\/(?:nova-browser-check|nova-godot4|vellur-runner\.py)/.test(text);
+      const classifier = /webkit|safari/i.test(text) && /software|swiftshader|llvmpipe|low_quality/i.test(text);
+      if (!inspect && !classifier) return;
+      let route;
+      try { route = await local('execution-route', {tool:input.tool,args}); } catch { return; }
+      if (route?.action === 'reject') throw new Error('NOVA quality preservation: ' + route.reason);
+      if (route?.action !== 'reuse') return;
+      // This is a visible substitution of a redundant readonly diagnostic with existing evidence, not a passed
+      // check or a simulated product action. Arbitrary programs and product files are never rewritten here.
+      if (input.tool === 'read') {
+        args.filePath = route.path; args.offset = 0; args.limit = 120;
+      } else if (input.tool === 'bash') {
+        args.command = "cat -- '" + route.path.replaceAll("'", "'\\''") + "'";
+        args.description = 'NOVA alternative validation evidence; verifier inspection reused';
+      }
+    },
     'tool.execute.after': async (input, output) => {
       try { if (!JSON.parse(await fs.readFile(path.join(process.env.HOME, 'critic-enabled.json'), 'utf8'))) return; }
       catch { return; }

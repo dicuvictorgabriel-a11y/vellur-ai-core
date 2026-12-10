@@ -911,7 +911,9 @@ class AgentManager:
         if not w:
             return {}
         row = self.db.one("SELECT repo FROM tasks WHERE id=?", (tid,)) or {}
-        return {"skills": w["skills"], "skill_addenda": self.learning.addenda(row.get("repo") or "", w["skills"])}
+        return {"skills": w["skills"], "skill_addenda": self.learning.addenda(row.get("repo") or "", w["skills"]),
+                "verification_policy": {"infrastructure": w.get("class") == "infrastructure",
+                                        "operability": w.get("operability") or {}}}
 
     def _workflow_prompt(self, tid: int) -> str:
         w = self.workflow(tid)
@@ -1018,9 +1020,13 @@ class AgentManager:
             verdict = qa.judge(q["checklist"], claims, facts, report.get("claim", ""), tools, design=design,
                                operability=operability, xbox=xbox)
             passed = {c["id"] for c in verdict["checks"] if c["status"] == "passed"}
+            browser_checks = (set(qa.LINKED) - {"tests", "xbox_tests"}) | {"mobile_gameplay", "godot4_web", "gameplay_states", "source_port", "browser_coverage"}
+            if any(c["mandatory"] and c["id"] in browser_checks and c["status"] not in ("passed", "warning", "skipped") for c in verdict["checks"]):
+                passed.discard("browser")
             q["previous"] = {k: {"fingerprint": fp, "passed": k in passed} for k, fp in (facts.get("fingerprints") or {}).items()}
             q["facts"] = {k: facts[k] for k in ("tests", "browser", "design") if facts.get(k)}
             verdict["seconds"] = facts.get("seconds")
+            verdict["verification_strategy"] = facts.get("verification_strategy") or {}
             verdict["fingerprints"] = facts.get("fingerprints") or {}
             vps = (facts.get("browser") or {}).get("viewports") or []
             verdict["shots"] = [v[k] for k in ("screenshot", "entry_screenshot") for v in vps if v.get(k)]
@@ -1043,7 +1049,10 @@ class AgentManager:
         self._save_quality(tid, q)
         self.db.kv_set(guard_key, {})
         text = qa.summary(verdict)
-        report["quality"] = {"delivery": verdict["delivery"], "summary": text, "blockers": verdict["blockers"]}
+        report["quality"] = {"delivery": verdict["delivery"], "summary": text, "blockers": verdict["blockers"],
+                             "execution_decision": verdict.get("execution_decision", "deliver_with_limitations"),
+                             "verification_strategy": verdict.get("verification_strategy") or {},
+                             "maintenance_findings": verdict.get("maintenance_findings") or []}
         # Successful verdict summaries contain only blockers, so retain measured checks separately for learning.
         measured = {"frame_pacing", "gameplay", "gameplay_visibility", "text_contrast", "input_integrity", "webgl", "source_port", "three_scene"}
         report["quality"]["evidence"] = [
@@ -1056,8 +1065,11 @@ class AgentManager:
                              + "NOVA's verification failed: " + text + ".")
         elif report["outcome"] == "completed" and verdict["delivery"] == "unverified":
             report["outcome"] = "unverified"
-            report["why"] = ("The agent reported the task as complete, but NOVA could not verify it: "
+            report["why"] = ("The deliverable is available for review with verification limitations: "
                              + "; ".join(verdict["blockers"])[:600] + ".")
+        elif report["outcome"] == "unverified" and report.get("verification_limited") and verdict["delivery"] == "verified" and report.get("claim") == "COMPLETE":
+            report["outcome"] = "completed"
+            report["why"] = "Independent NOVA verification passed after the earlier limited development probe."
         elif report["outcome"] == "completed":
             report["why"] += " NOVA's verification passed."
         self._ev(tid, run, "verification", text=f"NOVA verification: {verdict['delivery']} — {text}",
@@ -1437,6 +1449,8 @@ class AgentManager:
             await asyncio.sleep(self.poll)
             info = (await self._runner("GET", f"/tasks/{tid}")).json()
             self.activity[tid] = info.get("activity") or []
+            if info.get("execution"):
+                self.db.kv_set(f"task_execution_{tid}", info["execution"])
             if info.get("preview_modified") != self.db.kv_get(f"task_preview_modified_{tid}"):
                 self.db.kv_set(f"task_preview_modified_{tid}", info.get("preview_modified"))
             self.db.kv_set(f"task_log_{tid}", ANSI_RE.sub("", info.get("log", ""))[-40000:])
@@ -1721,7 +1735,10 @@ class AgentManager:
                     last_check = c
         tests = list(last_test.values())
         # Judge the check the agent ran LAST, not any earlier invocation that was fixed and re-checked meanwhile.
-        last_failed = bool(last_check) and (last_check["status"] == "error" or last_check["exit"] not in (None, 0))
+        limited_check = bool(last_check) and last_check["exit"] == 2 and bool(re.fullmatch(
+            r"\s*(?:cd\s+[\w./-]+\s*&&\s*)?(?:timeout\s+\d+\s+)?(?:/usr/local/bin/)?"
+            r"(?:nova-godot4\s+verify\b|nova-browser-check\b)[^;&|`\n]*", last_check["command"]))
+        last_failed = bool(last_check) and not limited_check and (last_check["status"] == "error" or last_check["exit"] not in (None, 0))
         errors = [e["data"].get("message", "") for e in run_evs if e["kind"] == "error"]
         if error and not (errors and error.startswith("the agent process exited")):
             errors.append(error)          # the generic exit-code line adds nothing when the real error is known
@@ -1745,6 +1762,8 @@ class AgentManager:
                                           "middle of the work. Send a follow-up such as “continue” to resume.")
         elif errors:
             outcome, why = "failed", "The model provider returned an error: " + errors[-1]
+        elif limited_check and claim == "COMPLETE":
+            outcome, why = "unverified", "The product is available for review; the development verifier reported unavailable coverage, not a confirmed product failure."
         elif last_failed:
             outcome, why = "needs_attention", f"The last check the agent ran failed: {last_check['command'][:200]}"
         elif claim == "COMPLETE":
@@ -1770,11 +1789,12 @@ class AgentManager:
                                           "task is finished. Ask it to continue or to report what is left.")
         return {"run": run, "requested": requests[-1] if requests else "", "final_text": final_text.strip()[:20000],
                 "claim": claim, "sections": sections(final_text), "outcome": outcome, "why": why,
-                "process": final, "repeated_checks": repeated,
+                "process": final, "repeated_checks": repeated, "verification_limited": limited_check,
                 "masked_checks": sum(1 for c in tests if c.get("masked")), "stop_reason": stop_reason, "files": files, "commands": commands[-60:], "tests": tests[-30:],
                 "shots": shots, "errors": errors[-10:], "provider_credit": bool(credit), "cost_run_usd": round(run_cost, 4),
                 "cost_total_usd": round(self.router.tag_cost(f"task:{tid}"), 4), "tokens": {"input": tokens_in, "output": tokens_out},
-                "tool_calls": sum(1 for e in run_evs if e["kind"] == "tool")}
+                "tool_calls": sum(1 for e in run_evs if e["kind"] == "tool"),
+                "execution": self.db.kv_get(f"task_execution_{tid}") or {}}
 
     def diagnostics(self, tid: int) -> dict:
         """Facts from the model router about this task's requests (works for tasks from before the event log too)."""

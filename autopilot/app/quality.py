@@ -557,6 +557,18 @@ def judge(checklist: dict, claims: dict, facts: dict, claim: str, tools: bool = 
                              else f"{len(syn['results'])} check(s) passed"))
 
     tests = facts.get("tests")
+    if facts.get("rendering_policy"):
+        policy = facts["rendering_policy"]
+        checks.append(_check("renderer_classification", "Known unsafe renderer classification", policy["status"],
+                             "; ".join(f"{f['file']}:{f['line']} — {f['problem']}" for f in policy.get("findings", [])) or
+                             ("Source inspection was partial; no known match in inspected files" if policy["status"] == "warning" else
+                              "No known browser-family/software-renderer substitution found in the inspected application code")))
+    if (tests or {}).get("warnings"):
+        leak_warning = any(re.search(r"leaked at exit|resources still in use at exit", w) for w in tests["warnings"])
+        strict_cleanup = leak_warning and any(c.get("level") == "mandatory" and re.search(
+            r"(?:zero|no)\s+(?:resource\s+)?leaks|leak.free", c.get("text", ""), re.I) for c in checklist.get("criteria", []))
+        checks.append(_check("test_cleanup", "Engine cleanup diagnostics", "failed" if strict_cleanup else "warning",
+                             "; ".join(tests["warnings"])[:500], mandatory=strict_cleanup))
     if facts.get("unstable_checks"):
         checks.append(_check("test_stability", "Consistent verification on unchanged inputs", "unavailable",
                              "Pass/fail changed without a source repair: " + "; ".join(facts["unstable_checks"])[:500] +
@@ -610,6 +622,11 @@ def judge(checklist: dict, claims: dict, facts: dict, claim: str, tools: bool = 
             checks.append(_check("browser", "Page in a real browser", status, br.get("reason", "")))
         else:
             vps = br.get("viewports") or []
+            coverage = br.get("coverage") or {}
+            unmeasured = set(coverage.get("requested", [])) - set(coverage.get("measured", []))
+            if unmeasured:
+                checks.append(_check("browser_coverage", "Requested browser coverage", "unavailable",
+                                     "Not measured after an unavailable prerequisite: " + ", ".join(sorted(unmeasured))))
             game = br.get("profile") == "game"
             if force_game and not game:
                 checks.append(_check("gameplay", "Reach the playable game", "unavailable",
@@ -771,6 +788,18 @@ def judge(checklist: dict, claims: dict, facts: dict, claim: str, tools: bool = 
                 c["path"] for c in good[:3])
         criteria.append({**cr, "status": st, "why": why[:400]})
 
+    # Missing downstream browser evidence is not a new product defect when the prerequisite could not run.
+    # Preserve every observed failure (darkness, reversed input, occlusion, script error); only absent evidence is
+    # attributed to the unavailable verifier instead of triggering a product correction loop.
+    browser_limited = bool(br and (br.get("unavailable") or any(
+        (v.get("gameplay") or {}).get("status") == "unavailable" for v in br.get("viewports", []))))
+    if browser_limited:
+        for check in checks:
+            if check["status"] == "missing" and check["id"] in {
+                "screenshots", "interaction", "workspace", "panels", "orientation", "touch", "input_integrity", "inventory", "gameplay_states"}:
+                check["status"] = "unavailable"
+                check["detail"] = "Browser prerequisite unavailable; " + check["detail"]
+                check["blocked_by"] = "browser"
     mand_checks = [c for c in checks if c["mandatory"]]
     failed = [c for c in mand_checks if c["status"] in ("failed", "missing")]
     unavailable = [c for c in mand_checks if c["status"] == "unavailable"]
@@ -790,7 +819,11 @@ def judge(checklist: dict, claims: dict, facts: dict, claim: str, tools: bool = 
     correctable = delivery == "failed" and (claim in ("COMPLETE", "") or (claim == "PARTIAL" and code_broken))
     if checklist.get("source_port") and not (facts.get("source_port") or {}).get("measured") and not (facts.get("source_port") or {}).get("verified"):
         correctable = False  # polishing or another acceptance citation cannot establish source provenance
-    return {"delivery": delivery, "checks": checks, "criteria": criteria, "blockers": blockers,
+    execution_decision = "refine_product" if failed or crit_bad else "deliver_with_limitations" if unavailable or delivery == "unverified" else "deliver"
+    maintenance = [{"component":"browser verification", "status":"needs investigation outside the product task",
+                    "reason": str(br.get("reason") or "gameplay evidence unavailable")[:400]}] if browser_limited else []
+    return {"delivery": delivery, "execution_decision": execution_decision, "maintenance_findings": maintenance,
+            "checks": checks, "criteria": criteria, "blockers": blockers,
             "failed": [c["id"] for c in failed] + [c["id"] for c in crit_bad], "correctable": correctable,
             "browser_needed": browser_needed}
 

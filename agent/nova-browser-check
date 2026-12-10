@@ -407,12 +407,16 @@ class Session {
   async workspace() { return this.page.evaluate(pageWorkspace, { wsSel: this.wsSel || null }).catch(() => null); }
 
   async gameState() {
-    const state = this.page.locator('[data-nova-state]:visible').first();
-    return await state.count() ? (await state.getAttribute('data-nova-state', { timeout: 500 }).catch(() => '')) || '' : '';
+    // State containers can have no layout box (fixed-position children, display:contents). State is corroborated
+    // with an unobstructed rendered canvas in enterGameplay; accessibility visibility is not the state contract.
+    return this.page.evaluate(() => [...document.querySelectorAll('[data-nova-state]')].find(el => {
+      const style = getComputedStyle(el);
+      return style.display !== 'none' && style.visibility !== 'hidden';
+    })?.getAttribute('data-nova-state') || '').catch(() => '');
   }
 
   async gameStart() {
-    const marked = this.page.getByRole('button').and(this.page.locator('[data-nova-start]:visible'));
+    const marked = this.page.locator('[data-nova-start]:visible');
     if (await marked.count() === 1) {
       const label = await marked.evaluate(el => el.getAttribute('aria-label') || el.innerText || el.value || '',
                                           undefined, { timeout: 500 }).catch(() => '');
@@ -424,31 +428,62 @@ class Session {
     return !label || DANGER_RX.test(label) ? null : buttons.first();
   }
 
-  async enterGameplay() {
+  async nativeStart(start) {
+    const blocker = await this.blocker(start);
+    if (blocker) return {status:'failed',cause:'product',reason:`Start is covered by ${blocker}`};
+    const point = await start.evaluate(el => {
+      const r=el.getBoundingClientRect(), x=r.x+r.width/2, y=r.y+r.height/2, hit=document.elementFromPoint(x,y);
+      return !el.disabled && r.width>0 && r.height>0 && hit && el.contains(hit) ? {x,y} : null;
+    }, undefined, {timeout:500}).catch(() => null);
+    if (!point) return {status:'unavailable',cause:'verifier',reason:'no unobstructed native input target'};
+    try {
+      if (this.vp.mobile) await this.page.touchscreen.tap(point.x,point.y);
+      else await this.page.mouse.click(point.x,point.y);
+      return {status:'activated',strategy:'hit-tested pointer'};
+    } catch { return {status:'unavailable',cause:'verifier',reason:'native pointer alternative was unavailable'}; }
+  }
+
+  async enterGameplay(nativeOnly = false) {
     const ready = async () => {
       const w = await this.workspace();
       const state = await this.gameState();
       return w?.tag === 'canvas' && w.unoccluded >= 0.2 && (!state || state === 'gameplay');
     };
     if (await this.gameState() === 'gameplay' && await ready()) return { status: 'passed' };
-    const start = await this.gameStart();
+    let start = await this.gameStart();
+    if (!start && !await ready() && (await this.gameState() === 'loading' || this.opts.godot4_web)) {
+      // Wait for the application's own loading transition rather than repeatedly reloading the verifier.
+      await this.page.waitForFunction(() => [...document.querySelectorAll('[data-nova-start]')].some(el => {
+        const r = el.getBoundingClientRect(), s = getComputedStyle(el);
+        return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && !el.disabled;
+      }), null, {polling:'mutation',timeout:4000}).catch(() => {});
+      start = await this.gameStart();
+    }
+    let strategy = 'locator';
     if (start) {
       try {
-        if (this.vp.mobile) await start.tap({ timeout: 2500 });
+        if (nativeOnly) {
+          const native = await this.nativeStart(start);
+          if (native.status !== 'activated') return native;
+          strategy = native.strategy;
+        } else if (this.vp.mobile) await start.tap({ timeout: 2500 });
         else await start.click({ timeout: 2500 });
       } catch (e) {
-        const blocker = await this.blocker(start);
-        return blocker ? { status: 'failed', reason: `Start is covered by ${blocker}` }
-          : { status: 'unavailable', reason: short(e.message, 180) };
+        // A low-rAF page can starve locator actionability while native input works. One independent, hit-tested
+        // pointer action in the SAME page; never DOM click(), forced activation, or a fabricated state change.
+        const native = await this.nativeStart(start);
+        if (native.status !== 'activated') return native;
+        strategy = native.strategy;
       }
     } else if (await ready()) return { status: 'passed' };
-    else if (!await this.gameState()) return { status: 'unavailable', reason: 'no unique Start or Play control was found' };
+    else return { status: 'unavailable', cause:'verifier', reason: 'no unique Start or Play control was found' };
     for (let i = 0; i < 10; i++) {
-      if (await ready()) return { status: 'passed' };
+      if (await ready()) return { status: 'passed', strategy };
       await this.page.waitForTimeout(250);
     }
     if (await this.gameState() === 'loading') return { status: 'unavailable', reason: 'still loading after the gameplay probe' };
-    return start ? { status: 'failed', reason: 'Start did not expose a playable canvas' }
+    return start ? { status: nativeOnly ? 'unavailable' : 'failed', cause:nativeOnly ? 'environment' : 'product',
+                      reason: 'Start did not expose a playable canvas within the observed probe' }
       : { status: 'unavailable', reason: 'gameplay state did not become visible' };
   }
 
@@ -962,17 +997,19 @@ class Session {
     for (const selector of ['[data-nova-input="move"]', '[data-nova-look]', '[data-nova-input="action"]']) {
       const el = this.page.locator(selector + ':visible').first();
       if (selector.includes('action') && await el.count() && await el.isDisabled())
-        return { status: 'missing', reason: 'choose an available gameplay action for the simultaneous-input scenario; this action is disabled in the current state' };
+        return { status: 'unavailable', cause:'scenario', reason: 'choose an available gameplay action for the simultaneous-input scenario; this action is disabled in the current state' };
       const box = await el.count() ? await el.boundingBox() : null;
-      if (!box) return { status: 'missing', reason: 'mark move, look and action touch targets to measure simultaneous gameplay input' };
+      if (!box) return await this.page.locator(selector).count()
+        ? {status:'failed',cause:'product',reason:'a declared gameplay touch control is hidden in this gameplay viewport'}
+        : {status:'unavailable',cause:'verifier',reason:'no touch target contract for measuring simultaneous gameplay input'};
       zones.push({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
     }
     if (!before || [before.x, before.z, before.yaw, before.action].some(x => !Number.isFinite(x)))
-      return { status: 'missing', reason: 'novaProbe needs x, z, yaw and action to measure touch outcomes' };
+      return { status: 'unavailable', cause:'verifier', reason: 'novaProbe needs x, z, yaw and action to measure touch outcomes' };
     const hasBasis = (p) => p && [p.forwardX, p.forwardZ, p.rightX, p.rightZ].every(Number.isFinite)
       && Math.hypot(p.forwardX, p.forwardZ) >= 0.01 && Math.hypot(p.rightX, p.rightZ) >= 0.01;
     if (!hasBasis(before))
-      return { status: 'missing', reason: 'novaProbe needs the rendered view forward and right vectors to verify joystick direction' };
+      return { status: 'unavailable', cause:'verifier', reason: 'novaProbe needs the rendered view forward and right vectors to verify joystick direction' };
     let cdp;
     try {
       cdp = await this.ctx.newCDPSession(this.page);
@@ -1181,6 +1218,16 @@ async function basics(s, first) {
 }
 
 // Measure the existing rendered viewport without a second browser, and never during screenshot processing.
+function frameLimited(p) {
+  return Boolean(p && (p.p50_ms >= 500 || (p.sparse && (p.frames < 2 || p.p95_ms >= 500))));
+}
+
+function validationStates(value) {
+  if (!value || typeof value !== 'object') return [];
+  return Object.entries(value).flatMap(([key, child]) => key === 'status' && typeof child === 'string'
+    ? [child] : validationStates(child));
+}
+
 async function framePacing(page, sampleMs = 750) {
   return page.evaluate(sampleMs => new Promise(resolve => {
     const frames = [];
@@ -1199,7 +1246,8 @@ async function framePacing(page, sampleMs = 750) {
 
       const sorted = frames.slice().sort((a, b) => a - b);
       const q = p => sorted.length ? Math.round(sorted[Math.ceil(sorted.length * p) - 1] * 10) / 10 : null;
-      resolve({ sample_ms: sampleMs, elapsed_ms: Math.round(performance.now()-started), sparse: frames.length < 5, frames: frames.length, p50_ms: q(0.5), p95_ms: q(0.95),
+      resolve({ sample_ms: sampleMs, elapsed_ms: Math.round(performance.now()-started), sparse: frames.length < 5, frames: frames.length,
+                max_ms: sorted.length ? sorted[sorted.length-1] : null, p50_ms: q(0.5), p95_ms: q(0.95),
                 over_50_ms: frames.filter(x => x > 50).length,
                 script_ms: observer ? Math.round(longFrames.reduce((total, entry) =>
                   total + (entry.scripts || []).reduce((ms, script) => ms + script.duration, 0), 0)) : null });
@@ -1258,7 +1306,7 @@ async function axe(s) {
   } catch (e) { s.out.axe_error = String(e.message || e).slice(0, 200); }
 }
 
-(async () => {
+if (require.main === module) (async () => {
   const opts = JSON.parse(process.argv[2] || '{}');
   const result = { ok: false, viewports: [], emulated: true };
   let browser;
@@ -1311,10 +1359,16 @@ async function axe(s) {
       if ((i === 0 || vp.name === 'mobile') &&
           await s.page.evaluate(() => Boolean(document.querySelector('canvas'))).catch(() => false)) {
         s.out.performance = await framePacing(s.page);
-        if ((s.out.performance?.frames >= 2 && s.out.performance.p50_ms >= 500) ||
-            (s.out.performance?.frames < 2 && s.out.performance.elapsed_ms >= 2000)) {
+        const perf = s.out.performance;
+        if (frameLimited(perf)) {
           result.performance_limited = true;
-          result.error = 'Workload frame interval >=500 ms. Interactive verification unavailable; compare preflight, resource limits and a reduced scene before retrying.';
+          result.error = 'Sandbox frame pacing limits interaction coverage. Preserve production graphics; report unmeasured checks and use independent project/native tests.';
+          s.game = await s.detectGame();
+          if (s.game) {
+            result.profile = 'game';
+            s.out.gameplay = await s.enterGameplay(true);
+            s.out.alternative = {strategy:'native pointer smoke',scope:'entry only; full interaction and visual QA remain unverified'};
+          }
           result.viewports.push(s.out);
           await s.close();
           break;
@@ -1350,6 +1404,10 @@ async function axe(s) {
           await basics(s, i === 0);
           result.viewports.push(s.out);
           await s.close();
+          if (s.out.gameplay.status === 'unavailable') {
+            result.limited = true;
+            break;  // the unavailable prerequisite invalidates downstream checks; don't repeat six equivalent probes
+          }
           continue;
         }
       }
@@ -1374,7 +1432,7 @@ async function axe(s) {
       if ((s.out.performance?.frames >= 2 && s.out.performance.p50_ms >= 500) ||
             (s.out.performance?.frames < 2 && s.out.performance.elapsed_ms >= 2000)) {
         result.performance_limited = true;
-        result.error = 'Workload frame interval >=500 ms. Interactive verification unavailable; compare preflight, resource limits and a reduced scene before retrying.';
+        result.error = 'Sandbox frame pacing limits interaction coverage. Preserve production graphics; report unmeasured checks and use independent project/native tests.';
         s.out.ms = timing;
         result.viewports.push(s.out);
         await s.close();
@@ -1482,11 +1540,23 @@ async function axe(s) {
         await wk.close().catch(() => {});
       }
     }
-    result.ok = !result.performance_limited;
+    result.execution_ok = true;
+    result.coverage = {requested: vps.map(v=>v.name), measured: result.viewports.map(v=>v.name)};
+    const entries = result.viewports.map(v=>v.gameplay).filter(Boolean);
+    const states = validationStates(result.viewports);
+    const defect = states.includes('failed') || result.viewports.some(v=>
+      (v.page_errors || []).length || v.load_error || v.status >= 400 || (v.controls?.dead || []).length ||
+      (v.inventory || []).some(i=>i.ok === false && !i.unavailable));
+    result.validation = {status: defect ? 'failed' : result.performance_limited || result.limited ||
+      entries.some(g=>g.status!=='passed') || states.includes('unavailable') || states.includes('missing') ? 'unavailable' : 'passed'};
+    result.ok = result.validation.status === 'passed';
   } catch (e) {
     result.error = String(e && e.message || e).split('\n')[0].slice(0, 500);
   } finally {
     if (browser) await browser.close().catch(() => {});
   }
   process.stdout.write(JSON.stringify(result));
+  process.exitCode = result.validation?.status === 'failed' ? 1 : result.ok ? 0 : 2;
 })();
+
+module.exports = { frameLimited, validationStates };

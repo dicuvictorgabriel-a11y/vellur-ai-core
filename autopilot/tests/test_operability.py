@@ -65,7 +65,7 @@ def run_check(rn, tmp_path: Path, name: str, op: dict, controls=None, html=None)
     finally:
         srv.shutdown()
     data = json.loads(r.stdout or b"{}")
-    assert data.get("ok"), (name, data.get("error"), r.stderr[-800:])
+    assert data.get("execution_ok", data.get("ok")), (name, data.get("error"), r.stderr[-800:])
     data.update(ran=True, matrix=[v["name"] for v in opts["viewports"]])
     if note:
         data["inventory_note"] = note

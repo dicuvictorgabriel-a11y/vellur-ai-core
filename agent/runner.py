@@ -18,6 +18,7 @@ import json
 import mimetypes
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -553,7 +554,7 @@ def clip(v):
 def save_state(t):
     keep = {k: t[k] for k in ("state", "started", "ended", "exit", "changed", "error", "session", "run")}
     keep["meta"] = {k: v for k, v in t["meta"].items() if k != "proxy_token"}
-    for key in ("critic_feedback", "critic_consumed"):
+    for key in ("critic_feedback", "critic_consumed", "execution"):
         if key in t:
             keep[key] = t[key]
     keep["checks"] = t.get("checks") or []              # the check ledger survives a workspace restart
@@ -648,14 +649,39 @@ def note_check(t, ev):
     state = part.get("state") or {}
     if state.get("status") not in ("completed", "error"):
         return
+    execution = t.setdefault("execution", {})
+    execution["tool_calls"] = execution.get("tool_calls", 0) + 1
+    timing = state.get("time") or {}
+    ms = max(0, (timing.get("end") or 0) - (timing.get("start") or 0))
+    execution["tool_ms"] = execution.get("tool_ms", 0) + ms
     led = t.setdefault("checks", [])
     if part.get("tool") in EDIT_TOOLS:
+        execution["edits_since_new_evidence"] = execution.get("edits_since_new_evidence", 0) + 1
         for c in led:
             c["stale"] = True
     elif part.get("tool") == "bash":
         cmd = str((state.get("input") or {}).get("command") or "")
+        execution["shell_calls"] = execution.get("shell_calls", 0) + 1
         diagnostic = bool(re.search(r"(?:/tmp/|\$TMPDIR/)[^\s]*?(?:diag|perf|click|shot|touch)[^\s]*\.(?:[cm]?js|py)\b", cmd))
-        if not CHECK_RE.search(cmd) and not diagnostic:
+        # Inspect task-local custom script content, not just filenames. Equivalent probes get the same family even
+        # when each attempt invents a different temporary name. Never execute a diagnostic to classify it.
+        script_text = cmd
+        for value in re.findall(r"(?:/[^\s'\"]+|\$TMPDIR/[^\s'\"]+)\.(?:[cm]?js|py|sh)\b", cmd)[:3]:
+            path = os.path.realpath(value.replace("$TMPDIR", task_tmp(t)))
+            if _inside(task_tmp(t), path):
+                with contextlib.suppress(OSError):
+                    with open(path) as f:
+                        script_text += "\n" + f.read(65536)
+        diagnostic = diagnostic or bool(re.search(r"playwright|puppeteer", script_text, re.I) and re.search(
+            r"requestAnimationFrame|performance\.|getBoundingClientRect|fps|nova-browser-check", script_text, re.I))
+        godot_test = bool(re.search(r"godot.*(?:res://tests/|--check-only)", cmd))
+        if not CHECK_RE.search(cmd) and not diagnostic and not godot_test:
+            # Repeated shell output is a signal only, not proof the commands were side-effect-free or optional.
+            text = str(state.get("output") or "")[-1200:]
+            signature = hashlib.sha256((cmd + text).encode()).hexdigest()[:20]
+            recent = execution.setdefault("recent_shell", [])
+            execution["repeated_shell_outputs"] = execution.get("repeated_shell_outputs", 0) + int(signature in recent)
+            execution["recent_shell"] = [*recent, signature][-16:]
             return
         meta = state.get("metadata") or {}
         out = state.get("output") if isinstance(state.get("output"), str) else ""
@@ -665,9 +691,19 @@ def note_check(t, ev):
             if c.get("revision") and c["revision"] != revision:
                 c["stale"] = True  # includes edits performed by shell, not only native edit tools
         family = ("godot-export" if re.search(r"nova-godot4 preview|--export-(?:release|debug)", cmd) else
+                  "check:godot-project-tests" if godot_test else
                   "browser-diagnostic" if diagnostic or re.search(r"playwright|nova-browser-check", cmd) else
                   "check:" + " ".join(cmd.split())[:160])
         previous = [c for c in led if c.get("family") == family and c.get("revision") == revision]
+        outcome = hashlib.sha256(json.dumps([family, code, masked, out[-1200:]]).encode()).hexdigest()[:20]
+        outcomes = execution.setdefault("recent_evidence", [])
+        if outcome not in outcomes:
+            execution["edits_since_new_evidence"] = 0
+        else:
+            execution["unchanged_evidence_checks"] = execution.get("unchanged_evidence_checks", 0) + 1
+        execution["recent_evidence"] = [*outcomes, outcome][-16:]
+        execution["equivalent_checks"] = execution.get("equivalent_checks", 0) + bool(previous)
+        execution["verification_ms"] = execution.get("verification_ms", 0) + ms
         # A repeated identical failure is not progress even when each attempted fix changed source files.
         normalized = re.sub(r"\d+(?:\.\d+)?|(?:/[^\s:]+)+", "#", out[-1200:])
         failure = hashlib.sha256(normalized.encode()).hexdigest()[:20] if code not in (0, None) and not masked else ""
@@ -1868,6 +1904,10 @@ def visual_revision(t):
 def browser_fingerprint(repo, spec):
     """Web files + the declared controls (.nova/ is outside the workspace hash) + the operability profile asked for."""
     h = hashlib.sha256(fingerprint(repo, WEB_EXTS).encode())
+    for ext in (".html", ".js", ".wasm", ".pck"):
+        with contextlib.suppress(OSError):
+            st = os.stat(os.path.join(repo, ".nova", "godot-web", "index" + ext))
+            h.update(json.dumps([ext, st.st_mtime_ns, st.st_size]).encode())
     h.update(json.dumps(spec.get("operability") or {}, sort_keys=True).encode())
     if spec.get("landmarks"):
         h.update(json.dumps(spec["landmarks"], sort_keys=True).encode())
@@ -1971,8 +2011,12 @@ def _run_check(cmd, repo, env, timeout):
     t0 = time.time()
     try:
         r = _run_group(cmd, timeout, cwd=repo, env=env, stdin=subprocess.DEVNULL, capture_output=True)
-        return {"command": " ".join(cmd)[:300], "exit": r.returncode, "seconds": round(time.time() - t0, 1),
-                "output": (r.stdout + r.stderr).decode(errors="replace")[-1500:]}
+        output = (r.stdout + r.stderr).decode(errors="replace")
+        result = {"command": " ".join(cmd)[:300], "exit": r.returncode, "seconds": round(time.time() - t0, 1),
+                  "output": output[-1500:]}
+        if "godot" in os.path.basename(str(cmd[0])):
+            result["diagnostics"] = re.findall(r"^(?:SCRIPT ERROR|ERROR|WARNING):.*$", output, re.M)[:20]
+        return result
     except subprocess.TimeoutExpired:
         return {"command": " ".join(cmd)[:300], "exit": None, "seconds": timeout, "output": f"timed out after {timeout}s"}
     except OSError as e:
@@ -2019,8 +2063,7 @@ def test_facts(repo, env):
                  else ["res://tests/run.tscn"])
         result = _run_check(["nova-godot4", "--headless", "--path", repo, *entry],
                             repo, env, VERIFY_TIMEOUT["tests"])
-        if result["exit"] == 0 and re.search(r"(?:SCRIPT ERROR|^ERROR):", result["output"], re.M):
-            result["exit"] = 1
+        result = godot_result(result)
         return {"kind": "godot4", "ran": True, **result}
     pytests = [n for n in workspace_files(repo, (".py",)) if re.search(r"(^|/)(test_[^/]*|[^/]*_test)\.py$", n)]
     if pytests:
@@ -2029,6 +2072,20 @@ def test_facts(repo, env):
         return {"kind": "pytest", "ran": True, **_run_check(["python3", "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider"],
                                                             repo, env, VERIFY_TIMEOUT["tests"])}
     return {"kind": "", "ran": False, "reason": "the project declares no tests"}
+
+
+def godot_result(result):
+    """Godot may report cleanup diagnostics after a successful test. Preserve them without inventing a test failure."""
+    diagnostics = list(dict.fromkeys([*result.get("diagnostics", []),
+        *re.findall(r"^(?:SCRIPT ERROR|ERROR|WARNING):.*$", result.get("output", ""), re.M)]))
+    errors = [line for line in diagnostics if line.startswith(("ERROR:", "SCRIPT ERROR:"))]
+    cleanup = [line for line in errors if re.fullmatch(
+        r"ERROR: \d+ resources still in use at exit(?: \(run with --verbose for details\))?\.", line)]
+    result["warnings"] = [*cleanup, *[line for line in diagnostics if line.startswith("WARNING:")]]
+    result["product_errors"] = [line for line in errors if line not in cleanup]
+    if result.get("exit") == 0 and result["product_errors"]:
+        result["exit"] = 1
+    return result
 
 
 # Representative layouts (docs/intelligence/OPERABILITY.md). Baseline for ordinary pages; the full matrix only for
@@ -2130,14 +2187,114 @@ def browser_resources():
     return facts
 
 
+def record_verification_limit(t, facts):
+    """Existing evidence channel, with a deterministic route away from NOVA-internal debugging."""
+    home = os.path.join(t["dir"], "home")
+    os.makedirs(home, exist_ok=True)
+    note = {"revision": visual_revision(t), "classification": facts.get("classification", "verification_unavailable"),
+            "evidence_key": facts.get("evidence_key"),
+            "acceptance": "unverified", "reason": str(facts.get("reason", ""))[:400],
+            "alternative": "Use the existing project-test and native-scene results. Unmeasured browser requirements remain unverified.",
+            "scope": "Verifier availability only; this does not waive independent product failures or owner requirements.",
+            "source_mutated": False}
+    with tempfile.NamedTemporaryFile(mode="w", dir=home, delete=False) as f:
+        json.dump(note, f)
+    os.replace(f.name, os.path.join(home, "verification-alternative.json"))
+    return facts
+
+
+def execution_route(t, tool, args):
+    """Reroute only readonly inspection of installed NOVA internals during a product verifier outage.
+    Product files, arbitrary programs, owner-requested infrastructure work and genuine product fixes are untouched.
+    """
+    if (t.get("meta", {}).get("verification_policy") or {}).get("infrastructure"):
+        return {"action": "continue"}
+    if tool in EDIT_TOOLS:
+        file = str(args.get("filePath", ""))
+        candidate, old = str(args.get("newString", args.get("content", ""))), str(args.get("oldString", ""))
+        # WebKit is an engine family, not evidence of software rendering. Block this known causal error, not
+        # legitimate quality tiers, artistic changes or optimizations backed by real-device measurements.
+        if (file.endswith((".gd", ".js", ".ts", ".html", ".tsx")) and "/tests/" not in file
+                and unsafe_renderer_classifier(candidate) and not unsafe_renderer_classifier(old)):
+            return {"action": "reject", "reason": "WebKit/Safari is not a software renderer. This classifier would also reduce quality on hardware-accelerated Apple devices. Use actual renderer/capability evidence or an explicit test-only quality setting."}
+        return {"action": "continue"}
+    note_path = os.path.join(t["dir"], "home", "verification-alternative.json")
+    try:
+        note = json.load(open(note_path))
+    except (OSError, ValueError):
+        return {"action": "continue"}
+    internal = r"/usr/local/bin/(?:nova-browser-check|nova-godot4|vellur-runner\.py)\b"
+    request = str(args.get("filePath", "")) if tool == "read" else str(args.get("command", ""))
+    if not re.search(internal, request):
+        return {"action": "continue"}
+    if tool == "bash":
+        # No shell rewriting of arbitrary programs or commands with writes, substitutions or control flow.
+        clean = request.replace("2>/dev/null", "")
+        if re.search(r"[<>`]|\$\(|--pre\b|--in-place\b|\bsed\s+-[^\s]*i", clean):
+            return {"action": "continue"}
+        try:
+            pieces = re.split(r"&&|\|\||[;|\n]", clean)
+            for piece in pieces:
+                if not piece.strip():
+                    continue
+                tokens = shlex.split(piece)
+                if tokens[0] not in {"cd", "cat", "sed", "grep", "rg", "head", "tail", "file", "ls"}:
+                    return {"action": "continue"}
+                if tokens[0] == "sed" and (len(tokens) < 3 or tokens[1] != "-n" or not re.fullmatch(r"\d+(?:,\d+)?p", tokens[2])):
+                    return {"action": "continue"}
+        except (ValueError, IndexError):
+            return {"action": "continue"}
+    elif tool != "read":
+        return {"action": "continue"}
+    if note.get("revision") != visual_revision(t):
+        return {"action": "continue"}
+    stats = t.setdefault("execution", {})
+    stats["infrastructure_inspections_reused"] = stats.get("infrastructure_inspections_reused", 0) + 1
+    with contextlib.suppress(Exception):
+        save_state(t)
+    return {"action": "reuse", "path": note_path}
+
+
+def unsafe_renderer_classifier(text):
+    text = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith(("//", "#", "*")))
+    return re.search(r"\b(?:is_?software|software|low_quality)\s*[:=]\s*[^;\n]{0,220}(?:webkit|safari)|"
+                     r"/[^/\n]*(?:swiftshader|llvmpipe)[^/\n]*(?:webkit|safari)[^/\n]*/", text, re.I)
+
+
+def rendering_policy_facts(repo):
+    """The same narrow check at acceptance catches writes made through custom shell programs too."""
+    files = [p for p in workspace_files(repo, (".gd", ".js", ".mjs", ".cjs", ".ts", ".html"))
+             if not any(d in p.split("/") for d in ("tests", "vendor", "third_party"))]
+    findings, incomplete = [], len(files) > 500
+    for name in files[:500]:
+        path = os.path.join(repo, name)
+        if os.path.islink(path):
+            incomplete = True
+            continue
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                text = f.read(500001)
+            if len(text) > 500000:
+                incomplete = True
+            if name.endswith(".html"):
+                text = "\n".join(re.findall(r"<script\b[^>]*>(.*?)</script>", text, re.I | re.S))
+            for line, value in enumerate(text.splitlines(), 1):
+                if not value.lstrip().startswith(("//", "#", "*")) and unsafe_renderer_classifier(value):
+                    findings.append({"file": name, "line": line, "problem": "WebKit/Safari used as software-renderer evidence"})
+        except OSError:
+            incomplete = True
+    return {"status": "failed" if findings else "warning" if incomplete else "passed", "findings": findings[:8],
+            "coverage": "partial" if incomplete else "eligible application source"}
+
+
 def browser_facts(tid, t, spec, env):
     plan = preview_plan(t)
     if plan["mode"] in ("none", "model"):
         return {"ran": False, "preview": plan["mode"], "reason": plan.get("why", "no web page")}
     exe = browser_exe()
     if not exe:
-        return {"ran": False, "preview": plan["mode"], "unavailable": True,
-                "reason": "no browser is installed in the agent image"}
+        return record_verification_limit(t, {"ran": False, "preview": plan["mode"], "unavailable": True,
+                "reason": "no browser is installed in the agent image"})
     if plan["mode"] == "command":
         why = ensure_preview(tid, t, plan, wait=60)
         if why:
@@ -2145,12 +2302,14 @@ def browser_facts(tid, t, spec, env):
                     "reason": f"the preview did not start: {why}"[:600]}
     resources = browser_resources()
     cache_path = os.path.join(t["dir"], "browser-diagnostics.json")
-    key = hashlib.sha256(json.dumps([browser_fingerprint(os.path.join(t["dir"], "repo"), spec), exe,
+    key = hashlib.sha256(json.dumps([browser_fingerprint(os.path.join(t["dir"], "repo"), spec), visual_revision(t),
+        int(t.get("run") or 1), spec.get("phase", "acceptance"), exe,
         {k: resources.get(k) for k in ("cpu.max", "memory.max", "pids.max")}], sort_keys=True).encode()).hexdigest()
     if not spec.get("force_browser"):
         with contextlib.suppress(OSError, ValueError, KeyError):
             cached = json.load(open(cache_path))
-            if cached["key"] == key and time.time() - cached["time"] < 120:
+            # Positive on-disk development evidence is never trusted as final independent acceptance.
+            if cached["key"] == key and (spec.get("phase") == "development" or not cached["facts"].get("ok")):
                 return {**cached["facts"], "diagnostic_reused": True, "seconds": 0}
     opts, inv_note = browser_opts(tid, t, spec, exe)
     shots = opts["outdir"]
@@ -2167,14 +2326,24 @@ def browser_facts(tid, t, spec, env):
     except (OSError, ValueError) as e:
         data = {"ok": False, "error": f"{type(e).__name__}: {str(e)[:300]}"}
     data["resources"] = {"before": resources, "after": browser_resources()}
-    data.update(ran=bool(data.get("ok")), preview=plan["mode"], seconds=round(time.time() - t0, 1),
+    data["evidence_key"] = key
+    # Execution completion and product evidence are different contracts. Keep useful evidence from a completed
+    # verifier even if one of its requested checks failed or was unavailable.
+    completed = bool(data.get("execution_ok", data.get("ok")))
+    unavailable = any((v.get("gameplay") or {}).get("status") == "unavailable" for v in data.get("viewports", []))
+    limited = bool(data.get("performance_limited") or data.get("limited") or unavailable or not completed or
+                   data.get("validation", {}).get("status") == "unavailable")
+    data.update(ran=completed and (not data.get("performance_limited", False) or data.get("validation", {}).get("status") == "failed"), preview=plan["mode"], seconds=round(time.time() - t0, 1),
                 matrix=[v["name"] for v in opts["viewports"]])
     if inv_note:
         data["inventory_note"] = inv_note
-    if not data.get("ok"):
+    if limited:
         data["unavailable"] = True
-        data["reason"] = data.get("error") or "the browser could not run"
-    if data.get("performance_limited"):
+        reasons = [(v.get("gameplay") or {}).get("reason", "") for v in data.get("viewports", [])]
+        data["reason"] = data.get("error") or next((r for r in reasons if r), "browser validation was unavailable")
+        data["ok"] = False
+        data["classification"] = ("software_rendering_environment" if (data.get("preflight") or {}).get("software")
+                                  else "performance_unattributed") if data.get("performance_limited") else "verification_unavailable"
         with open(cache_path + ".tmp", "w") as f:
             json.dump({"key": key, "time": time.time(), "facts": data}, f)
         os.replace(cache_path + ".tmp", cache_path)
@@ -2182,9 +2351,23 @@ def browser_facts(tid, t, spec, env):
         os.makedirs(notes, exist_ok=True)
         with open(os.path.join(notes, "browser-diagnostics.json"), "w") as f:
             json.dump({"source_fingerprint": key, "facts": data,
-                       "next": "Compare the control page, actual workload, renderer and resource deltas. "
-                               "Do not repeat unchanged clicks/reloads. Verification is incomplete. "
-                               "force_browser=true requests a fresh check."}, f)
+                       "next": "Use project tests/native scene evidence and preserve unavailable browser requirements. "
+                               "Do not alter product visuals for this environment or debug NOVA. "
+                               "Changed source, export, run, verifier or force_browser=true permits a fresh check."}, f)
+        record_verification_limit(t, data)
+    else:
+        # A forced successful recovery must not leave the old unavailable result active on the next request.
+        with contextlib.suppress(OSError, ValueError, KeyError):
+            if json.load(open(cache_path))["key"] == key:
+                os.unlink(cache_path)
+        marker = os.path.join(t["dir"], "home", "verification-alternative.json")
+        with contextlib.suppress(OSError, ValueError):
+            if json.load(open(marker)).get("evidence_key") == key:
+                os.unlink(marker)
+        if data.get("ok") and spec.get("phase") == "development":
+            with tempfile.NamedTemporaryFile(mode="w", dir=t["dir"], delete=False) as f:
+                json.dump({"key": key, "time": time.time(), "facts": data}, f)
+            os.replace(f.name, cache_path)
     # The agent may open NOVA's screenshots on a correction (vision models): copies inside the never-published .nova/.
     own = os.path.join(t["dir"], "repo", ".nova", "verify")
     with contextlib.suppress(OSError):
@@ -2304,6 +2487,8 @@ def verify_task(tid, t, spec):
     if spec.get("tests", True) and not reusable("tests", fingerprint(repo)):
         out["tests"] = test_facts(repo, env)
     godot = (spec.get("operability") or {}).get("godot4")
+    if godot or (spec.get("operability") or {}).get("three_diagnostics"):
+        out["rendering_policy"] = rendering_policy_facts(repo)
     if godot:
         candidates = [p for p in workspace_files(repo, (".godot",)) if os.path.basename(p) == "project.godot"]
         if len(candidates) != 1:
@@ -2314,15 +2499,15 @@ def verify_task(tid, t, spec):
         else:
             project = os.path.dirname(os.path.join(repo, candidates[0]))
             if godot4_project(project):
-                result = _run_check(["nova-godot4", "--headless", "--path", project, "--fixed-fps", "60", "--quit-after", "12"],
-                                    repo, env, 30)
-                bad = result["exit"] != 0 or re.search(r"(?:SCRIPT ERROR|^ERROR):", result["output"], re.M)
+                result = godot_result(_run_check(["nova-godot4", "--headless", "--path", project, "--fixed-fps", "60", "--quit-after", "12"],
+                                    repo, env, 30))
+                bad = result["exit"] != 0
                 status = "unavailable" if result["exit"] is None else "failed" if bad else "passed"
-                out["godot4"] = {"status": status, "detail": result["output"][-600:] or "Main scene ran for 12 ticks"}
+                out["godot4"] = {"status": status, "detail": result["output"][-600:] or "Main scene ran for 12 ticks",
+                                 "warnings": result["warnings"]}
             else:
                 out["godot4"] = {"status": "failed", "detail": "project.godot is not a Godot 4 project"}
-    if spec.get("browser") and (godot or spec.get("port_scripts") or spec.get("landmarks") or
-                                not reusable("browser", browser_fingerprint(repo, spec))):
+    if spec.get("browser") and not reusable("browser", browser_fingerprint(repo, spec)):
         out["browser"] = browser_facts(tid, t, spec, env)
     if spec.get("design") and not reusable("design", fingerprint(repo, DESIGN_EXTS)):
         out["design"] = design_facts(repo, env, out["changed"])
@@ -2334,7 +2519,24 @@ def verify_task(tid, t, spec):
         out["tools"] = {"rea_calls": len(calls), "rea_completed": sum(1 for c in calls if c["status"] == "completed"),
                         "evidence": bool(ev.get("evidence")), "evidence_problems": ev.get("problems", [])[:10]}
     out["seconds"] = round(time.time() - t0, 1)
+    out["verification_strategy"] = verification_strategy(out)
     return out
+
+
+def verification_strategy(facts):
+    """Independent evidence already collected; alternatives do not inherit unmeasured browser coverage."""
+    alternatives = []
+    status = lambda code: "passed" if code == 0 else "failed" if isinstance(code, int) and code > 0 else "unavailable"
+    tests = facts.get("tests") or {}
+    if tests.get("ran"):
+        alternatives.append({"check":"project tests", "status":status(tests.get("exit"))})
+    native = facts.get("godot4") or facts.get("scene_startup") or {}
+    if native:
+        alternatives.append({"check":"native scene startup", "status":native.get("status") or status(native.get("exit"))})
+    limited = bool((facts.get("browser") or {}).get("unavailable"))
+    return {"primary":"browser" if facts.get("browser") else "project checks", "limited":limited,
+            "alternatives":alternatives, "unverified_scope":"Unmeasured browser interactions, visuals and physical-device performance" if limited else "",
+            "production_visual_changes_required":False}
 
 
 XBOX_TOOL = os.environ.get("NOVA_XBOX", "nova-xbox")
@@ -2978,7 +3180,7 @@ class H(BaseHTTPRequestHandler):
                 if not t.get("session"):
                     return self.send(410, {"error": "this task has no agent session to continue"})
                 t["meta"].update({k: body[k] for k in ("prompt", "proxy_token", "proxy_url", "model", "max_minutes", "vision",
-                                                       "tools", "tool_options", "skills", "skill_addenda", "owner_terms", "owner_brief", "visual_critic") if k in body})
+                                                       "tools", "tool_options", "skills", "skill_addenda", "owner_terms", "owner_brief", "visual_critic", "verification_policy") if k in body})
                 t["meta"]["auto_screenshots"] = body.get("auto_screenshots") is True
                 t.update(state="running", started=time.time(), ended=None, exit=None, error="", cancel=False,
                          run=int(t.get("run") or 1) + 1)
@@ -3153,7 +3355,7 @@ class H(BaseHTTPRequestHandler):
                 pass
             return self.send(200, {"state": "running" if t.get("proc") else t["state"], "exit": t["exit"], "changed": t["changed"], "error": t["error"],
                                    "started": t["started"], "ended": t["ended"], "session": t.get("session", ""),
-                                   "run": t.get("run", 1), "activity": activity(t), "preview_modified": preview_modified(t),
+                                   "run": t.get("run", 1), "activity": activity(t), "execution": t.get("execution", {}), "preview_modified": preview_modified(t),
                                    "log": tail.decode(errors="replace")})
         if method == "GET" and action == "diff":
             if t["state"] in ("created", "running"):
@@ -3163,6 +3365,9 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, {"stat": stat.decode(errors="replace"), "diff": diff.decode(errors="replace")})
         if method == "GET" and action == "files":
             return self.send(200, {"files": changed_files(repo, lazy="lazy=1" in self.path.split("?", 1)[-1])})
+        if method == "POST" and action == "execution-route":
+            body = json.loads(self.body(100000))
+            return self.send(200, execution_route(t, body.get("tool"), body.get("args") or {}))
         if method == "POST" and action.startswith("critic-"):
             if action == "critic-configure":
                 body = json.loads(self.body(1000))

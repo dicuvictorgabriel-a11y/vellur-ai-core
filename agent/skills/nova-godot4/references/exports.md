@@ -38,3 +38,10 @@ report until relevant inputs change. The runner records export/diagnostic repeti
 boundary; this is a recovery signal, never a time cap or permission to skip mandatory requirements. For identical
 pass/fail changes preserve the failing output, seed, resource state and timing; investigate instead of rerunning until
 green or relaxing assertions. Keep production rendering settings intact when the sandbox uses SwiftShader.
+
+The development `verify` command uses desktop/phone plus requested rotation and touch coverage; the independent final
+gate retains the task's complete matrix. Exit 2 means unavailable coverage, not a product test failure. Read its
+`verification_strategy` for actual project/native evidence and unverified scopes. Engine cleanup warnings are reported
+separately; genuine script errors still fail. Browser-engine names such as WebKit/Safari do not establish software
+rendering. The infrastructure routes unavailable-verifier investigations separately; do not lower production art to
+make a sandbox probe pass.
