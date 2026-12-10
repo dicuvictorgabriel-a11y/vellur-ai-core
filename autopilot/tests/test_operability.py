@@ -22,7 +22,6 @@ from app import workflow as wf
 from tests.test_quality import BROWSER_CHECK, _browser_ready, make_task, rn  # noqa: F401  (fixture reused)
 from tests.test_workflow import req
 
-pytestmark = pytest.mark.xdist_group("operability")
 
 FIX = Path(__file__).resolve().parent / "fixtures" / "operability"
 DEFECTS = json.loads((FIX / "defects.json").read_text())["fixtures"]
@@ -103,6 +102,7 @@ def results(tmp_path_factory):
         return {n: f.result() for n, f in futs.items()}
 
 
+@pytest.mark.xdist_group("operability")
 @pytest.mark.parametrize("name", sorted(DEFECTS))
 def test_each_fixture_is_rejected_for_exactly_its_defect(results, name):
     v = verdict(results[name], VIEWPORT_APP)
@@ -122,6 +122,7 @@ def test_each_fixture_is_rejected_for_exactly_its_defect(results, name):
         assert all(c["status"] == "verified" for c in v["criteria"] if c["source"] == "operability"), v["criteria"]
 
 
+@pytest.mark.xdist_group("operability")
 def test_findings_name_the_broken_control_and_the_cause(results):
     det = lambda n, cid: next(c["detail"] for c in verdict(results[n], VIEWPORT_APP)["checks"] if c["id"] == cid)
     assert "Share link" in det("1-dead-button", "interaction")
@@ -133,12 +134,14 @@ def test_findings_name_the_broken_control_and_the_cause(results):
     assert "no control collapses them" in det("8-inspector-cannot-collapse", "panels")
 
 
+@pytest.mark.xdist_group("operability")
 def test_destructive_controls_are_never_pressed(results):
     v = verdict(results["10-destructive-control-is-not-pressed"], VIEWPORT_APP)
     check = next(c for c in v["checks"] if c["id"] == "interaction")
     assert check["status"] == "passed" and "not pressed (possibly destructive or external): Delete project" in check["detail"]
 
 
+@pytest.mark.xdist_group("operability")
 def test_the_good_app_really_exports_a_valid_file_and_survives_rotation(results):
     good = results["9-good"]
     desk = next(v for v in good["viewports"] if v["name"] == "desktop")
@@ -167,6 +170,7 @@ def test_the_good_app_really_exports_a_valid_file_and_survives_rotation(results)
     assert good["emulated"] is True          # reported as emulation, never as a physical device
 
 
+@pytest.mark.xdist_group("operability")
 def test_mobile_direction_fails_even_when_a_drag_reverses(results):
     right = next(v for v in results["12-inverted-horizontal"]["viewports"] if v["name"] == "mobile")
     up = next(v for v in results["13-inverted-vertical"]["viewports"] if v["name"] == "mobile")
