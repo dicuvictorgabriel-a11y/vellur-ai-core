@@ -101,3 +101,41 @@ def test_an_enabled_agent_workspace_is_rebuilt_on_every_update():
     src = open(os.path.join(ROOT, "install.sh")).read()
     assert "AGENT_ON=1" in src and "COMPOSE_PROFILES=(.*,)?agent(,|$)" in src
     assert '{ [ "$AGENT_ON" = 1 ] && [ "$DISK_NOW" -ge 3000 ]; } ||' in src
+
+
+def test_agent_update_recreates_only_idle_agent_and_preserves_image_guard(tmp_path):
+    """Simulate Compose reusing an old local image unless recreation is explicitly requested."""
+    src = open(os.path.join(ROOT, "bin", "vac")).read()
+    function = src[src.index("cmd_agent() {"):src.index("cmd_backup() {")]
+    script = '''set -euo pipefail
+need_root() { :; }
+has_profile() { return 0; }
+envval() { printf '%040d' 1; }
+setenv() { :; }
+set_profiles() { :; }
+die() { echo "$*" >&2; exit 1; }
+ok() { :; }
+warn() { :; }
+wait_agent_idle() { echo idle >> "$TRACE"; [ "${BUSY:-0}" = 0 ] || exit 9; }
+wait_healthy() { echo "healthy $1" >> "$TRACE"; }
+dc() {
+ echo "compose $*" >> "$TRACE"
+ if [ "$*" = 'up -d --no-deps --force-recreate --pull never agent' ]; then touch "$UPDATED"; fi
+}
+docker() {
+ if [ "$1" = image ]; then echo sha256:new
+ elif [ -f "$UPDATED" ]; then echo sha256:new
+ else echo sha256:old; fi
+}
+''' + function + '\ncmd_agent enable\n'
+    env = dict(os.environ, TRACE=str(tmp_path / "trace"), UPDATED=str(tmp_path / "updated"))
+    result = subprocess.run(["bash", "-c", script], env=env, text=True, capture_output=True)
+    assert result.returncode == 0, result.stderr
+    trace = (tmp_path / "trace").read_text().splitlines()
+    assert trace.index("idle") < trace.index("compose up -d --no-deps --force-recreate --pull never agent")
+    assert "compose up -d autopilot" in trace
+    assert not any("down" in line or "--volumes" in line for line in trace)
+    (tmp_path / "trace").unlink()
+    result = subprocess.run(["bash", "-c", script], env=dict(env, BUSY="1"), text=True, capture_output=True)
+    assert result.returncode == 9
+    assert not any("compose up" in line for line in (tmp_path / "trace").read_text().splitlines())

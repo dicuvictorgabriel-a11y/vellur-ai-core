@@ -544,10 +544,16 @@ cmd_agent() {
 		set_profiles +agent
 		[ "${VAC_SKIP_BUILD:-0}" = 1 ] || dc build agent
 		wait_agent_idle "${VAC_AGENT_WAIT:-2700}"
-		dc up -d agent autopilot
+		# Compose may reuse an existing container after a local image rebuild. Recreate only the idle
+		# agent explicitly, keeping its named work volume and the controller's process intact.
+		dc up -d --no-deps --force-recreate --pull never agent
+		dc up -d autopilot
 		wait_healthy vellur-ai-agent 90 || die "Agent workspace not healthy. Logs: sudo vac logs agent"
-		[ "$(docker inspect -f '{{.Image}}' vellur-ai-agent)" = "$(docker image inspect -f '{{.Id}}' vellur-ai-core/agent:local)" ] ||
-			die "Agent workspace is not running the newly built image."
+		local running_image built_image
+		running_image=$(docker inspect -f '{{.Image}}' vellur-ai-agent)
+		built_image=$(docker image inspect -f '{{.Id}}' vellur-ai-core/agent:local)
+		[ "$running_image" = "$built_image" ] ||
+			die "Agent workspace image mismatch: running=$running_image built=$built_image"
 		wait_healthy vellur-ai-autopilot 90 || warn "Autopilot not healthy yet"
 		ok "Agent workspace is on (isolated container; tasks start from the workspace → Agent)." ;;
 	disable)
@@ -603,7 +609,7 @@ wait_agent_idle() {   # $1 = seconds. Recreating the agent container kills a run
 	for ((i = 0; i < $1; i += 15)); do
 		busy=$(docker exec vellur-ai-agent python3 -c 'import json,os,urllib.request
 r = urllib.request.Request("http://127.0.0.1:7070/healthz", headers={"x-runner-secret": os.environ.get("AGENT_RUNNER_SECRET", "")})
-print(1 if json.load(urllib.request.urlopen(r, timeout=5)).get("busy") else 0)' 2>/dev/null) || return 0
+print(1 if json.load(urllib.request.urlopen(r, timeout=5)).get("busy") else 0)' 2>/dev/null) || die "Cannot confirm the agent is idle. The workspace was not restarted."
 		[ "$busy" = 1 ] || return 0
 		[ "$i" -eq 0 ] && echo "An agent task is running: waiting for it to finish before restarting the agent workspace (up to $(($1 / 60)) min)…"
 		sleep 15
