@@ -108,13 +108,13 @@ def task_env(t, tid):
     env.update({"HOME": home, "TMPDIR": tmp, "TMP": tmp, "TEMP": tmp,
                 "XDG_CONFIG_HOME": os.path.join(home, ".config"),
                 "XDG_DATA_HOME": os.path.join(home, ".local/share"), "XDG_CACHE_HOME": os.path.join(home, ".cache"),
-                "OPENCODE_CONFIG": os.path.join(home, "opencode.json"), "CI": "1", "TERM": "dumb", "NO_COLOR": "1",
+                "OPENCODE_CONFIG": os.path.join(home, "opencode.json"), "OPENCODE_DISABLE_MODELS_FETCH": "1", "CI": "1", "TERM": "dumb", "NO_COLOR": "1",
                 "VELLUR_SHOTS": os.path.join(d, "shots"),
                 "VELLUR_PREVIEW_URL": f"http://127.0.0.1:{os.environ.get('AGENT_PORT', '7070')}/tasks/{tid}/preview/",
                 "VELLUR_IMAGE_URL": os.environ.get("VELLUR_IMAGE_URL",
                                                    "http://autopilot:8080/autopilot/api/agent/images"),
                 "VELLUR_RUNNER_SECRET": os.environ.get("AGENT_RUNNER_SECRET", ""),
-                "VELLUR_TASK_ID": str(tid),
+                "VELLUR_TASK_ID": str(tid), "AGENT_PORT": os.environ.get("AGENT_PORT", "7070"),
                 # playwright-cli (the agent's browser tool): the image's headless shell, no Chromium sandbox (like
                 # vellur-screenshot: the container is the sandbox), one session per task, no update checks.
                 "PLAYWRIGHT_CLI_SESSION": f"task{int(tid)}", "PLAYWRIGHT_MCP_SANDBOX": "false",
@@ -477,6 +477,15 @@ def opencode_config(meta, t=None):
             f.write(f"After compaction or a revision consult the owner's exact brief and typed requirements in {brief}. "
                     "Prove required source and assets before polishing.")
         cfg["instructions"] = [reminder]
+    if t:
+        folder = os.path.join(t["dir"], "home")
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "critic-enabled.json"), "w") as f:
+            json.dump(bool(meta.get("visual_critic")), f)
+        plugin = os.path.join(os.environ.get("NOVA_SHARE", "/usr/local/share/nova"), "tools", "critic-lifecycle.mjs")
+        if os.path.isfile(plugin):
+            from pathlib import Path
+            cfg["plugin"] = [Path(plugin).resolve().as_uri()]
     skills = task_skills_dir(meta, t)
     if skills:
         cfg["skills"] = {"paths": [skills]}     # native OpenCode skills: only name + description until used
@@ -544,11 +553,13 @@ def clip(v):
 def save_state(t):
     keep = {k: t[k] for k in ("state", "started", "ended", "exit", "changed", "error", "session", "run")}
     keep["meta"] = {k: v for k, v in t["meta"].items() if k != "proxy_token"}
+    for key in ("critic_feedback", "critic_consumed"):
+        if key in t:
+            keep[key] = t[key]
     keep["checks"] = t.get("checks") or []              # the check ledger survives a workspace restart
-    tmp = os.path.join(t["dir"], "state.json.tmp")
-    with open(tmp, "w") as f:
+    with tempfile.NamedTemporaryFile(mode="w", dir=t["dir"], delete=False) as f:
         json.dump(keep, f)
-    os.replace(tmp, os.path.join(t["dir"], "state.json"))
+    os.replace(f.name, os.path.join(t["dir"], "state.json"))
 
 
 def load_state():
@@ -610,7 +621,7 @@ def pump(t, stream, path):
 CHECK_RE = re.compile(r"\b(pytest|unittest|jest|vitest|mocha|playwright|cypress|tsc|eslint|ruff|mypy|flake8|go test|cargo test|"
                       r"npm (run )?(test|check|lint|build|typecheck)|pnpm (run )?(test|check|lint|build)|yarn (test|check|lint|build)|"
                       r"make (test|check)|(ba)?sh \S*tests?\.sh|\S*run[_-]?tests?\S*|node --check|python3? -m (pytest|unittest|py_compile)|"
-                      r"nova-xbox (test|build|playtest|web)|nova-unity check|nova-webcheck)\b")
+                      r"nova-xbox (test|build|playtest|web)|nova-unity check|nova-webcheck|nova-browser-check|nova-godot4|godot[^\s]*.*--export)\b")
 EDIT_TOOLS = ("edit", "write", "patch", "multiedit", "apply_patch")
 EXIT_ECHO_RE = re.compile(r"\b[A-Z][A-Z0-9_]*EXIT(?:_?CODE)?\s*[=:]\s*(-?\d+)\b")
 
@@ -643,17 +654,54 @@ def note_check(t, ev):
             c["stale"] = True
     elif part.get("tool") == "bash":
         cmd = str((state.get("input") or {}).get("command") or "")
-        if not CHECK_RE.search(cmd):
+        diagnostic = bool(re.search(r"(?:/tmp/|\$TMPDIR/)[^\s]*?(?:diag|perf|click|shot|touch)[^\s]*\.(?:[cm]?js|py)\b", cmd))
+        if not CHECK_RE.search(cmd) and not diagnostic:
             return
         meta = state.get("metadata") or {}
         out = state.get("output") if isinstance(state.get("output"), str) else ""
         code, masked = check_exit(cmd, meta.get("exit") if isinstance(meta.get("exit"), int) else None, out)
+        revision = fingerprint(os.path.join(t["dir"], "repo"))
+        for c in led:
+            if c.get("revision") and c["revision"] != revision:
+                c["stale"] = True  # includes edits performed by shell, not only native edit tools
+        family = ("godot-export" if re.search(r"nova-godot4 preview|--export-(?:release|debug)", cmd) else
+                  "browser-diagnostic" if diagnostic or re.search(r"playwright|nova-browser-check", cmd) else
+                  "check:" + " ".join(cmd.split())[:160])
+        previous = [c for c in led if c.get("family") == family and c.get("revision") == revision]
+        # A repeated identical failure is not progress even when each attempted fix changed source files.
+        normalized = re.sub(r"\d+(?:\.\d+)?|(?:/[^\s:]+)+", "#", out[-1200:])
+        failure = hashlib.sha256(normalized.encode()).hexdigest()[:20] if code not in (0, None) and not masked else ""
+        stalled = bool(failure) and sum(c.get("family") == family and c.get("failure") == failure for c in led[-8:]) >= 2
+        key = hashlib.sha256(json.dumps([family, revision, code, masked]).encode()).hexdigest()[:20]
+        unstable = family.startswith("check:") and code is not None and not masked and any(
+            c.get("exit") is not None and not c.get("masked") and (c["exit"] == 0) != (code == 0) for c in previous)
         led.append({"at": time.strftime("%H:%M:%S"), "run": t.get("run"), "command": " ".join(cmd.split())[:240],
-                    "exit": code, "masked": masked, "stale": False})
+                    "exit": code, "masked": masked, "stale": False, "revision": revision, "family": family,
+                    "failure": failure, "unstable": unstable or any(c.get("unstable") for c in previous)})
         del led[:-40]
+        if unstable or stalled or len(previous) >= 2:
+            # Advisory recovery at the next normal model request. Never terminates work or marks a requirement passed.
+            message = ("The same check changed pass/fail without a source change. Preserve the failure; isolate seed, timing, "
+                       "resource or shared-state causes. A later pass is not proof of repair; do not weaken assertions."
+                       if unstable else
+                       "The same failure persisted across three attempts. Preserve its evidence, isolate the cause and change "
+                       "the experiment rather than retrying. Do not weaken assertions. Continue toward the owner requirement "
+                       "or report the blocker; this signal does not stop complex work."
+                       if stalled else
+                       "Repeated " + family + " on unchanged source. Read .nova/checks.md and .nova/browser-diagnostics.json. "
+                       "Reuse valid evidence. Continue only with a specific unresolved requirement or a new discriminating hypothesis. "
+                       "If mandatory requirements have current evidence, deliver; otherwise report the precise blocker. "
+                       "Do not reduce production quality to fit software rendering.")
+            folder = os.path.join(t["dir"], "home")
+            os.makedirs(folder, exist_ok=True)
+            with tempfile.NamedTemporaryFile(mode="w", dir=folder, delete=False) as f:
+                json.dump({"id": key, "message": message}, f)
+            os.replace(f.name, os.path.join(folder, "execution-feedback.json"))
     else:
         return
     write_ledger(t)
+    with contextlib.suppress(Exception):
+        save_state(t)
 
 
 def write_ledger(t):
@@ -666,6 +714,8 @@ def write_ledger(t):
         res = ("exit hidden" if c["masked"] else "passed" if c["exit"] == 0 else
                "unknown" if c["exit"] is None else f"FAILED (exit {c['exit']})")
         rows.append(f"| {c['at']} | {res} | {'stale' if c['stale'] else 'still valid'} | `{c['command'].replace('|', '¦')}` |")
+        if c.get("unstable"):
+            rows.append("Unstable result on unchanged inputs: investigate nondeterminism; a later pass does not resolve it.")
     d = os.path.join(t["dir"], "repo", ".nova")
     os.makedirs(d, exist_ok=True)
     with open(os.path.join(d, "checks.md"), "w") as f:
@@ -1146,7 +1196,7 @@ def model_files(t, refresh=False):
     return out
 
 
-def preview_plan(t):
+def preview_plan(t, discover_models=True):
     """How this task's project can be shown: {"mode": "static", "root"} | {"mode": "command", ...} | {"mode": "none", "why"}."""
     repo = os.path.join(t["dir"], "repo")
     cfg_path = os.path.join(repo, ".vellur", "preview.json")
@@ -1168,7 +1218,7 @@ def preview_plan(t):
     for sub in STATIC_ROOTS:
         if os.path.isfile(os.path.join(repo, sub, "index.html")):
             return {"mode": "static", "root": sub}
-    models = [m for m in model_files(t) if m.get("previewable")]
+    models = [m for m in model_files(t) if m.get("previewable")] if discover_models else []
     if models:
         return {"mode": "model", "root": ".", "why": "3D models only (no web page)", "models": models[:20]}
     return {"mode": "none", "why": "no index.html was found and the project has no .vellur/preview.json yet"}
@@ -1534,7 +1584,8 @@ def proxy_app(handler, tid, method, rel, body):
 def preview_info(tid, t):
     plan = preview_plan(t)
     info = {"mode": plan["mode"], "why": plan.get("why", ""), "root": plan.get("root", ""), "command": plan.get("command", ""),
-            "running": False, "log": "", "models": [], "model": "", "blender": bool(blender_bin())}
+            "running": False, "log": "", "models": [], "model": "", "blender": bool(blender_bin()),
+            "modified": preview_modified(t, plan)}
     if plan["mode"] == "command":
         p = preview["proc"]
         info["running"] = bool(preview["key"] == plan["key"] and p and p.poll() is None and port_open(PREVIEW_PORT))
@@ -1543,6 +1594,39 @@ def preview_info(tid, t):
     info["models"] = models[:60]
     info["model"] = next((m["path"] for m in models if m.get("previewable")), "")
     return info
+
+
+def preview_modified(t, plan=None):
+    """Filesystem changes in the served tree, shared with the existing task-status poll. No extra watcher/poller."""
+    cached = t.get("preview_stamp") or {}
+    if time.monotonic() - cached.get("checked", 0) < 5:
+        return cached.get("modified")
+    plan = plan or preview_plan(t, discover_models=False)
+    if plan["mode"] not in ("static", "command"):
+        return None
+    repo = os.path.join(t["dir"], "repo")
+    root = os.path.realpath(os.path.join(repo, plan.get("root") or plan.get("dir") or "."))
+    if not _inside(repo, root):
+        return None
+    entries = []
+    for folder, dirs, names in os.walk(root, followlinks=False):
+        dirs[:] = [d for d in dirs if not d.startswith(".") and d not in ("node_modules", "venv", "__pycache__", "tests", "docs")]
+        for name in sorted(names):
+            file = os.path.join(folder, name)
+            if name.lower().endswith(WEB_EXTS) and not os.path.islink(file):
+                with contextlib.suppress(OSError):
+                    st = os.stat(file)
+                    entries.append((os.path.relpath(file, root), st.st_mtime_ns, st.st_size))
+        if len(entries) >= 5000:
+            break
+    signature = hashlib.sha256(json.dumps([root, sorted(entries)], sort_keys=True).encode()).hexdigest()
+    modified = max((x[1] / 1e9 for x in entries), default=None)
+    if cached.get("signature") == signature:
+        modified = cached.get("modified")
+    elif cached.get("signature"):
+        modified = time.time()  # includes deleted preview files, whose mtime cannot be sampled anymore
+    t["preview_stamp"] = {"signature": signature, "modified": modified, "checked": time.monotonic()}
+    return modified
 
 
 def screenshot_notice(t, message):
@@ -1572,7 +1656,25 @@ def auto_shots(tid, t):
     shots = os.path.join(t["dir"], "shots")
     os.makedirs(shots, exist_ok=True)
     port = int(os.environ.get("AGENT_PORT", "7070"))
+    captured = set()
+    sidecars = sorted(glob.glob(os.path.join(shots, "critic-*.png.json")))[-80:]
+    if sidecars:
+        revision = visual_revision(t)
+        for sidecar in sidecars:
+            with contextlib.suppress(OSError, ValueError, KeyError):
+                if json.load(open(sidecar)).get("revision") != revision:
+                    continue
+                with open(sidecar[:-5], "rb") as f:
+                    header = f.read(24)
+                width, height = int.from_bytes(header[16:20], "big"), int.from_bytes(header[20:24], "big")
+                if width >= 1000 and height >= 500:
+                    captured.add("desktop")
+                if 320 <= width <= 600 and height > width:
+                    captured.add("mobile")
     for size in ("desktop", "mobile"):
+        if size in captured:
+            screenshot_notice(t, f"reused current {size} tool capture; no redundant browser launch")
+            continue
         try:
             result = _run_group(["vellur-screenshot", f"http://127.0.0.1:{port}/tasks/{tid}/preview/", f"auto-run{t['run']}-{size}", size],
                                 env=dict(os.environ, VELLUR_SHOTS=shots, TMPDIR=task_tmp(t)),
@@ -1751,6 +1853,18 @@ def fingerprint(repo, exts=None):
     return h.hexdigest()[:24]
 
 
+def visual_revision(t):
+    repo = os.path.join(t["dir"], "repo")
+    source = fingerprint(repo)
+    # Godot exports live outside the source hash. A new export must also stale pending visual advice.
+    exported = []
+    for ext in (".html", ".js", ".wasm", ".pck"):
+        with contextlib.suppress(OSError):
+            st = os.stat(os.path.join(repo, ".nova", "godot-web", "index" + ext))
+            exported.append((ext, st.st_mtime_ns, st.st_size))
+    return hashlib.sha256(json.dumps([source, exported]).encode()).hexdigest()[:24] if exported else source
+
+
 def browser_fingerprint(repo, spec):
     """Web files + the declared controls (.nova/ is outside the workspace hash) + the operability profile asked for."""
     h = hashlib.sha256(fingerprint(repo, WEB_EXTS).encode())
@@ -1898,12 +2012,14 @@ def test_facts(repo, env):
                                                                    "not installed (no node_modules)"}
                 return {"kind": "npm", "ran": True, **_run_check(["npm", "test", "--silent"], repo, env, VERIFY_TIMEOUT["tests"])}
     # A project's SceneTree test entry point executes its actual scenes and exits with an assertion status.
-    if os.path.isfile(os.path.join(repo, "tests", "run.gd")) and godot4_project(repo):
+    if any(os.path.isfile(os.path.join(repo, "tests", name)) for name in ("run.gd", "run.tscn")) and godot4_project(repo):
         if not shutil.which("nova-godot4", path=env.get("PATH")):
             return {"kind": "godot4", "ran": False, "reason": "Godot 4 editor unavailable"}
-        result = _run_check(["nova-godot4", "--headless", "--path", repo, "--script", "res://tests/run.gd"],
+        entry = (["--script", "res://tests/run.gd"] if os.path.isfile(os.path.join(repo, "tests", "run.gd"))
+                 else ["res://tests/run.tscn"])
+        result = _run_check(["nova-godot4", "--headless", "--path", repo, *entry],
                             repo, env, VERIFY_TIMEOUT["tests"])
-        if result["exit"] == 0 and "SCRIPT ERROR:" in result["output"]:
+        if result["exit"] == 0 and re.search(r"(?:SCRIPT ERROR|^ERROR):", result["output"], re.M):
             result["exit"] = 1
         return {"kind": "godot4", "ran": True, **result}
     pytests = [n for n in workspace_files(repo, (".py",)) if re.search(r"(^|/)(test_[^/]*|[^/]*_test)\.py$", n)]
@@ -1965,6 +2081,39 @@ def read_controls(repo):
                      **({"initial_state": it["initial_state"]} if it.get("initial_state") in ("entry", "gameplay") else {}),
                      "viewport": vp if vp in ("desktop", "mobile", "mobile-landscape") else "desktop"})
     return good, (f"{dropped} entr{'y' if dropped == 1 else 'ies'} of {CONTROLS_FILE} had an unsupported shape and were ignored" if dropped else "")
+
+
+def route_critic_capture(t, candidate):
+    """Reuse a tool-reported PNG confined to this task's source or temporary workspace."""
+    repo = os.path.join(t["dir"], "repo")
+    target = os.path.realpath(candidate)
+    allowed = (_inside(repo, target) or _inside(task_tmp(t), target))
+    private = any(_inside(os.path.join(repo, p), target) for p in (".git", ".vellur", ".opencode"))
+    if not allowed or private or not target.lower().endswith(".png"):
+        raise ValueError("not a task capture")
+    with open(target, "rb") as f:
+        stat = os.fstat(f.fileno())
+        if not 24 <= stat.st_size <= 2 * 1024 * 1024:
+            raise ValueError("capture size")
+        revision = visual_revision(t)
+        data = f.read(2 * 1024 * 1024 + 1)
+        if not data.startswith(b"\x89PNG\r\n\x1a\n") or len(data) != stat.st_size:
+            raise ValueError("invalid capture")
+        if os.fstat(f.fileno()).st_mtime_ns != stat.st_mtime_ns or visual_revision(t) != revision:
+            raise ValueError("capture changed")
+    name = "critic-" + hashlib.sha256(data).hexdigest()[:24] + ".png"
+    shots = os.path.join(t["dir"], "shots")
+    os.makedirs(shots, exist_ok=True)
+    evidence = {"name": name, "revision": revision, "captured": time.time()}
+    if not os.path.exists(os.path.join(shots, name)):
+        with open(os.path.join(shots, name), "wb") as f:
+            f.write(data)
+    # A new source revision may render identical pixels. Keep capture provenance distinct from image dedup.
+    evidence_file = os.path.join(shots, name + ".json")
+    with tempfile.NamedTemporaryFile(mode="w", dir=shots, delete=False) as f:
+        json.dump(evidence, f)
+    os.replace(f.name, evidence_file)
+    return evidence
 
 
 def browser_resources():
@@ -2144,6 +2293,9 @@ def verify_task(tid, t, spec):
         return False
 
     out["cites"] = check_cites(repo, spec.get("cites"))
+    current_revision = fingerprint(repo)
+    out["unstable_checks"] = list(dict.fromkeys(c["command"] for c in t.get("checks", [])
+        if c.get("unstable") and c.get("revision") == current_revision))[-4:]
     out["todos"] = last_todos(t)
     files = file_summary(repo)
     out["changed"] = [f["path"] for f in files][:300]
@@ -2826,7 +2978,7 @@ class H(BaseHTTPRequestHandler):
                 if not t.get("session"):
                     return self.send(410, {"error": "this task has no agent session to continue"})
                 t["meta"].update({k: body[k] for k in ("prompt", "proxy_token", "proxy_url", "model", "max_minutes", "vision",
-                                                       "tools", "tool_options", "skills", "skill_addenda", "owner_terms", "owner_brief") if k in body})
+                                                       "tools", "tool_options", "skills", "skill_addenda", "owner_terms", "owner_brief", "visual_critic") if k in body})
                 t["meta"]["auto_screenshots"] = body.get("auto_screenshots") is True
                 t.update(state="running", started=time.time(), ended=None, exit=None, error="", cancel=False,
                          run=int(t.get("run") or 1) + 1)
@@ -2862,9 +3014,14 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, {"after": after, "events": out, "state": t["state"]})
         if method == "GET" and action == "shots":
             sd = os.path.join(t["dir"], "shots")
-            names = sorted(n for n in (os.listdir(sd) if os.path.isdir(sd) else []) if n.endswith(".png"))
+            names = sorted((n for n in (os.listdir(sd) if os.path.isdir(sd) else []) if n.endswith(".png")),
+                           key=lambda n: os.path.getmtime(os.path.join(sd, n)))
             if len(parts) == 3:
-                return self.send(200, {"shots": names[:80]})
+                evidence = {}
+                for name in names[-80:]:
+                    with contextlib.suppress(OSError, ValueError):
+                        evidence[name] = json.load(open(os.path.join(sd, name + ".json")))
+                return self.send(200, {"shots": names[-80:], "evidence": evidence})
             name = parts[3]
             if name not in names or os.path.getsize(os.path.join(sd, name)) > MAX_SHOT:
                 return self.send(404, {"error": "no such screenshot"})
@@ -2996,7 +3153,8 @@ class H(BaseHTTPRequestHandler):
                 pass
             return self.send(200, {"state": "running" if t.get("proc") else t["state"], "exit": t["exit"], "changed": t["changed"], "error": t["error"],
                                    "started": t["started"], "ended": t["ended"], "session": t.get("session", ""),
-                                   "run": t.get("run", 1), "activity": activity(t), "log": tail.decode(errors="replace")})
+                                   "run": t.get("run", 1), "activity": activity(t), "preview_modified": preview_modified(t),
+                                   "log": tail.decode(errors="replace")})
         if method == "GET" and action == "diff":
             if t["state"] in ("created", "running"):
                 git(repo, "add", "-A", check=False)
@@ -3005,8 +3163,43 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, {"stat": stat.decode(errors="replace"), "diff": diff.decode(errors="replace")})
         if method == "GET" and action == "files":
             return self.send(200, {"files": changed_files(repo, lazy="lazy=1" in self.path.split("?", 1)[-1])})
+        if method == "POST" and action.startswith("critic-"):
+            if action == "critic-configure":
+                body = json.loads(self.body(1000))
+                t.setdefault("meta", {})["visual_critic"] = bool(body.get("enabled"))
+                t.pop("critic_feedback", None)
+                with open(os.path.join(t["dir"], "home", "critic-enabled.json"), "w") as f:
+                    json.dump(bool(body.get("enabled")), f)
+                save_state(t)
+                return self.send(200, {"ok": True})
+            if not t.get("meta", {}).get("visual_critic"):
+                return self.send(409, {"status": "disabled"})
+            body = json.loads(self.body(12000))
+            if action == "critic-capture":
+                try:
+                    return self.send(200, route_critic_capture(t, str(body.get("path", ""))))
+                except (OSError, ValueError):
+                    return self.send(400, {"status": "unavailable"})
+            if action == "critic-feedback":
+                if body.get("revision") != visual_revision(t) or not isinstance(body.get("findings"), list):
+                    return self.send(409, {"status": "stale"})
+                t["critic_feedback"] = body
+                save_state(t)
+                notice = os.path.join(t["dir"], "home", "critic-feedback.json")
+                with open(notice + ".tmp", "w") as f:
+                    json.dump({"id": body["id"]}, f)
+                os.replace(notice + ".tmp", notice)
+                return self.send(200, {"status": "queued"})
+            if action == "critic-feedback-consume":
+                feedback = t.get("critic_feedback") or {}
+                if (body.get("id") != feedback.get("id") or t.get("critic_consumed") == body.get("id")
+                        or feedback.get("revision") != visual_revision(t)):
+                    return self.send(409, {"status": "stale"})
+                t["critic_consumed"] = body["id"]
+                save_state(t)
+                return self.send(200, feedback)
         if method == "GET" and action == "visual-state":
-            return self.send(200, {"revision": fingerprint(repo)})
+            return self.send(200, {"revision": visual_revision(t)})
         if method == "GET" and action == "blob":
             # parse_qs decodes "+" as a space, as httpx encodes it (2026-12-08, task 61: every changed file with a
             # space in its name answered 404, and Publish said the workspace no longer existed)

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Godot 4 CLI. 'preview [project-directory] [web-preset]' exports into this workspace's NOVA preview."""
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -10,7 +11,66 @@ import sys
 import tempfile
 
 
+def tree_digest(project):
+    """All authored inputs, including shell HTML, textures, UID files and test fixtures. No generated import/export data."""
+    h = hashlib.sha256()
+    for folder, dirs, names in os.walk(project):
+        dirs[:] = sorted(d for d in dirs if d not in (".git", ".godot", ".nova", "node_modules"))
+        for name in sorted(names):
+            file = Path(folder) / name
+            if file.is_symlink():
+                return None  # external dependencies cannot be safely cached here
+            h.update(str(file.relative_to(project)).encode() + b"\0")
+            with file.open("rb") as f:
+                h.update(hashlib.file_digest(f, "sha256").digest())
+        if any((Path(folder) / d).is_symlink() for d in dirs):
+            return None
+    return h.hexdigest()
+
+
+def artifact_digest(out):
+    return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in out.iterdir()
+            if p.is_file() and not p.name.startswith(".")}
+
+
+def verify(project):
+    """One entry point into the installed runner's existing checks; no parallel verifier."""
+    import importlib.util
+    runner_file = Path(__file__).with_name("vellur-runner.py")
+    if not runner_file.is_file():
+        runner_file = Path(__file__).with_name("runner.py")
+    spec = importlib.util.spec_from_file_location("nova_checks", runner_file)
+    runner = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(runner)
+    task = {"dir": str(Path(os.environ["HOME"]).parent), "run": 1}
+    if Path(task["dir"], "repo").resolve() != Path.cwd().resolve():
+        sys.exit("Run verify from the NOVA task repository root")
+    env = dict(os.environ)
+    tests = runner.test_facts(str(project), env)
+    scene = runner._run_check([sys.argv[0], "--headless", "--path", str(project),
+                               "--fixed-fps", "60", "--quit-after", "12"], str(project), env, 30)
+    profile = {"browser": True, "operability": {"godot4": "web", "gameplay": True, "gameplay_inputs": True,
+               "workspace": True, "touch": True, "orientation": True, "matrix": "full"}}
+    report = {"tests": tests, "scene_startup": scene,
+              "browser": runner.browser_facts(int(os.environ["VELLUR_TASK_ID"]), task, profile, env)}
+    out = Path.cwd() / ".nova/godot-check"
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "evidence.json").write_text(json.dumps(report))
+    print(json.dumps(report))
+    # Facts are judged by the independent quality gate. No physics claim when project tests are absent.
+    if scene["exit"] != 0 or re.search(r"(?:SCRIPT ERROR|^ERROR):", scene["output"], re.M) or (
+            tests.get("ran") and tests.get("exit") != 0) or not report["browser"].get("ok"):
+        sys.exit(1)
+
+
 def main(args):
+    if args[:1] == ["verify"]:
+        if not os.environ.get("VELLUR_PREVIEW_URL"):
+            sys.exit("Start a NOVA task preview before verification")
+        main(["preview", *args[1:]])
+        return verify(Path(args[1] if len(args) > 1 else ".").resolve())
+    force = "--force" in args
+    args = [arg for arg in args if arg != "--force"]
     install = Path(os.environ.get("NOVA_GODOT4_HOME", "/opt/nova-godot4"))
     editor = install / "godot"
     if not editor.is_file():
@@ -63,8 +123,26 @@ def main(args):
             sys.exit("Choose an existing Web preset or add one to export_presets.cfg")
         if value(sections.get(web + ".options", ""), "variant/thread_support") == "true":
             sys.exit("This sandbox preview needs a separate single-thread Web preset")
+        # Native Godot import/export caches remain authoritative. Skip their invocation only for an identical,
+        # complete export, under the existing build lock. Never retain failed or partial builds as cache hits.
+        stat = editor.stat()
+        template_stamp = [(str(p.relative_to(templates)), p.stat().st_size, p.stat().st_mtime_ns)
+                          for p in sorted(templates.rglob("*")) if p.is_file()]
+        key = [str(project), preset, tree_digest(project), stat.st_size, stat.st_mtime_ns, template_stamp]
+        stamp = out / ".export-cache.json"
+        if not force and key[2]:
+            try:
+                cached = json.loads(stamp.read_text())
+                if cached["key"] == json.loads(json.dumps(key)) and cached["artifacts"] == artifact_digest(out) and all(
+                        (out / ("index" + ext)).is_file() for ext in (".html", ".js", ".wasm", ".pck")):
+                    print("Web export reused: unchanged source, engine, templates and output")
+                    return
+            except (OSError, ValueError, KeyError):
+                pass
+        stamp.unlink(missing_ok=True)
         cmd = [str(editor), "--headless", "--path", str(project)]
         subprocess.run([*cmd, "--import"], check=True)
+        key[2] = tree_digest(project)  # includes UID files generated by a successful import
         with tempfile.TemporaryDirectory(dir=out) as stage:
             page = Path(stage) / "index.html"
             subprocess.run([*cmd, "--export-release", preset, str(page)], check=True)
@@ -75,6 +153,11 @@ def main(args):
                 if asset != page and asset.is_file():
                     asset.replace(out / asset.name)
             page.replace(out / page.name)
+        # Imports can generate authoritative UID files. Bind to the resulting source, not a pre-import snapshot.
+        if key[2] and tree_digest(project) == key[2]:
+            with tempfile.NamedTemporaryFile(mode="w", prefix=".cache-", dir=out, delete=False) as f:
+                json.dump({"key": key, "artifacts": artifact_digest(out)}, f)
+            os.replace(f.name, stamp)
     print("Web export ready at .nova/godot-web/index.html")
 
 

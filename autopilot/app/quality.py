@@ -557,6 +557,10 @@ def judge(checklist: dict, claims: dict, facts: dict, claim: str, tools: bool = 
                              else f"{len(syn['results'])} check(s) passed"))
 
     tests = facts.get("tests")
+    if facts.get("unstable_checks"):
+        checks.append(_check("test_stability", "Consistent verification on unchanged inputs", "unavailable",
+                             "Pass/fail changed without a source repair: " + "; ".join(facts["unstable_checks"])[:500] +
+                             ". Preserve failing evidence and investigate timing, seeds, resources or shared state; do not rerun to green."))
     tests_required = any("tests" in c.get("needs", []) and c.get("level") == "mandatory"
                          for c in checklist.get("criteria", []))
     if tests is not None:

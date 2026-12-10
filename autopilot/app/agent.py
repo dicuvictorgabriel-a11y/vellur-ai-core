@@ -90,7 +90,8 @@ def status_claim(text: str) -> tuple:
 
 TEST_RE = re.compile(r"\b(pytest|unittest|jest|vitest|mocha|playwright|cypress|tsc|eslint|ruff|mypy|flake8|go test|cargo test|"
                      r"npm (run )?(test|check|lint|build|typecheck)|pnpm (run )?(test|check|lint|build)|yarn (test|check|lint|build)|"
-                     r"make (test|check)|(ba)?sh \S*tests?\.sh|\S*run[_-]?tests?\S*|node --check|python3? -m (pytest|unittest|py_compile))\b")
+                     r"make (test|check)|(ba)?sh \S*tests?\.sh|\S*run[_-]?tests?\S*|node --check|python3? -m (pytest|unittest|py_compile)|"
+                     r"nova-godot4|nova-browser-check|nova-webcheck|nova-xbox (test|build|playtest|web))\b")
 SHOT_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}\.png$")
 EDIT_TOOLS = ("edit", "write", "patch", "multiedit", "apply_patch")
 EXIT_ECHO_RE = re.compile(r"\b[A-Z][A-Z0-9_]*EXIT(?:_?CODE)?\s*[=:]\s*(-?\d+)\b")
@@ -709,6 +710,7 @@ class AgentManager:
             t["effective_model"] = self.db.kv_get_shared(f"task_effective_model_{tid}") or ""
             t["report"] = _loads(t.get("report"), {})
             t["activity"] = self.activity.get(tid, [])
+            t["preview_modified"] = self.db.kv_get(f"task_preview_modified_{tid}")
         return t
 
     def list(self, limit: int = 40) -> list:
@@ -916,10 +918,6 @@ class AgentManager:
         if not w:
             return ""
         text = wfi.prompt_section(w)
-        if self.critic.state(tid)["config"].get("enabled"):
-            text += ("\nVisual critic is experimental and asynchronous. Save gameplay checkpoint PNGs with vellur-screenshot into $VELLUR_SHOTS. Images in $TMPDIR are not imported. At that checkpoint run "
-                     "`nova-critic` for current advisory findings. Continue productive work while pending. "
-                     "Confirm findings against the actual scene before correcting, preserving owner requirements.")
         if w.get("class") == "xbox_game":     # the Game Engine Registry with NOVA's live evidence (app/engines.py)
             text += "\n" + engine_registry.prompt_summary(self.db)
             row = self.db.one("SELECT prompt FROM tasks WHERE id=?", (tid,)) or {}
@@ -1396,6 +1394,7 @@ class AgentManager:
                                                            "proxy_token": token, "max_minutes": st["agent_max_minutes"],
                                                            "vision": vision,
                                                            "auto_screenshots": auto_screenshots,
+                                                           "visual_critic": bool(self.critic.state(tid)["config"].get("enabled")),
                                                            "tools": self._allowed_tools(spec), "tool_options": spec.get("tool_options") or {},
                                                            "owner_terms": owner_terms, "owner_brief": brief, **self._workflow_payload(tid)})
                 if source is not None:
@@ -1412,6 +1411,7 @@ class AgentManager:
                     "proxy_token": token, "max_minutes": st["agent_max_minutes"],
                     "vision": vision,
                     "auto_screenshots": auto_screenshots,
+                    "visual_critic": bool(self.critic.state(tid)["config"].get("enabled")),
                     "tools": self._allowed_tools(spec), "tool_options": spec.get("tool_options") or {},
                     "owner_terms": owner_terms, "owner_brief": brief, **self._workflow_payload(tid)})
             started = time.time()
@@ -1437,6 +1437,8 @@ class AgentManager:
             await asyncio.sleep(self.poll)
             info = (await self._runner("GET", f"/tasks/{tid}")).json()
             self.activity[tid] = info.get("activity") or []
+            if info.get("preview_modified") != self.db.kv_get(f"task_preview_modified_{tid}"):
+                self.db.kv_set(f"task_preview_modified_{tid}", info.get("preview_modified"))
             self.db.kv_set(f"task_log_{tid}", ANSI_RE.sub("", info.get("log", ""))[-40000:])
             await self._import_events(tid)
             await self._import_shots(tid, run)
@@ -1639,7 +1641,9 @@ class AgentManager:
 
     async def _import_shots(self, tid: int, run: int) -> None:
         try:
-            names = (await self._runner("GET", f"/tasks/{tid}/shots")).json().get("shots", [])
+            captured = (await self._runner("GET", f"/tasks/{tid}/shots")).json()
+            names = captured.get("shots", [])
+            evidence = captured.get("evidence") or {}
         except AgentError:
             return
         if not names:
@@ -1659,12 +1663,18 @@ class AgentManager:
                     f.write(png)
                 self._ev(tid, run, "shot", name=n)
         critic_state = self.critic.state(tid)
-        if critic_state["config"].get("enabled") and critic_state.get("auto_shots") != names[-3:]:
-            critic_state["auto_shots"] = names[-3:]
-            self.db.kv_set(f"visual_critic_{tid}", critic_state)
+        newest = max(evidence.values(), key=lambda row: row.get("captured", 0), default=None)
+        selection = [newest["name"]] if newest else names[-1:]
+        stamp = newest or selection
+        if critic_state["config"].get("enabled") and critic_state.get("auto_shots") != stamp:
             from .visual_critic import ReviewInput
             with contextlib.suppress(Exception):
-                await self.critic.submit(tid, ReviewInput(purpose="Current development checkpoint", shots=names[-1:]))
+                disposition = await self.critic.submit(tid, ReviewInput(purpose="Active execution capture",
+                    shots=selection, revision=newest.get("revision", "") if newest else ""))
+                if not disposition.get("in_flight") and disposition.get("status") != "cooldown":
+                    critic_state = self.critic.state(tid)
+                    critic_state["auto_shots"] = stamp
+                    self.db.kv_set(f"visual_critic_{tid}", critic_state)
 
     def shot_path(self, tid: int, name: str) -> Optional[str]:
         if not SHOT_RE.match(name or ""):
