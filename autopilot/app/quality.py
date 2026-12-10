@@ -25,6 +25,39 @@ NEEDS = {
     "interaction": re.compile(r"\b(buttons?|click(s|ing)?|toggles?|switch(es)? (modes?|between)|interactive|forms?|butoane|buton)\b", re.I),
 }
 OPTIONAL = re.compile(r"\b(optional(ly)?|nice[- ]to[- ]have|if possible|bonus|op[tț]ional)\b", re.I)
+# Positive owner directives, scoped to a clause. A mention in a question or an optional reference
+# is not a request to port a product. Keep the owner's literal paths (including underscores).
+PORT = re.compile(r"\b(?:port(?:ing|eaz[ăa])?|migrate|translate|transpile|convert)\b.{0,160}?"
+                  r"\b(?:source(?:[ -]code)?|codul surs[ăa]|original (?:game|implementation)|codebase)\b|"
+                  r"\b(?:source[ -](?:based )?port|portare din surs[ăa])\b", re.I)
+INPUT = re.compile(r"\b(?:attach(?:ed|ment[s]?)|uploaded|ata[șs]at[ăaei]?)\b", re.I)
+PRIORITY = re.compile(r"\b(?:must|required|mandatory|never|obligatoriu|trebuie)\b|"
+                      r"^(?:use|preserve|do not (?:replace|substitute)|keep using|folose[șs]te)\b", re.I)
+PREFERENCE = re.compile(r"^(?:prefer(?:red|ably|ence)?|i prefer|ideally|ar fi de preferat)\b", re.I)
+DELEGATED = re.compile(r"^(?:your (?:choice|decision)|you (?:may choose|decide)|at your discretion|alege tu)\b", re.I)
+
+
+def owner_clauses(text: str):
+    for line in text.splitlines():
+        if line.startswith("Request NOVA-"):
+            continue
+        for clause in re.split(r"(?<=[.!?;])\s+(?=[A-ZĂÎȘȚa-z])", line):
+            yield re.sub(r"^\s*(?:[-*•]|\d+[.)])\s+", "", clause).strip()
+
+
+def attachment_required(text: str) -> bool:
+    return any(INPUT.search(c) and not (OPTIONAL.search(c) or CONDITIONAL.match(c) or PREFERENCE.match(c)
+               or c.endswith("?") or re.search(r"\b(?:ignore|without|no attachments?|do not use|don't use)\b", c, re.I))
+               for c in owner_clauses(text))
+
+
+def source_port(text: str) -> bool:
+    return any(PORT.search(c) and not c.endswith("?") and not
+               (OPTIONAL.search(c) or CONDITIONAL.match(c) or PREFERENCE.match(c) or DELEGATED.match(c) or
+                re.search(r"\b(?:do not|don't|never|avoid|instead of|without) (?:a |the )?(?:source[ -])?port", c, re.I))
+               for c in owner_clauses(text))
+
+
 CONDITIONAL = re.compile(r"^\s*(if|when|only if|unless|dac[aă]|c[aâ]nd)\b", re.I)
 BULLET = re.compile(r"^\s*(?:[-*•]|\d+[.)]|\[[ xX]?\])\s+(.+)$")
 SECTION = re.compile(r"^\s*(?:#{1,4}\s*)?(acceptance criteria[^\n]*|expected output|requirements?|must|deliverables?|"
@@ -36,12 +69,16 @@ CITE = re.compile(r"`([^`\s]+\.[A-Za-z0-9]{1,8})`(?:\s*(?:[:(—–-]|symbol|con
 
 
 def _clean(text: str) -> str:
-    return re.sub(r"\s+", " ", re.sub(r"[*_`#>]+", "", text or "")).strip()
+    return re.sub(r"\s+", " ", re.sub(r"[*`#>]+", "", text or "")).strip()
 
 
 def _criterion(cid: str, text: str, source: str) -> dict:
     text = _clean(text)[:300]
     level = "optional" if OPTIONAL.search(text) else "conditional" if CONDITIONAL.search(text) else "mandatory"
+    if PREFERENCE.match(text):
+        level = "preference"
+    elif DELEGATED.match(text):
+        level = "delegated"
     needs = [k for k, rx in NEEDS.items() if rx.search(text)]
     return {"id": cid, "text": text, "level": level, "source": source, "needs": needs}
 
@@ -84,28 +121,36 @@ def build_checklist(prompt: str) -> dict:
         lines = [x for x in parts[source] if x.strip()]
         bullets = [BULLET.match(x).group(1) for x in lines if BULLET.match(x)]
         if bullets:
-            for b in bullets:
-                add(b, source)
+            for line in lines:
+                bullet = BULLET.match(line)
+                add(bullet[1] if bullet else line, source)
         elif lines:
             add(" ".join(lines), source)
     req = parts["request"]
     bullets = [BULLET.match(x).group(1) for x in req if BULLET.match(x)]
-    musts = [x for x in req if not BULLET.match(x) and re.search(r"\b(must|mandatory|required|obligatoriu|trebuie)\b", x, re.I)]
-    for b in bullets + musts:
+    directives = [c for line in req if not BULLET.match(line) for c in owner_clauses(line)
+                  if source_port(c) or PRIORITY.search(c) or PREFERENCE.match(c) or DELEGATED.match(c)]
+    for b in dict.fromkeys(directives + bullets):
         add(b, "request")
     if not criteria:
         add(" ".join(x.strip() for x in req if x.strip())[:300] or "The request as described", "request")
     whole = prompt or ""
     needs = {k: bool(rx.search(whole)) for k, rx in NEEDS.items()}
-    return {"criteria": criteria, "needs": needs}
+    checklist = {"criteria": criteria, "needs": needs}
+    if source_port(prompt):
+        checklist["source_port"] = True
+    return checklist
 
 
 def add_criterion(checklist: dict, text: str, source: str = "revision") -> dict:
+    if source_port(text):
+        checklist["source_port"] = True
     crit = checklist.setdefault("criteria", [])
     n = 1 + sum(1 for c in crit if c["id"].startswith("R"))
     if len(crit) < MAX_CRITERIA + 10 and len(_clean(text)) >= 4:
         c = _criterion(f"R{n}", text, source)
-        c["level"] = "mandatory"            # what the owner asked for in a revision is never optional
+        if c["level"] not in ("preference", "delegated"):
+            c["level"] = "mandatory"
         crit.append(c)
         for k in c["needs"]:
             checklist.setdefault("needs", {})[k] = True
@@ -172,6 +217,8 @@ def verify_spec(checklist: dict, claims: dict, tools: bool, previous: Optional[d
             "previous": previous or {}}
     if operability:
         spec["operability"] = operability
+        if operability.get("godot4"):
+            spec["browser"] = operability["godot4"] == "web"
     if xbox:            # native Xbox game (docs/XBOX.md): NOVA's own build instead of a browser page
         spec["xbox"] = {"build_number": int(xbox.get("build_number") or 0)}
     return spec
@@ -486,6 +533,11 @@ def judge(checklist: dict, claims: dict, facts: dict, claim: str, tools: bool = 
     changed = facts.get("changed") or []
     web_changed = any(WEB_FILE.search(p) for p in changed)
 
+    if checklist.get("source_port"):
+        proof = facts.get("source_port") or {}
+        checks.append(_check("source_port", "Original source exercised by the product",
+                             "passed" if proof.get("verified") else "missing" if proof.get("measured") else "unavailable",
+                             proof.get("detail") or "Original source use has no independent runtime evidence."))
     todos = facts.get("todos") or {}
     if todos.get("recorded"):
         open_items = todos.get("open") or []
@@ -524,6 +576,12 @@ def judge(checklist: dict, claims: dict, facts: dict, claim: str, tools: bool = 
 
     force_game = (operability or {}).get("verification_profile") == "game"
     browser_needed = ((bool(needs.get("browser")) or force_game) and not xbox) or web_changed
+    godot = (operability or {}).get("godot4")
+    if godot:
+        browser_needed = godot == "web"
+        native = facts.get("godot4") or {}
+        checks.append(_check("godot4_scene", "Godot 4 main scene (headless)",
+                             native.get("status", "unavailable"), native.get("detail", "Godot 4 check did not run")))
     if xbox and (facts.get("xbox") or {}).get("engine") == "unity6":
         # A Unity project carries NOVA's WebGL template (index.html, nova-live.js), but it has no page to preview: its
         # browser build comes from GitHub Actions and nova-webcheck plays it (unity_web_build, web_runtime_health).
@@ -532,6 +590,12 @@ def judge(checklist: dict, claims: dict, facts: dict, claim: str, tools: bool = 
         presentation = any(c.get("source") == "presentation" for c in checklist.get("criteria", []))
         checks.extend(_xbox_checks(facts.get("xbox"), presentation))
     br = facts.get("browser")
+    if godot == "web":
+        boot = [v.get("godot4") or {} for v in (br or {}).get("viewports", [])]
+        status = "unavailable" if not boot or any(b.get("status") == "unavailable" for b in boot) else (
+            "passed" if all(b.get("status") == "passed" for b in boot) else "failed")
+        checks.append(_check("godot4_web", "Godot 4 Web export starts in the browser", status,
+                             "; ".join(b.get("reason", "") for b in boot if b.get("reason"))))
     if browser_needed:
         if br is None and "browser" in (facts.get("reused") or []):
             checks.append(_check("browser", "Page in a real browser", "passed", "web files unchanged since it passed"))
@@ -650,6 +714,25 @@ def judge(checklist: dict, claims: dict, facts: dict, claim: str, tools: bool = 
         checks.append(_check("evidence", "Evidence file (.nova/evidence)", "passed" if tf.get("evidence") else "failed",
                              "; ".join(tf.get("evidence_problems") or []) or ("valid" if tf.get("evidence") else "missing or invalid")))
 
+    for vp in (br or {}).get("viewports") or []:
+        three = vp.get("three") or {}
+        if three.get("placement"):
+            mismatches = [m["name"] for m in three["placement"] if m["state"] == "failed"]
+            unobserved = [m["name"] for m in three["placement"] if m["state"] == "unavailable"]
+            checks.append(_check("placement", "Sampled original landmark transforms",
+                                 "failed" if mismatches else "unavailable" if unobserved else "passed",
+                                 "Restore the authored transform: " + ", ".join(mismatches) if mismatches else
+                                 "Could not uniquely identify: " + ", ".join(unobserved) if unobserved else
+                                 f"{len(three['placement'])} sampled parent-relative transforms match"))
+        if three.get("findings"):
+            checks.append(_check("three_scene", "Three.js renderer and materials", "warning",
+                                 " ".join(f["message"] for f in three["findings"][:3]), mandatory=False))
+            break
+
+    if facts.get("placement_required") and not any(c["id"] == "placement" for c in checks):
+        checks.append(_check("placement", "Sampled original landmark transforms", "unavailable",
+                             "The rendered scene did not expose identifiable landmarks."))
+
     # Criteria: each mandatory one needs a "done" claim whose citations NOVA found, and linked checks that passed.
     by_cite: dict = {}
     for c in facts.get("cites") or []:
@@ -701,6 +784,8 @@ def judge(checklist: dict, claims: dict, facts: dict, claim: str, tools: bool = 
     ci_compile = (((facts.get("xbox") or {}).get("ci") or {}).get("failure") == "compile")
     code_broken = ci_compile or any(c["id"] == "unity_check" and c["status"] == "failed" for c in failed)
     correctable = delivery == "failed" and (claim in ("COMPLETE", "") or (claim == "PARTIAL" and code_broken))
+    if checklist.get("source_port") and not (facts.get("source_port") or {}).get("measured") and not (facts.get("source_port") or {}).get("verified"):
+        correctable = False  # polishing or another acceptance citation cannot establish source provenance
     return {"delivery": delivery, "checks": checks, "criteria": criteria, "blockers": blockers,
             "failed": [c["id"] for c in failed] + [c["id"] for c in crit_bad], "correctable": correctable,
             "browser_needed": browser_needed}
@@ -1007,11 +1092,15 @@ def correction_prompt(verdict: dict, attempt: int, limit: int, shots: list[str],
                     "Do not repeat passed checks or change product files just to fix the report. "
                     "If an item is genuinely unfinished, report it honestly.")
         return "\n".join(lines)
+    if "source_port" in verdict["failed"]:
+        lines.append("Return to the original source entry. Exercise the required behavior in the preview. "
+                     "If bundling or conversion prevents byte comparison, report the transformation, parity test and limitation. "
+                     "Stop before visual polish.")
     ops = {"mobile_gameplay", "interaction", "workspace", "panels", "orientation", "touch", "input_integrity", "hover", "mobile_reach", "inventory"}
     if any(c["id"] in ops and c["mandatory"] and c["status"] == "failed" for c in verdict["checks"]):
         lines.append("Operability: fix the function, never hide or remove a requested control to pass; a control must do its "
                      "job on desktop and on a phone (tap, portrait). Use the `nova-operability` skill.")
-    warn = [c for c in verdict["checks"] if c["id"] in ("design", "accessibility") and c["status"] == "warning"]
+    warn = [c for c in verdict["checks"] if c["id"] in ("design", "accessibility", "three_scene") and c["status"] == "warning"]
     for c in warn:
         lines.append(f"- (advisory) {c['label']}: {c['detail'][:300]} — fix what is a real problem; keep what the brief asks for.")
     if shots:

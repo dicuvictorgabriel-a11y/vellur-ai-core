@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""Godot 4 CLI. 'preview [project-directory] [web-preset]' exports into this workspace's NOVA preview."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+
+def main(args):
+    install = Path(os.environ.get("NOVA_GODOT4_HOME", "/opt/nova-godot4"))
+    editor = install / "godot"
+    if not editor.is_file():
+        sys.exit("Godot 4 editor unavailable in this runner image")
+    templates = install / "templates"
+    version = (templates / "version.txt").read_text().strip()
+    home = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+    dest = home / "godot/export_templates" / version
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        dest.symlink_to(templates, target_is_directory=True)
+    except FileExistsError:
+        pass
+    if args[:1] != ["preview"]:
+        os.execv(editor, [str(editor), *args])
+    if len(args) > 3:
+        sys.exit(__doc__)
+    project = Path(args[1] if len(args) > 1 else ".").resolve()
+    manifest = project / "project.godot"
+    if not manifest.is_file():
+        sys.exit("Expected a Godot 4 project.godot")
+    settings = manifest.read_text()
+    if not re.search(r"(?m)^config_version\s*=\s*5\s*$", settings):
+        sys.exit("Expected a Godot 4 project.godot")
+    renderers = dict(re.findall(r'(?m)^renderer/rendering_method(\.web)?\s*=\s*"([^"]+)"', settings))
+    if renderers.get(".web", renderers.get("")) != "gl_compatibility":
+        sys.exit("Godot Web needs Compatibility. Set renderer/rendering_method.web for the Web target.")
+    out = Path.cwd() / ".nova/godot-web"
+    out.mkdir(parents=True, exist_ok=True)
+    preset = args[2] if len(args) > 2 else "Web"
+    cfg = project / "export_presets.cfg"
+    with (out / ".build.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not cfg.exists():
+            if preset != "Web":
+                sys.exit("Missing requested export preset: " + preset)
+            with cfg.open("x") as f:
+                f.write('[preset.0]\nname="Web"\nplatform="Web"\nrunnable=true\nexport_filter="all_resources"\n'
+                        'include_filter=""\nexclude_filter=""\n'
+                        '[preset.0.options]\nvariant/thread_support=false\nvariant/extensions_support=false\n')
+        # Godot section keys are ConfigFile syntax. Respect existing named presets and their options.
+        sections = re.split(r"(?m)^\[([^]\n]+)\]\s*$", cfg.read_text())
+        sections = dict(zip(sections[1::2], sections[2::2]))
+        def value(section, key):
+            m = re.search(r"(?m)^" + re.escape(key) + r"\s*=\s*(.*?)\s*$", section)
+            return m[1] if m else ""
+        web = next((key for key, section in sections.items() if value(section, "platform") == '"Web"'
+                    and value(section, "name") == json.dumps(preset, ensure_ascii=False)), "")
+        if not web:
+            sys.exit("Choose an existing Web preset or add one to export_presets.cfg")
+        if value(sections.get(web + ".options", ""), "variant/thread_support") == "true":
+            sys.exit("This sandbox preview needs a separate single-thread Web preset")
+        cmd = [str(editor), "--headless", "--path", str(project)]
+        subprocess.run([*cmd, "--import"], check=True)
+        with tempfile.TemporaryDirectory(dir=out) as stage:
+            page = Path(stage) / "index.html"
+            subprocess.run([*cmd, "--export-release", preset, str(page)], check=True)
+            for ext in (".html", ".js", ".wasm", ".pck"):
+                if not page.with_suffix(ext).is_file():
+                    sys.exit("Incomplete Web export: missing " + ext)
+            for asset in page.parent.iterdir():
+                if asset != page and asset.is_file():
+                    asset.replace(out / asset.name)
+            page.replace(out / page.name)
+    print("Web export ready at .nova/godot-web/index.html")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

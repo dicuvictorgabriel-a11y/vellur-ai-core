@@ -40,6 +40,7 @@ ARG OPENAPPX_VERSION=0.7.0
 # xbox/engines/godot3/engine.json and fetched by its fetch.py (~90 MB on disk, nothing in memory until a game builds).
 # AGENT_GODOT=0 builds the image without it: "engine": "godot3" requests then end as unverified.
 ARG AGENT_GODOT=1
+ARG AGENT_GODOT4=1
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers
 # The browser download is retried; if it still fails the image builds, NOVA's browser check reports "no browser" and
 # every request that needs a page ends as unverified (never as done). Nothing here is exposed outside the container.
@@ -83,6 +84,11 @@ RUN ( apt-get update && apt-get install -y --no-install-recommends python3-venv 
       rm -rf /root/.npm; fi \
  && useradd -m -u 10002 -s /bin/bash agent \
  && mkdir -p /work && chown agent:agent /work
+# Independent of the legacy Xbox/UWP toolchain. Share its checksum-pinned range installer.
+COPY tools/godot4/engine.json xbox/engines/godot3/fetch.py /tmp/godot4/
+RUN if [ "$AGENT_GODOT4" = "1" ]; then python3 /tmp/godot4/fetch.py /opt/nova-godot4 \
+      && /opt/nova-godot4/godot --headless --version; fi && rm -rf /tmp/godot4
+COPY nova-godot4 /usr/local/bin/nova-godot4
 COPY xbox/engines/godot3/engine.json xbox/engines/godot3/fetch.py /tmp/godot3/
 # The rendered playtest (`nova-xbox playtest`, docs/GAMECRAFT.md) plays the game with Godot's X11 runtime of the same
 # release under Xvfb with Mesa's software renderer (llvmpipe). Nothing is exposed; the virtual display lives per run.

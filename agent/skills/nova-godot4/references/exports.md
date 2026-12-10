@@ -1,0 +1,18 @@
+# Platform and playable preview
+
+| Deliverable | Start here | Evidence |
+| --- | --- | --- |
+| Web, including iPhone Safari | Compatibility, single-thread Web preset, GDScript. Per-project exports vary with Godot minor version. Confirm third-party assets and GDExtensions support the target. | Play the real routed export early. Observe movement, UI and sound after an input gesture. Test portrait, landscape and rotation while a gesture is held. Inspect the console and network failures. Verify actual iPhone Safari when it is a named acceptance requirement. |
+| Native desktop | Preserve existing renderer. Forward+ for supported desktops and advanced features. Compatibility for broad hardware or low specifications. | Import, start the actual scene, play a rendered build and export for the requested OS. Record target architecture, exact editor version and successful launch separately. |
+| Native mobile | Profile Mobile first for 3D on modern GPUs. Compare Compatibility on low-end hardware. Measure real devices and thermal behavior. | Use the actual OS build with rotation, safe areas, input and frame-time checks. |
+
+`nova-godot4 --version` reports the pinned standard editor. Use the original release when working with a different required minor version. NOVA provides the editor plus official single-thread Web and Linux x86_64 release templates. Other desktop architectures and operating systems require their matching official templates. For existing Web presets, pass the preset name. Keep separate presets for export options that require cross-origin isolation. Serve the HTML, WASM and PCK together. Use staging output under `.nova/godot-web/` for NOVA's preview.
+
+For a fresh workspace run `nova-godot4 --headless --path PROJECT --import` then `nova-godot4 --headless --path PROJECT --fixed-fps 60 --quit-after 12`. Reuse the import cache for the next verification. For scene assertions, use the project's actual script or test runner. For a rendered check use `--write-movie` with a bounded frame count and a render/display backend, or capture play through the Web preview and the existing screenshot tool. Compare representative gameplay, pause and failure states. The native startup check proves the main scene starts. Record scripted gameplay outcomes separately.
+
+Check render and physics time, draw calls, memory, initial download and spawn delay. Use Godot's profiler/monitors and browser DevTools. Try resolution scaling, visibility ranges, MultiMesh, occlusion and baked lighting with a comparable frame capture. Treat Chromium software rendering and desktop WebKit as test environments. Physical-device performance needs a device run.
+
+- [Godot command line](https://docs.godotengine.org/en/stable/tutorials/editor/command_line_tutorial.html)
+- [Web export and browser caveats](https://docs.godotengine.org/en/stable/tutorials/export/exporting_for_web.html)
+- [Renderers and feature matrix](https://docs.godotengine.org/en/stable/tutorials/rendering/renderers.html)
+- [Linux export](https://docs.godotengine.org/en/stable/tutorials/export/exporting_for_linux.html) · [Windows export](https://docs.godotengine.org/en/stable/tutorials/export/exporting_for_windows.html) · [macOS export](https://docs.godotengine.org/en/stable/tutorials/export/exporting_for_macos.html)

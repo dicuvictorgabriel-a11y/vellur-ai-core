@@ -68,7 +68,7 @@ products. These are tells of a default, not banned styles: a deliberate directio
 
 1. Pick one real user task. At desktop and phone width, follow it from entry through success and a relevant error,
    pending or empty state. Inspect comparable screenshots. Can the user tell what to do, what changed and how to recover?
-   Check reading order, actionable focus and feedback. Keep motion tied to a state change and preserve reduced motion.
+   For a game HUD repeat the primary action with both thumbs occupied and a moving background. Check the playfield, thumb occlusion and feedback at the moment of input. For a workspace follow keyboard focus through a recoverable error. Check reading order, actionable focus and feedback. Keep motion tied to a state change and preserve reduced motion.
 2. Use the existing Impeccable result to find patterns worth inspecting. Run it locally only when a specific change
    needs another check. For uncertain keyboard or touch patterns, use the [WAI-ARIA APG](https://www.w3.org/WAI/ARIA/apg/patterns/)
    and the design system already in the project.

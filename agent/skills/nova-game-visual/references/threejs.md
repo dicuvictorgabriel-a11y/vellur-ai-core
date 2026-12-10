@@ -22,3 +22,41 @@ Capture comparable gameplay screenshots at normal and worst visibility, with the
 Judge silhouette, task affordances, focus, travel cues and feedback together. A wider contrast histogram or higher frame
 rate alone cannot establish readability or feel. Use the existing lighting, art direction and performance references
 only where the active scene needs them.
+
+## Import, reconstruction and animation
+
+Start with the original project entry, scene hierarchy, units, forward/up axes, pivots, rest pose, materials and
+audio banks. Keep an untouched source and a separate playable copy. For legacy formats, identify the exact source
+dialect and importer before choosing a runtime. Prove one room, one animated actor and one original sound from
+the source data before scaling out. The source engine or a compatible runtime may already solve the port.
+
+Use the installed Three.js revision's GLTFLoader or FBXLoader. Match any Draco, meshopt or KTX2 decoder to the
+asset and device. Inspect skin joints, clip names, texture URIs and material slots with the existing glTF Transform
+tool. Clone independent skinned actors with SkeletonUtils.clone. Update each AnimationMixer with elapsed seconds.
+Compare rest pose and a named clip at fixed times. Retarget only after mapping the rest bones, axes, proportions
+and root motion. Check feet, hands, loop seams and contact from front, side and gameplay camera. For paired actions
+align both actors to authored contact markers on a common timeline, test interruption and release, and blend back to
+locomotion. Use CCDIKSolver or the project's existing IK for bounded residual alignment.
+
+For a reconstruction, compare corresponding named landmarks with `tools/placement.mjs` in this skill. Pass the
+project's Three.js module and matching reference/product roots to `comparePlacement`. Test with a rotated parent and
+non-uniform scale. Inspect any signed deviation in the source coordinate frame before moving an object.
+For feet or wheels in a known grounded pose, call `supportContact(THREE, anchor, floor, gravity, {reach, tolerance})`
+in source units. Choose the specific floor or platform. Verify clear door widths against the controller capsule,
+stair rise against step height and camera clearance along actual traversal. Use the existing physics narrow-phase
+for intersections. A bounding-box overlap is only a candidate, and hanging props have different support semantics.
+
+## Rendering and diagnosis
+
+Use WebGLRenderer and GLSL for an existing WebGL project, or WebGPURenderer and TSL when the brief and installed
+revision support them. Test the chosen backend, fallback, shader precision and texture limits on the target.
+Use Linear-sRGB for lighting, sRGB for colour textures, linear for normal/roughness data, and perform output
+conversion once. Validate HDRI reflections with a known roughness range and inspect cast/receive shadows from gameplay.
+NOVA's desktop Three.js diagnostic uses the engine's devtools hook inside the existing browser run. It reports
+material, lighting, animation and draw-call findings. Compare HUD silhouette, contrast under thumb occlusion and
+motion in a playable state. Cross-check a finding against pixels and inspect the same camera after one change.
+
+For a specific implementation use the matching official addon or example from the project's release.
+[Three.js examples](https://github.com/mrdoob/three.js/tree/dev/examples) ·
+[Animation and loader recipes](https://github.com/emiliodominguez/threejs-skills/tree/ac4464c88ea395fc7df938de8db912b81d18c768/skills) ·
+[glTF coordinate and skin conventions](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html)

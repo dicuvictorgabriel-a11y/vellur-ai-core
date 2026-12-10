@@ -25,3 +25,8 @@ detector NOVA runs. Telemetry is disabled with `IMPECCABLE_NO_TELEMETRY=1` and `
 `38c4a0267b7fc7e454a53186992ba30d209f04ac`, `skills/disciplines/create-game-assets/references/art-direction.md`
 (Apache-2.0, `LICENSE-awesome`, `NOTICE-awesome`). NOVA's adapter skill is original. Upstream engine-specific APIs,
 routers, agents, installation scripts and metric thresholds are excluded. Example lighting rigs are optional.
+
+The on-demand Three.js scene diagnostic in `nova-game-visual/tools/scene-doctor.js` is upstream's browser hook at
+[ac4464c](https://github.com/emiliodominguez/threejs-skills/blob/ac4464c88ea395fc7df938de8db912b81d18c768/skills/threejs-scene-doctor/assets/scene-doctor.js),
+MIT, copyright 2026 Emilio Dominguez. Its license accompanies the file. NOVA runs it inside its existing
+Playwright context. The upstream installer, browser launcher and CDN viewer are excluded.

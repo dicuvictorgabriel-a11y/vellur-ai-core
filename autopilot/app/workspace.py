@@ -919,7 +919,24 @@ def register(app: FastAPI, ctrl: Controller, router: Router, agent: AgentManager
         except AgentError as e:
             return JSONResponse({"error": e.code, "message": e.message}, status_code=e.status, headers=PREVIEW_HEADERS)
         ctype = r.headers.get("content-type", "application/octet-stream")
-        content = r.content
+        if request.method == "HEAD" and path.lower().endswith((".wasm", ".pck")) and r.status_code == 200:
+            return Response(status_code=200, headers={**PREVIEW_HEADERS, "Content-Type": ctype,
+                                                      "Content-Length": r.headers.get("content-length", "0")})
+        if request.method == "GET" and path.lower().endswith((".wasm", ".pck")) and not ctype.startswith("text/html"):
+            async def chunks():
+                try:
+                    async for chunk in r.aiter_bytes(256 * 1024):
+                        yield chunk
+                finally:
+                    await r.aclose()
+            headers = dict(PREVIEW_HEADERS)
+            if r.headers.get("content-length") and not r.headers.get("content-encoding"):
+                headers["Content-Length"] = r.headers["content-length"]
+            return StreamingResponse(chunks(), status_code=r.status_code, media_type=ctype, headers=headers)
+        try:
+            content = await r.aread()
+        finally:
+            await r.aclose()
         inner, prefix = f"/tasks/{tid}/preview/", f"/autopilot/preview/{token}/"
         if ctype.startswith("text/html"):          # the runner keeps links inside its own preview path; map it to this link
             content = content.replace(inner.encode(), prefix.encode())

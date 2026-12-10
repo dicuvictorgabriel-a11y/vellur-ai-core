@@ -183,6 +183,16 @@
       "notes": "The agent's own browser. NOVA's gate uses nova-browser-check independently."
     },
     {
+      "id": "nova-godot4",
+      "category": "game development",
+      "source": {"repo": "this repository", "path": "agent/skills/nova-godot4", "license": "same as NOVA"},
+      "integration": "On-demand Godot 4 reference, pinned official editor plus native and Web exports",
+      "listing_chars": 163,
+      "activation": "Godot 4 development outside the Xbox UWP workflow",
+      "conflicts": [],
+      "notes": "Shares NOVA game visual and operability skills. Uses official APIs and demos, with targeted references for rendering, gameplay and export."
+    },
+    {
       "id": "nova-game-visual",
       "category": "game development",
       "source": {

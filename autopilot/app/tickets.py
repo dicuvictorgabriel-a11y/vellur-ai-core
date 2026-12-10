@@ -190,7 +190,7 @@ class Tickets:
     # ── persistence helpers ─────────────────────────────────────────────────────────────────────
     def _event(self, tid: int, kind: str, actor: str = "owner", **data: Any) -> None:
         self.db.x("INSERT INTO ticket_events(ticket_id,ts,kind,actor,data) VALUES(?,?,?,?,?)",
-                  (tid, time.time(), kind, actor, json.dumps(data, default=str)[:20000]))
+                  (tid, time.time(), kind, actor, json.dumps(data, default=str)))
         self.db.x("UPDATE tickets SET updated=? WHERE id=?", (time.time(), tid))
 
     def _row(self, tid: int) -> dict:
@@ -353,9 +353,22 @@ class Tickets:
     async def _start(self, tid: int, prompt: str, mode: str, attachments: list[str], visual: bool) -> dict:
         row = self._row(tid)
         spec = self._tool_spec(row)
+        # Resolve older inputs only through this ticket's run records. Keep originals attached to their
+        # first task for history. A transfer references those immutable uploads without copying their bytes.
+        options = json.loads(row.get("options") or "{}")
+        original = options.get("input_ids") or []
+        inherited = []
+        for old in dict.fromkeys(r["task_id"] for r in self._runs(tid)):
+            inherited.extend(r["id"] for r in self.agent._attachment_rows(old))
+        inherited = list(dict.fromkeys(inherited))
+        attachments = [aid for aid in dict.fromkeys(original + attachments) if aid not in inherited]
+        revisions = [json.loads(e["data"])["text"] for e in self.db.all(
+            "SELECT data FROM ticket_events WHERE ticket_id=? AND kind='revision' ORDER BY id", (tid,))]
         task = await self.agent.create(prompt, row["model"], row["repo"], row["base"], visual, False, attachments,
                                        spec.get("tools"), spec.get("tool_options"), spec.get("analysis"),
-                                       pin_model=bool(json.loads(row.get("options") or "{}").get("pin_model")))
+                                       pin_model=bool(options.get("pin_model")), inherited=inherited, prior_requirements=revisions,
+                                       owner_brief=row["description"] + "\n\n" + self._prompt_tail(
+                                           row, PROFILES.get(row["profile"], PROFILES["development"]), ""))
         self.db.x("INSERT INTO ticket_runs(ticket_id,task_id,revision,mode,created) VALUES(?,?,?,?,?)",
                   (tid, task["id"], row["revision"], mode, time.time()))
         self.agent.set_quality_budget(task["id"], float(row["budget_usd"] or 0))
@@ -382,6 +395,11 @@ class Tickets:
         repo = str(body.get("repo") or "").strip()
         title = str(body.get("title") or "").strip()[:120] or _title_from(description)
         options: dict[str, Any] = {"pin_model": True} if body.get("model") else {}
+        if body.get("attachments"):
+            try:
+                options["input_ids"] = [r["id"] for r in self.agent.attachments.select(body["attachments"])]
+            except ValueError as e:
+                raise TicketError("attachment", str(e)) from e
         studio = body.get("studio")
         if isinstance(studio, dict) and isinstance(studio.get("project_id"), int):
             options["studio"] = {"project_id": studio["project_id"]}     # NOVA Game Studio request (protection applies)

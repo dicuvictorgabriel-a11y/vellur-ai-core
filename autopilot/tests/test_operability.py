@@ -241,7 +241,7 @@ def test_runner_matrix_and_options_follow_the_profile(rn, tmp_path):
 def test_profiles_are_chosen_by_scope_and_backend_tasks_get_none():
     studio = wf.classify(req("Build a Three.js product configurator with an inspector panel."))
     assert studio["operability"] == {"matrix": "full", "viewport": True, "workspace": True, "orientation": True,
-                                         "touch": True, "reason": "3D task"}
+                                         "touch": True, "reason": "3D task", "three_diagnostics": True}
     site = wf.classify(req("Create a website for a bakery with a menu and a contact form."))
     assert site["operability"]["matrix"] == "full" and not site["operability"]["workspace"]
     small = wf.classify(req("Make the button on the settings page green instead of blue."))
