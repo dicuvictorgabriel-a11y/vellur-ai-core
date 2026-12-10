@@ -917,7 +917,7 @@ def register(app: FastAPI, ctrl: Controller, router: Router, agent: AgentManager
     @app.get("/autopilot/api/agent/critic/{tid}")
     async def read_critic(tid: int, request: Request):
         runner_only(request)
-        return await agent.critic.findings(tid)
+        return await agent.critic.findings(tid, consumer="checkpoint tool")
 
     @app.get("/autopilot/api/agent/tasks/{tid}/shots/{name}", dependencies=[Depends(admin)])
     async def task_shot(tid: int, name: str):

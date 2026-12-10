@@ -1181,9 +1181,10 @@ async function basics(s, first) {
 }
 
 // Measure the existing rendered viewport without a second browser, and never during screenshot processing.
-async function framePacing(page) {
-  return page.evaluate(() => new Promise(resolve => {
+async function framePacing(page, sampleMs = 750) {
+  return page.evaluate(sampleMs => new Promise(resolve => {
     const frames = [];
+    const started = performance.now();
     const longFrames = [];
     const observer = PerformanceObserver.supportedEntryTypes?.includes('long-animation-frame')
       ? new PerformanceObserver(list => longFrames.push(...list.getEntries())) : null;
@@ -1195,10 +1196,10 @@ async function framePacing(page) {
         longFrames.push(...observer.takeRecords());
         observer.disconnect();
       }
-      if (frames.length < 5) { resolve(null); return; }
+
       const sorted = frames.slice().sort((a, b) => a - b);
-      const q = p => Math.round(sorted[Math.ceil(sorted.length * p) - 1] * 10) / 10;
-      resolve({ frames: frames.length, p50_ms: q(0.5), p95_ms: q(0.95),
+      const q = p => sorted.length ? Math.round(sorted[Math.ceil(sorted.length * p) - 1] * 10) / 10 : null;
+      resolve({ sample_ms: sampleMs, elapsed_ms: Math.round(performance.now()-started), sparse: frames.length < 5, frames: frames.length, p50_ms: q(0.5), p95_ms: q(0.95),
                 over_50_ms: frames.filter(x => x > 50).length,
                 script_ms: observer ? Math.round(longFrames.reduce((total, entry) =>
                   total + (entry.scripts || []).reduce((ms, script) => ms + script.duration, 0), 0)) : null });
@@ -1208,11 +1209,12 @@ async function framePacing(page) {
       if (before !== undefined) frames.push(now - before);
       before = now;
       first ??= now;
-      if (now - first >= 750) { clearTimeout(timeout); done(); }
+      if (now - first >= sampleMs) { clearTimeout(timeout); done(); }
       else frame = requestAnimationFrame(tick);
     }
     frame = requestAnimationFrame(tick);
-  })).catch(() => null);
+  }), sampleMs).catch(e => ({frames: 0, sparse: true, p50_ms: null, p95_ms: null, over_50_ms: 0,
+                            reason: String(e.message || e).slice(0,200)}));
 }
 
 async function gameplayVisuals(s) {
@@ -1275,7 +1277,27 @@ async function axe(s) {
       const ext = g.getExtension('WEBGL_debug_renderer_info');
       return { supported: true, version: g.getParameter(g.VERSION), renderer: ext ? g.getParameter(ext.UNMASKED_RENDERER_WEBGL) : '' };
     });
-    const vps = opts.viewports && opts.viewports.length ? opts.viewports : [{ name: 'desktop', width: 1280, height: 800 }];
+    // Existing probe context, before loading the product: a browser responsiveness control.
+    result.preflight = { raf: await framePacing(probe, 150),
+      software: /swiftshader|llvmpipe|softpipe|software/i.test(result.webgl2.renderer || '') };
+    result.preflight.clear = await probe.evaluate(() => {
+      const canvas = document.createElement('canvas');
+      const gl = canvas.getContext('webgl2');
+      if (!gl) return [];
+      const samples = [];
+      for (const [width, height] of [[1440,900], [800,450]]) {
+        canvas.width = width; canvas.height = height;
+        gl.viewport(0,0,width,height);
+        gl.clearColor(0.2,0.3,0.4,1);
+        gl.clear(gl.COLOR_BUFFER_BIT); gl.finish();
+        const t = performance.now();
+        for (let i=0; i<4; i++) { gl.clear(gl.COLOR_BUFFER_BIT); gl.finish(); }
+        samples.push({width, height, clear_ms: (performance.now()-t)/4});
+      }
+      gl.getExtension('WEBGL_lose_context')?.loseContext();
+      return samples;
+    }).catch(() => []);
+    const vps = opts.preflight_only ? [] : opts.viewports && opts.viewports.length ? opts.viewports : [{ name: 'desktop', width: 1280, height: 800 }];
     const scanOn = new Set(opts.controls || []);
     let wsSel = null, desktopNames = null;
     for (let i = 0; i < vps.length; i++) {
@@ -1286,6 +1308,18 @@ async function axe(s) {
       let t0 = Date.now();
       const lap = (k) => { const t = Date.now(); timing[k] = (timing[k] || 0) + t - t0; t0 = t; };
       await s.open();
+      if ((i === 0 || vp.name === 'mobile') &&
+          await s.page.evaluate(() => Boolean(document.querySelector('canvas'))).catch(() => false)) {
+        s.out.performance = await framePacing(s.page);
+        if ((s.out.performance?.frames >= 2 && s.out.performance.p50_ms >= 500) ||
+            (s.out.performance?.frames < 2 && s.out.performance.elapsed_ms >= 2000)) {
+          result.performance_limited = true;
+          result.error = 'Workload frame interval >=500 ms. Interactive verification unavailable; compare preflight, resource limits and a reduced scene before retrying.';
+          result.viewports.push(s.out);
+          await s.close();
+          break;
+        }
+      }
       if (opts.godot4_web) {
         const ready = await s.page.waitForFunction(() => {
           const status = document.querySelector('#status');
@@ -1333,10 +1367,19 @@ async function axe(s) {
       const isPhone = vp.name === 'mobile';
       if (!s.game && opts.workspace && isPhone) s.out.panels = await s.panels(s.wsInfo);
       if ((i === 0 || isPhone) && (s.game || (opts.workspace && s.out.contexts.some(c => c.ok && /^webgl/.test(c.type))))) {
-        s.out.performance = await framePacing(s.page);
+        s.out.performance ||= await framePacing(s.page);
         if (s.game) s.out.gameplay.visual = await gameplayVisuals(s);
       }
       lap('basics');
+      if ((s.out.performance?.frames >= 2 && s.out.performance.p50_ms >= 500) ||
+            (s.out.performance?.frames < 2 && s.out.performance.elapsed_ms >= 2000)) {
+        result.performance_limited = true;
+        result.error = 'Workload frame interval >=500 ms. Interactive verification unavailable; compare preflight, resource limits and a reduced scene before retrying.';
+        s.out.ms = timing;
+        result.viewports.push(s.out);
+        await s.close();
+        break;
+      }
       if (opts.reach && isPhone && desktopNames) {
         const norm = (n) => n.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
         const have = new Set((await s.names()).map((c) => norm(c.name)).filter(Boolean));
@@ -1439,7 +1482,7 @@ async function axe(s) {
         await wk.close().catch(() => {});
       }
     }
-    result.ok = true;
+    result.ok = !result.performance_limited;
   } catch (e) {
     result.error = String(e && e.message || e).split('\n')[0].slice(0, 500);
   } finally {

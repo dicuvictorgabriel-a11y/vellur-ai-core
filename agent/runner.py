@@ -1967,6 +1967,20 @@ def read_controls(repo):
     return good, (f"{dropped} entr{'y' if dropped == 1 else 'ies'} of {CONTROLS_FILE} had an unsupported shape and were ignored" if dropped else "")
 
 
+def browser_resources():
+    """Read kernel facts in the actual worker container, never infer host resources from emulation."""
+    facts = {}
+    for name in ("cpu.max", "cpu.stat", "memory.max", "memory.current", "memory.events", "pids.max", "pids.current"):
+        with contextlib.suppress(OSError):
+            with open("/sys/fs/cgroup/" + name) as f:
+                facts[name] = f.read(2048).strip()
+    for mount in ("/dev/shm", "/tmp"):
+        with contextlib.suppress(OSError):
+            stat = os.statvfs(mount)
+            facts[mount] = {"total": stat.f_blocks * stat.f_frsize, "available": stat.f_bavail * stat.f_frsize}
+    return facts
+
+
 def browser_facts(tid, t, spec, env):
     plan = preview_plan(t)
     if plan["mode"] in ("none", "model"):
@@ -1980,6 +1994,15 @@ def browser_facts(tid, t, spec, env):
         if why:
             return {"ran": False, "preview": "command", "unavailable": True,
                     "reason": f"the preview did not start: {why}"[:600]}
+    resources = browser_resources()
+    cache_path = os.path.join(t["dir"], "browser-diagnostics.json")
+    key = hashlib.sha256(json.dumps([browser_fingerprint(os.path.join(t["dir"], "repo"), spec), exe,
+        {k: resources.get(k) for k in ("cpu.max", "memory.max", "pids.max")}], sort_keys=True).encode()).hexdigest()
+    if not spec.get("force_browser"):
+        with contextlib.suppress(OSError, ValueError, KeyError):
+            cached = json.load(open(cache_path))
+            if cached["key"] == key and time.time() - cached["time"] < 120:
+                return {**cached["facts"], "diagnostic_reused": True, "seconds": 0}
     opts, inv_note = browser_opts(tid, t, spec, exe)
     shots = opts["outdir"]
     benv = dict(env, NODE_PATH=node_path(), TMPDIR=task_tmp(t))
@@ -1994,6 +2017,7 @@ def browser_facts(tid, t, spec, env):
         data = {"ok": False, "error": f"the browser check timed out after {VERIFY_TIMEOUT['browser']}s"}
     except (OSError, ValueError) as e:
         data = {"ok": False, "error": f"{type(e).__name__}: {str(e)[:300]}"}
+    data["resources"] = {"before": resources, "after": browser_resources()}
     data.update(ran=bool(data.get("ok")), preview=plan["mode"], seconds=round(time.time() - t0, 1),
                 matrix=[v["name"] for v in opts["viewports"]])
     if inv_note:
@@ -2001,6 +2025,17 @@ def browser_facts(tid, t, spec, env):
     if not data.get("ok"):
         data["unavailable"] = True
         data["reason"] = data.get("error") or "the browser could not run"
+    if data.get("performance_limited"):
+        with open(cache_path + ".tmp", "w") as f:
+            json.dump({"key": key, "time": time.time(), "facts": data}, f)
+        os.replace(cache_path + ".tmp", cache_path)
+        notes = os.path.join(t["dir"], "repo", ".nova")
+        os.makedirs(notes, exist_ok=True)
+        with open(os.path.join(notes, "browser-diagnostics.json"), "w") as f:
+            json.dump({"source_fingerprint": key, "facts": data,
+                       "next": "Compare the control page, actual workload, renderer and resource deltas. "
+                               "Do not repeat unchanged clicks/reloads. Verification is incomplete. "
+                               "force_browser=true requests a fresh check."}, f)
     # The agent may open NOVA's screenshots on a correction (vision models): copies inside the never-published .nova/.
     own = os.path.join(t["dir"], "repo", ".nova", "verify")
     with contextlib.suppress(OSError):

@@ -16,3 +16,12 @@ Check render and physics time, draw calls, memory, initial download and spawn de
 - [Web export and browser caveats](https://docs.godotengine.org/en/stable/tutorials/export/exporting_for_web.html)
 - [Renderers and feature matrix](https://docs.godotengine.org/en/stable/tutorials/rendering/renderers.html)
 - [Linux export](https://docs.godotengine.org/en/stable/tutorials/export/exporting_for_linux.html) · [Windows export](https://docs.godotengine.org/en/stable/tutorials/export/exporting_for_windows.html) · [macOS export](https://docs.godotengine.org/en/stable/tutorials/export/exporting_for_macos.html)
+
+For browser timeouts, run the existing checker once in preflight mode:
+`nova-browser-check '{"preflight_only":true}'` (use the installed Chromium path through its existing `exe` option if needed).
+It reports blank-page rAF responsiveness, renderer and GL clear timings. Compare with gameplay at identical backing
+resolution. Read `.nova/browser-diagnostics.json` before repeating diagnostics. A successful plain-page click and a
+slow Godot page narrow the problem to the loaded workload and its rendering environment. Measure an empty Godot
+scene, shadows/materials, draw calls, physics cost and CPU throttling before attribution. Stable DOM geometry or a
+forced click does not repair a blocked main thread. After two equivalent timeouts, switch to this comparison and
+preserve the result. A lower resolution alone cannot establish physical-device performance.

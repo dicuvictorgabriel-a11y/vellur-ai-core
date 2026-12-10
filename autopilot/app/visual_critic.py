@@ -80,7 +80,26 @@ class VisualCritic:
     async def revision(self, tid):
         return (await self.agent._runner("GET", f"/tasks/{tid}/visual-state")).json()["revision"]
 
+    def record(self, tid, stage, result):
+        state = self.state(tid)
+        entry = {"stage": stage, "time": time.time(), **result}
+        history = state.get("history", [])
+        # Polling the same disposition should not produce an event storm.
+        if history and {k: v for k,v in history[-1].items() if k != "time"} == {k:v for k,v in entry.items() if k != "time"}:
+            return
+        state["history"] = [*history, entry][-24:]
+        self.db.kv_set(f"visual_critic_{tid}", state)
+
     async def submit(self, tid, data):
+        try:
+            result = await self._submit(tid, data)
+        except Exception as error:
+            result = {"status": "unavailable", "reason": type(error).__name__}
+        if result.get("status") != "disabled":
+            self.record(tid, "submission", result)
+        return result
+
+    async def _submit(self, tid, data):
         s = self.state(tid)
         cfg = CriticConfig(**s["config"])
         if not cfg.enabled:
@@ -208,16 +227,19 @@ class VisualCritic:
                       recorded_usd=self.router.tag_cost(tag))
         s["result"] = result
         self.db.kv_set(f"visual_critic_{tid}", s)
+        self.record(tid, "assessment", result)
         self.agent._ev(tid, int((self.agent.task(tid) or {}).get("runs") or 1), "notice",
                        text=f"Visual critic {result['status']}. Advisory evidence available at the next checkpoint.")
 
-    async def findings(self, tid):
+    async def findings(self, tid, consumer=""):
         s = self.state(tid)
         if not s["config"].get("enabled"):
             return {"status": "disabled"}
         result = s.get("result") or {"status": "pending" if tid in self.jobs and not self.jobs[tid].done() else "idle"}
         if result.get("revision") and await self.revision(tid) != result["revision"]:
             return {"status": "stale"}
+        if consumer and result.get("status") == "ready":
+            self.record(tid, "delivery", {"consumer": consumer, **result})
         return result
 
     async def close(self):

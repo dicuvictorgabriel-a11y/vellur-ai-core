@@ -917,7 +917,7 @@ class AgentManager:
             return ""
         text = wfi.prompt_section(w)
         if self.critic.state(tid)["config"].get("enabled"):
-            text += ("\nVisual critic is experimental and asynchronous. At a natural preview checkpoint run "
+            text += ("\nVisual critic is experimental and asynchronous. Save gameplay checkpoint PNGs with vellur-screenshot into $VELLUR_SHOTS. Images in $TMPDIR are not imported. At that checkpoint run "
                      "`nova-critic` for current advisory findings. Continue productive work while pending. "
                      "Confirm findings against the actual scene before correcting, preserving owner requirements.")
         if w.get("class") == "xbox_game":     # the Game Engine Registry with NOVA's live evidence (app/engines.py)
@@ -1339,12 +1339,14 @@ class AgentManager:
             quality = self.quality(tid)
             checklist = quality.get("checklist") or {}
             if self.critic.state(tid)["config"].get("enabled"):
-                findings = await self.critic.findings(tid)
+                findings = await self.critic.findings(tid, consumer="continuation preparation")
                 critic_state = self.critic.state(tid)
                 if (findings.get("status") == "ready" and findings.get("findings")
                         and critic_state.get("delivered_revision") != findings.get("revision")):
                     critic_state["delivered_revision"] = findings.get("revision")
                     self.db.kv_set(f"visual_critic_{tid}", critic_state)
+                    self.critic.record(tid, "prompt injection", {"revision": findings.get("revision"),
+                        "findings": findings["findings"], "run": run})
                     prompt += "\nVisual critic advisory, verify before acting: " + json.dumps(findings["findings"])[:4000]
             brief = "\n\n".join([quality.get("owner_brief") or t["prompt"], *quality.get("revision_briefs", [])])
             strict = checklist.get("source_port") or qa.source_port(t["prompt"]) or qa.source_port(prompt)
@@ -1662,7 +1664,7 @@ class AgentManager:
             self.db.kv_set(f"visual_critic_{tid}", critic_state)
             from .visual_critic import ReviewInput
             with contextlib.suppress(Exception):
-                await self.critic.submit(tid, ReviewInput(purpose="Current development checkpoint", shots=names[-3:]))
+                await self.critic.submit(tid, ReviewInput(purpose="Current development checkpoint", shots=names[-1:]))
 
     def shot_path(self, tid: int, name: str) -> Optional[str]:
         if not SHOT_RE.match(name or ""):

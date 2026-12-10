@@ -15,7 +15,7 @@ Authenticated task creation accepts an optional `visual_critic` object. The owne
 
 The target must be an existing usable API provider with vision capability and known token prices. Listing it in allowed_targets explicitly permits that separate reviewer for this task. Leave the feature disabled for tasks whose model restrictions prohibit a critic. No model is selected automatically and no GPU is provisioned. The execution route remains the task's selected route.
 
-New imported screenshots trigger batched assessment while the execution agent works. An enabled workflow tells the primary agent to run `nova-critic` at a natural preview checkpoint. Pending means continue working. Findings are also supplied once per source revision on an existing continuation. No extra continuation is started for critic findings.
+New imported screenshots automatically submit the latest single screenshot while the execution agent works. Explicit checkpoint submissions can still batch up to three viewpoints within the configured allowance. An enabled workflow tells the primary agent to run `nova-critic` at a natural preview checkpoint. Pending means continue working. Findings are also supplied once per source revision on an existing continuation. No extra continuation is started for critic findings.
 
 `nova-critic submit FILE.json` accepts a compact scene contract from the project's Godot, Three.js, Blender or UI inspection code.
 
@@ -39,7 +39,7 @@ For UI screenshots use the existing browser capture. For Godot/Three.js use actu
 - The $0.03 allowance is configurable up to $1. Provider-reported charges and token estimates are separate. The allowance bounds local reservations, while a provider can bill differently from estimated rates. An absolute external billing cap requires provider support.
 - Unavailable providers, malformed images, invalid JSON, low-confidence findings, exhausted allowance and timeouts fall back without blocking mandatory QA. Response size and findings are capped.
 - Results are untrusted advisory evidence. The primary agent must confirm a correction and preserve requirements. Nothing promotes a critic claim to verified Knowledge, weakens mandatory QA or grants shell access.
-- Per-task GET configuration and task details expose attempt count, reserved cost, latest target, duration and recorded critic cost. The usage ledger tags calls as `critic:{id}`. These costs are separate from existing execution-only task totals.
+- Per-task GET configuration and task details expose attempt count, reserved cost, latest target, duration and recorded critic cost. A bounded history records submission dispositions, assessments, checkpoint readback and prompt inclusion. Readback or inclusion alone cannot prove that the agent acted on a recommendation. The usage ledger tags calls as `critic:{id}`. These costs are separate from existing execution-only task totals.
 
 ## Reuse review
 
