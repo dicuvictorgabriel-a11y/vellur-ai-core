@@ -16,6 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from pydantic import BaseModel, Field
 
 from .agent import AgentError, AgentManager
+from .visual_critic import CriticConfig, ReviewInput
 from .budget import month_key
 from .context import ContextService
 from .images import ImageError, ImageService, wants_image
@@ -69,6 +70,7 @@ class TaskBody(BaseModel):
     tools: list[str] = Field(default_factory=list)
     tool_options: dict = Field(default_factory=dict)
     analysis: dict = Field(default_factory=dict)
+    visual_critic: Optional[CriticConfig] = None
 
 
 class FollowBody(BaseModel):
@@ -770,7 +772,7 @@ def register(app: FastAPI, ctrl: Controller, router: Router, agent: AgentManager
         try:
             visual, shots = visual_prefs(body)
             return await agent.create(body.prompt, body.model, body.repo, body.base, visual, shots, body.attachments,
-                                      body.tools, body.tool_options, body.analysis)
+                                      body.tools, body.tool_options, body.analysis, critic_config=body.visual_critic)
         except AgentError as e:
             return err(e)
 
@@ -800,6 +802,8 @@ def register(app: FastAPI, ctrl: Controller, router: Router, agent: AgentManager
                          (json.dumps(tid),))
             detail["conversation_id"] = int(row["key"].rsplit("_", 1)[1]) if row else None
             detail["tools"] = agent.task_tools(tid).get("tools", [])
+            if agent.critic.state(tid)["config"].get("enabled"):
+                detail["visual_critic"] = agent.critic.state(tid)
             return detail
         except AgentError as e:
             return err(e)
@@ -882,6 +886,26 @@ def register(app: FastAPI, ctrl: Controller, router: Router, agent: AgentManager
             return agent.diff(tid)
         except AgentError as e:
             return err(e)
+
+    @app.put("/autopilot/api/agent/tasks/{tid}/visual-critic", dependencies=[Depends(admin_write)])
+    async def configure_critic(tid: int, body: CriticConfig):
+        if not agent.task(tid):
+            raise HTTPException(404, "unknown task")
+        return agent.critic.configure(tid, body)
+
+    @app.get("/autopilot/api/agent/tasks/{tid}/visual-critic", dependencies=[Depends(admin)])
+    async def critic_state(tid: int):
+        return agent.critic.state(tid)
+
+    @app.post("/autopilot/api/agent/critic/{tid}")
+    async def request_critic(tid: int, body: ReviewInput, request: Request):
+        runner_only(request)
+        return await agent.critic.submit(tid, body)
+
+    @app.get("/autopilot/api/agent/critic/{tid}")
+    async def read_critic(tid: int, request: Request):
+        runner_only(request)
+        return await agent.critic.findings(tid)
 
     @app.get("/autopilot/api/agent/tasks/{tid}/shots/{name}", dependencies=[Depends(admin)])
     async def task_shot(tid: int, name: str):

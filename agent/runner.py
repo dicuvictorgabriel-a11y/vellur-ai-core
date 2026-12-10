@@ -2970,6 +2970,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, {"stat": stat.decode(errors="replace"), "diff": diff.decode(errors="replace")})
         if method == "GET" and action == "files":
             return self.send(200, {"files": changed_files(repo, lazy="lazy=1" in self.path.split("?", 1)[-1])})
+        if method == "GET" and action == "visual-state":
+            return self.send(200, {"revision": fingerprint(repo)})
         if method == "GET" and action == "blob":
             # parse_qs decodes "+" as a space, as httpx encodes it (2026-12-08, task 61: every changed file with a
             # space in its name answered 404, and Publish said the workspace no longer existed)
