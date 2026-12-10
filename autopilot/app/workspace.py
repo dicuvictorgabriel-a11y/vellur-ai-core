@@ -887,6 +887,18 @@ def register(app: FastAPI, ctrl: Controller, router: Router, agent: AgentManager
         except AgentError as e:
             return err(e)
 
+    @app.get("/autopilot/api/agent/visual-critic/models", dependencies=[Depends(admin)])
+    async def critic_models():
+        models = []
+        for model in router.models():
+            target = model["target"]
+            info = router.info(target)
+            if (info and info.get("kind") == "api" and router.supports(target, "vision")
+                    and router.price(target) is not None
+                    and router.usable(target, fallback=False, capability="vision")[0]):
+                models.append({"target": target, "price": router.price(target)})
+        return {"models": models}
+
     @app.put("/autopilot/api/agent/tasks/{tid}/visual-critic", dependencies=[Depends(admin_write)])
     async def configure_critic(tid: int, body: CriticConfig):
         if not agent.task(tid):

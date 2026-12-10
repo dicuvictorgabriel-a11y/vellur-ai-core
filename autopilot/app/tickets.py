@@ -32,6 +32,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from .agent import FINAL, AgentError, AgentManager
+from .visual_critic import CriticConfig
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS tickets (
@@ -364,9 +365,11 @@ class Tickets:
         attachments = [aid for aid in dict.fromkeys(original + attachments) if aid not in inherited]
         revisions = [json.loads(e["data"])["text"] for e in self.db.all(
             "SELECT data FROM ticket_events WHERE ticket_id=? AND kind='revision' ORDER BY id", (tid,))]
-        task = await self.agent.create(prompt, row["model"], row["repo"], row["base"], visual, False, attachments,
+        critic = CriticConfig(**options["visual_critic"]) if options.get("visual_critic") else None
+        task = await self.agent.create(prompt, row["model"], row["repo"], row["base"], visual,
+                                       bool(critic and critic.enabled), attachments,
                                        spec.get("tools"), spec.get("tool_options"), spec.get("analysis"),
-                                       pin_model=bool(options.get("pin_model")), inherited=inherited, prior_requirements=revisions,
+                                       pin_model=bool(options.get("pin_model")), inherited=inherited, prior_requirements=revisions, critic_config=critic,
                                        owner_brief=row["description"] + "\n\n" + self._prompt_tail(
                                            row, PROFILES.get(row["profile"], PROFILES["development"]), ""))
         self.db.x("INSERT INTO ticket_runs(ticket_id,task_id,revision,mode,created) VALUES(?,?,?,?,?)",
@@ -395,6 +398,16 @@ class Tickets:
         repo = str(body.get("repo") or "").strip()
         title = str(body.get("title") or "").strip()[:120] or _title_from(description)
         options: dict[str, Any] = {"pin_model": True} if body.get("model") else {}
+        if body.get("visual_critic"):
+            config = CriticConfig(**body["visual_critic"])
+            if config.enabled:
+                info = self.agent.router.info(config.target)
+                ok, _, reason = self.agent.router.usable(config.target, fallback=False, capability="vision")
+                if (config.target not in config.allowed_targets or not info or info.get("kind") != "api"
+                        or not self.agent.router.supports(config.target, "vision") or not ok
+                        or self.agent.router.price(config.target) is None):
+                    raise TicketError("invalid", reason or "Choose an available visual reviewer with known pricing")
+            options["visual_critic"] = config.model_dump()
         if body.get("attachments"):
             try:
                 options["input_ids"] = [r["id"] for r in self.agent.attachments.select(body["attachments"])]
@@ -612,6 +625,7 @@ class TicketBody(BaseModel):
     budget_usd: float = 0
     attachments: list[str] = Field(default_factory=list)
     visual_inspection: bool = False
+    visual_critic: Optional[CriticConfig] = None
     start: bool = True
     analysis_target: str = ""
     analysis_authorized: bool = False

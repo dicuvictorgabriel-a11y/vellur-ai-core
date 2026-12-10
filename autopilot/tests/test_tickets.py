@@ -192,3 +192,35 @@ async def test_openrouter_errors_are_reported_not_raised(rig):
     router.update_provider("openrouter", {"api_key": "sk-or-v1-" + "z" * 40})
     o = [p for p in (await Billing(router).overview())["providers"] if p["name"] == "openrouter"][0]
     assert o["balance"] is None and any("cannot read" in e for e in o["errors"])
+
+
+async def test_visual_judge_configuration_reaches_ticket_execution(agents, monkeypatch):
+    ctrl, router, manager, runner, gh, admin = agents()
+    target = "review:vision"
+    original_info, original_usable = router.info, router.usable
+    monkeypatch.setattr(router, "info", lambda t: {"kind": "api"} if t == target else original_info(t))
+    monkeypatch.setattr(router, "supports", lambda t, cap: t == target and cap == "vision")
+    monkeypatch.setattr(router, "price", lambda t: (0.01, 0.1) if t == target else None)
+    monkeypatch.setattr(router, "usable", lambda t, **kw: (True, "", "") if t == target else original_usable(t, **kw))
+    config = {"enabled": True, "target": target, "allowed_targets": [target], "budget_usd": 0.03}
+    response = await admin.post("/autopilot/api/tickets", headers=WRITE,
+                               json={"description": "Build an accessible room", "visual_critic": config})
+    assert response.status_code == 200, response.text
+    tid = response.json()["task_id"]
+    assert manager.critic.state(tid)["config"] == config
+    options = json.loads(ctrl.db.one("SELECT options FROM tickets WHERE id=?", (response.json()["id"],))["options"])
+    assert options["visual_critic"] == config
+    await wait_final(manager, tid)
+    assert runner.meta["auto_screenshots"] is True
+    assert "nova-critic" in runner.meta["prompt"] or not ctrl.settings.get()["agent_workflow_intelligence"]
+    await manager.close()
+
+
+async def test_visual_judge_rejects_unavailable_target_before_creating_ticket(agents):
+    ctrl, router, manager, runner, gh, admin = agents()
+    response = await admin.post("/autopilot/api/tickets", headers=WRITE,
+        json={"description": "Build a room", "visual_critic": {
+            "enabled": True, "target": "missing:vision", "allowed_targets": ["missing:vision"]}})
+    assert response.status_code == 400
+    assert not ctrl.db.all("SELECT id FROM tickets")
+    await manager.close()
