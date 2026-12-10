@@ -152,6 +152,7 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify({ profile }),
     }),
+  criticModels: () => request<{ models: Array<{ target: string; price: [number, number] }> }>("agent/visual-critic/models"),
   createTask: (body: Json) => request<AgentTask>("agent/tasks", { method: "POST", body: JSON.stringify(body) }),
   sendTaskMessage: (id: number, text: string, attachments: string[] = []) =>
     request<Json>(`agent/tasks/${id}/messages`, {

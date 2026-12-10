@@ -4,6 +4,9 @@ The feature is off by default. It reuses NOVA's controller, router/provider cred
 
 ## Configuration and checkpoints
 
+In Service Desk, open New request and enable Visual judge below the execution model. Choose a configured vision model and the review allowance, initially $0.03. Submit request starts the task with that permission and automatic screenshots. An empty model list links to Models for provider/catalog/pricing setup. Review is off on each new form until explicitly enabled. The choice is retained in ticket options for recovery executions.
+
+
 Authenticated task creation accepts an optional `visual_critic` object. The owner can also PUT the same object to `/autopilot/api/agent/tasks/{id}/visual-critic` using the existing authenticated CSRF-protected API.
 
 ```json

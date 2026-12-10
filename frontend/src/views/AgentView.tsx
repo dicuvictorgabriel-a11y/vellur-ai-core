@@ -244,6 +244,12 @@ export function NewRequest() {
   const [priority, setPriority] = useState("normal");
   const [budget, setBudget] = useState("");
   const [visual, setVisual] = useState(false);
+  const [criticEnabled, setCriticEnabled] = useState(false);
+  const [criticTarget, setCriticTarget] = useState("");
+  const [criticBudget, setCriticBudget] = useState("0.03");
+  const criticModels = useAsync(() => criticEnabled ? api.criticModels() : Promise.resolve({ models: [] }), [criticEnabled]);
+  const criticReady = !criticEnabled || (Boolean(criticModels.data?.models.some((m) => m.target === criticTarget))
+    && Number(criticBudget) > 0 && Number(criticBudget) <= 1);
   const [target, setTarget] = useState("");
   const [authorized, setAuthorized] = useState(false);
   const [webAnalysis, setWebAnalysis] = useState(false);
@@ -332,7 +338,7 @@ export function NewRequest() {
 
   const create = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!prompt.trim() || !analysisReady || !repoReady) return;
+    if (!prompt.trim() || !analysisReady || !repoReady || !criticReady) return;
     setBusy(true);
     setError("");
     try {
@@ -359,6 +365,8 @@ export function NewRequest() {
         acceptance: acceptance.trim(),
         budget_usd: Number(budget) || 0,
         visual_inspection: visual,
+        ...(criticEnabled ? { visual_critic: { enabled: true, target: criticTarget,
+          allowed_targets: [criticTarget], budget_usd: Number(criticBudget) } } : {}),
         attachments: att.items.map((x) => x.id),
         ...(analysis
           ? { analysis_target: target.trim(), analysis_authorized: authorized, analysis_web: webAllowed && webAnalysis, expected_output: expected.trim() }
@@ -520,6 +528,30 @@ export function NewRequest() {
             })}
           </fieldset>
 
+          <fieldset className="ag-field">
+            <legend className="ag-label">Visual judge</legend>
+            <label className="ag-small">
+              <input type="checkbox" checked={criticEnabled} onChange={(e) => setCriticEnabled(e.target.checked)} />
+              Enable experimental visual review for this request
+            </label>
+            {criticEnabled ? <>
+              <Select id="critic-model" labelText="Visual reviewer" value={criticTarget}
+                onChange={(e) => setCriticTarget(e.target.value)}
+                helperText={criticModels.loading ? "Loading available models…" : "This separately permits the selected model to review screenshots."}>
+                <SelectItem value="" text="Choose a vision model" />
+                {(criticModels.data?.models || []).map((m) => <SelectItem key={m.target} value={m.target} text={m.target} />)}
+              </Select>
+              {criticModels.error ? <p role="alert" className="ag-small">Could not load visual models. Try disabling and enabling the judge.</p> : null}
+              {!criticModels.loading && !criticModels.error && !criticModels.data?.models.length ?
+                <p className="ag-small">Configure a vision model and its pricing in <a href="#/models">Models</a>.</p> : null}
+              <TextInput id="critic-budget" labelText="Visual review allowance (USD)" inputMode="decimal"
+                value={criticBudget} onChange={(e) => setCriticBudget(e.target.value)}
+                invalid={!(Number(criticBudget) > 0 && Number(criticBudget) <= 1)} invalidText="Enter an amount above 0 and up to 1 USD." />
+              <p className="ag-small">Up to three background assessments. The execution model remains selected above.
+                Provider charges can differ from the reserved estimate.</p>
+            </> : null}
+          </fieldset>
+
           <button type="button" className="ag-advanced" aria-expanded={showAdvanced} onClick={() => setShowAdvanced(!showAdvanced)}>
             {showAdvanced ? "Hide" : "Show"} advanced options
           </button>
@@ -566,7 +598,7 @@ export function NewRequest() {
             </div>
           ) : null}
 
-          <button type="submit" className="n-btn is-primary ag-start" disabled={busy || !prompt.trim() || !analysisReady || !repoReady}>
+          <button type="submit" className="n-btn is-primary ag-start" disabled={busy || !prompt.trim() || !analysisReady || !repoReady || !criticReady}>
             <Play size={16} /> {busy ? busyText : "Submit request"}
           </button>
           {analysis && !analysisReady && !reaBlocked ? <p className="ag-small ag-need">Add what to analyse and confirm that you are authorized.</p> : null}
