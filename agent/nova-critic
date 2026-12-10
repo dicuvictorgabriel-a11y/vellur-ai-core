@@ -1,0 +1,25 @@
+#!/usr/bin/env python3
+"""Read asynchronous review at a checkpoint, or submit a scene contract with 'submit FILE.json'."""
+import json
+import os
+from pathlib import Path
+import sys
+import urllib.request
+
+tid = int(os.environ["VELLUR_TASK_ID"])
+base = os.environ.get("VELLUR_IMAGE_URL", "http://autopilot:8080/autopilot/api/agent/images").rsplit("/images", 1)[0]
+body = None
+if len(sys.argv) == 3 and sys.argv[1] == "submit":
+    data = Path(sys.argv[2]).read_bytes()
+    if len(data) > 16000:
+        sys.exit("scene contract too large")
+    body = json.dumps(json.loads(data)).encode()
+elif len(sys.argv) != 1:
+    sys.exit(__doc__)
+req = urllib.request.Request(f"{base}/critic/{tid}", data=body,
+    headers={"X-Runner-Secret": os.environ["VELLUR_RUNNER_SECRET"], "Content-Type": "application/json"})
+try:
+    with urllib.request.urlopen(req, timeout=5) as response:
+        print(response.read(16000).decode())
+except OSError as error:
+    print(json.dumps({"status": "unavailable", "reason": type(error).__name__}))

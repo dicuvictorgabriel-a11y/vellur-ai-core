@@ -130,7 +130,7 @@ cp -r "$SRC/autopilot/app/static/." "$DEST/autopilot/app/static/"   # includes s
 chmod -R u=rwX,go=rX "$DEST/autopilot/app"
 install -d -m 755 "$DEST/agent"
 install -m 644 "$SRC/agent/Dockerfile" "$SRC/agent/runner.py" "$DEST/agent/"
-install -m 755 "$SRC/agent/vellur-screenshot" "$SRC/agent/vellur-image" "$SRC/agent/nova-rea-mcp" "$SRC/agent/nova-browser-check" "$SRC/agent/nova-webcheck" "$SRC/agent/nova-xbox" "$SRC/agent/nova-godot4" "$SRC/agent/nova-unity" "$SRC/agent/nova-director" "$SRC/agent/nova-assets" "$SRC/agent/nova-capabilities" "$DEST/agent/"
+install -m 755 "$SRC/agent/vellur-screenshot" "$SRC/agent/vellur-image" "$SRC/agent/nova-rea-mcp" "$SRC/agent/nova-browser-check" "$SRC/agent/nova-webcheck" "$SRC/agent/nova-xbox" "$SRC/agent/nova-godot4" "$SRC/agent/nova-unity" "$SRC/agent/nova-director" "$SRC/agent/nova-assets" "$SRC/agent/nova-critic" "$SRC/agent/nova-capabilities" "$DEST/agent/"
 rm -rf -- "$DEST/agent/skills"; cp -r "$SRC/agent/skills" "$DEST/agent/"   # vendored agent skills (docs/intelligence)
 chmod -R u=rwX,go=rX "$DEST/agent/skills"
 cp -r "$SRC/agent/tools" "$DEST/agent/"

@@ -7,3 +7,5 @@ openappx[sign]==0.7.0
 pynacl==1.6.2
 # fastapi 0.162.7's telemetry calls opentelemetry-api's old get_logger signature; 1.46.0 (2026-12-04) breaks every request.
 opentelemetry-api==1.45.3
+# Bounded screenshot thumbnails for opt-in critic deduplication (no model call).
+Pillow==13.0.0

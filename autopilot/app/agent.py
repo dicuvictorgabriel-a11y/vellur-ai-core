@@ -599,6 +599,8 @@ class AgentManager:
         self.learning = Learning(self.knowledge)
         from .context import ContextService
         self.context = ContextService(self.db)
+        from .visual_critic import VisualCritic
+        self.critic = VisualCritic(self)
         from .knowledge import RELEASE_RECORDS
         for source, record in RELEASE_RECORDS:
             self.knowledge.ensure(source, record)
@@ -914,6 +916,10 @@ class AgentManager:
         if not w:
             return ""
         text = wfi.prompt_section(w)
+        if self.critic.state(tid)["config"].get("enabled"):
+            text += ("\nVisual critic is experimental and asynchronous. At a natural preview checkpoint run "
+                     "`nova-critic` for current advisory findings. Continue productive work while pending. "
+                     "Confirm findings against the actual scene before correcting, preserving owner requirements.")
         if w.get("class") == "xbox_game":     # the Game Engine Registry with NOVA's live evidence (app/engines.py)
             text += "\n" + engine_registry.prompt_summary(self.db)
             row = self.db.one("SELECT prompt FROM tasks WHERE id=?", (tid,)) or {}
@@ -1125,7 +1131,7 @@ class AgentManager:
                      auto_screenshots: bool = False, attachments: Optional[list[str]] = None,
                      tools: Optional[list] = None, tool_options: Optional[dict] = None,
                      analysis: Optional[dict] = None, *, pin_model: bool = True,
-                     inherited: Optional[list[str]] = None, prior_requirements: Optional[list[str]] = None, owner_brief: str = "") -> dict:
+                     inherited: Optional[list[str]] = None, prior_requirements: Optional[list[str]] = None, owner_brief: str = "", critic_config=None) -> dict:
         prompt, repo, base = (prompt or "").strip(), (repo or "").strip(), (base or "").strip()
         tool_spec = self._check_tools(tools, tool_options, analysis)
         if not 5 <= len(prompt) <= 20000:
@@ -1181,6 +1187,8 @@ class AgentManager:
         if vision_note:
             self._ev(tid, 1, "notice", text=vision_note)
         self.db.event("info", "agent", f"task {tid} created", repo=repo, model=model)
+        if critic_config is not None:
+            self.critic.configure(tid, critic_config)
         self._jobs[tid] = asyncio.create_task(self._drive(tid, prompt, first=True, visual_inspection=visual_inspection, auto_screenshots=auto_screenshots))
         return self.task(tid)
 
@@ -1330,6 +1338,14 @@ class AgentManager:
             self._set(tid, state="preparing")
             quality = self.quality(tid)
             checklist = quality.get("checklist") or {}
+            if self.critic.state(tid)["config"].get("enabled"):
+                findings = await self.critic.findings(tid)
+                critic_state = self.critic.state(tid)
+                if (findings.get("status") == "ready" and findings.get("findings")
+                        and critic_state.get("delivered_revision") != findings.get("revision")):
+                    critic_state["delivered_revision"] = findings.get("revision")
+                    self.db.kv_set(f"visual_critic_{tid}", critic_state)
+                    prompt += "\nVisual critic advisory, verify before acting: " + json.dumps(findings["findings"])[:4000]
             brief = "\n\n".join([quality.get("owner_brief") or t["prompt"], *quality.get("revision_briefs", [])])
             strict = checklist.get("source_port") or qa.source_port(t["prompt"]) or qa.source_port(prompt)
             rows = self._attachment_rows(tid)
@@ -1640,6 +1656,13 @@ class AgentManager:
                 with open(os.path.join(folder, n), "wb") as f:
                     f.write(png)
                 self._ev(tid, run, "shot", name=n)
+        critic_state = self.critic.state(tid)
+        if critic_state["config"].get("enabled") and critic_state.get("auto_shots") != names[-3:]:
+            critic_state["auto_shots"] = names[-3:]
+            self.db.kv_set(f"visual_critic_{tid}", critic_state)
+            from .visual_critic import ReviewInput
+            with contextlib.suppress(Exception):
+                await self.critic.submit(tid, ReviewInput(purpose="Current development checkpoint", shots=names[-3:]))
 
     def shot_path(self, tid: int, name: str) -> Optional[str]:
         if not SHOT_RE.match(name or ""):
@@ -2122,6 +2145,7 @@ class AgentManager:
 
     async def close(self) -> None:
         self._closing = True
+        await self.critic.close()
         for j in list(self._jobs.values()):
             j.cancel()
             with contextlib.suppress(BaseException):
