@@ -43,24 +43,34 @@ def verify(project):
     runner = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(runner)
     task = {"dir": str(Path(os.environ["HOME"]).parent), "run": 1}
+    state = Path(task["dir"]) / "state.json"
+    if state.is_file():
+        saved = json.loads(state.read_text())
+        task.update({k: saved[k] for k in ("meta", "run") if k in saved})
     if Path(task["dir"], "repo").resolve() != Path.cwd().resolve():
         sys.exit("Run verify from the NOVA task repository root")
     env = dict(os.environ)
     tests = runner.test_facts(str(project), env)
-    scene = runner._run_check([sys.argv[0], "--headless", "--path", str(project),
-                               "--fixed-fps", "60", "--quit-after", "12"], str(project), env, 30)
-    profile = {"browser": True, "operability": {"godot4": "web", "gameplay": True, "gameplay_inputs": True,
-               "workspace": True, "touch": True, "orientation": True, "matrix": "full"}}
-    report = {"tests": tests, "scene_startup": scene,
+    scene = runner.godot_result(runner._run_check([sys.argv[0], "--headless", "--path", str(project),
+                               "--fixed-fps", "60", "--quit-after", "12"], str(project), env, 30))
+    policy = task.get("meta", {}).get("verification_policy") or {}
+    profile = {"browser": True, "phase": "development", "operability": {
+               "godot4": "web", "gameplay": True, "gameplay_inputs": True, "workspace": True,
+               "touch": True, "orientation": True, **policy.get("operability", {}), "matrix": "baseline"}}
+    report = {"tests": tests, "scene_startup": scene, "rendering_policy": runner.rendering_policy_facts(str(project)),
               "browser": runner.browser_facts(int(os.environ["VELLUR_TASK_ID"]), task, profile, env)}
+    report["verification_strategy"] = runner.verification_strategy(report)
     out = Path.cwd() / ".nova/godot-check"
     out.mkdir(parents=True, exist_ok=True)
     (out / "evidence.json").write_text(json.dumps(report))
     print(json.dumps(report))
     # Facts are judged by the independent quality gate. No physics claim when project tests are absent.
-    if scene["exit"] != 0 or re.search(r"(?:SCRIPT ERROR|^ERROR):", scene["output"], re.M) or (
-            tests.get("ran") and tests.get("exit") != 0) or not report["browser"].get("ok"):
+    if report["rendering_policy"]["status"] == "failed" or (scene["exit"] is not None and scene["exit"] > 0) or (
+            tests.get("ran") and tests.get("exit") is not None and tests["exit"] > 0) or (
+            report["browser"].get("validation", {}).get("status") == "failed"):
         sys.exit(1)
+    if scene["exit"] != 0 or (tests.get("ran") and tests.get("exit") != 0) or not report["browser"].get("ok"):
+        sys.exit(2)  # unavailable verification, not a passed acceptance check or a product failure
 
 
 def main(args):

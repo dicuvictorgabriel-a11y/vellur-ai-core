@@ -48,7 +48,7 @@ async def test_source_bound_capture_rejects_stale_assessment(harness):
     assert agent.router.calls == 0
 
 
-async def test_native_opencode_capture_feedback_correction(agents, tmp_path, monkeypatch):
+async def test_native_opencode_capture_feedback_correction(agents, tmp_path, monkeypatch, rn):
     """Real OpenCode, runner, Chromium, controller and router. Model responses are scripted, never paid."""
     binary = os.environ.get("OPENCODE_BIN", "")
     if not binary or not Path(binary).exists():
@@ -82,6 +82,8 @@ console.log(process.argv[4]);})().catch(e=>{console.error(e);process.exit(1)});
 """)
     class Primary(ScriptedModel):
         received = False
+        review_available = False
+        received_alternative = False
         def decide(self, body):
             if not body.get("tools"):
                 return {"text": "Controlled visual task"}
@@ -94,10 +96,16 @@ console.log(process.argv[4]);})().catch(e=>{console.error(e);process.exit(1)});
             if n == 1:
                 return {"tool": "bash", "args": {"description": "Capture current scene",
                     "command": f'node "{capture}" "{pw}" "$VELLUR_PREVIEW_URL" "$TMPDIR/before.png"'}}
-            if "NOVA visual review" in system:
+            self.review_available = self.review_available or "NOVA visual review" in system
+            if n == 2:
+                rn.record_verification_limit({"dir":str(work/"t1")},
+                    {"reason":"Controlled unavailable locator fixture", "classification":"verification_unavailable"})
+                return {"tool":"read", "args":{"filePath":"/usr/local/bin/nova-browser-check", "offset":400}}
+            if self.review_available and not self.received:
                 self.received = True
                 return {"tool": "edit", "args": {"filePath": scene, "oldString": "background:#000", "newString": "background:#fff"}}
             tools = "\n".join(text_of(m.get("content")) for m in body["messages"] if m.get("role") == "tool")
+            self.received_alternative = self.received_alternative or "verification_unavailable" in tools
             if "background:#fff" in tools or self.received:
                 return {"text": "STATUS: COMPLETE"}
             if n < 7:
@@ -155,6 +163,9 @@ console.log(process.argv[4]);})().catch(e=>{console.error(e);process.exit(1)});
         assert primary.received, (state, (tmp_path/"runner.log").read_text()[-3000:])
         assert "background:#fff" in Path(work,"t1/repo/index.html").read_text()
         assert state["attempts"] == 1
+        assert primary.received_alternative
+        runner_state=(await manager._runner("GET",f"/tasks/{tid}")).json()
+        assert runner_state["execution"]["infrastructure_inspections_reused"] == 1
         assert any(row["stage"]=="delivery" and row.get("consumer")=="native model request boundary" for row in state["history"])
         assert len(list(Path(work,"t1/shots").glob("critic-*.png"))) == 1
         after = tmp_path / "after.png"
