@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import uuid
 from urllib.parse import unquote, urlsplit
 
@@ -84,7 +85,7 @@ def identity(uid, root, browser=False):
     return drop
 
 
-def execute(project, run, argv, timeout=60):
+def execute(project, run, argv, timeout=60, budget_bytes=None):
     root, uid = workspace(project)
     if not isinstance(argv, list) or not argv or len(argv) > 40 or any(not isinstance(a, str) or len(a) > 4000 for a in argv):
         raise ValueError("argv must be a bounded string array")
@@ -104,11 +105,21 @@ def execute(project, run, argv, timeout=60):
                 os.killpg(p.pid, signal.SIGKILL)
                 raise ValueError("run already executing")
             PROCESSES[run] = p
-        timed_out = False
+        timed_out = False;quota_exceeded=False;deadline=time.monotonic()+timeout
         try:
-            p.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            timed_out = True
+            while True:
+                try:
+                    p.wait(timeout=min(.5,max(.01,deadline-time.monotonic())));break
+                except subprocess.TimeoutExpired:
+                    if time.monotonic()>=deadline:timed_out=True;break
+                    if budget_bytes:
+                        try:
+                            check=subprocess.run([sys.executable,__file__,'--files',str(root)],
+                                input=b'{"action":"usage"}',capture_output=True,timeout=2,
+                                env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'},preexec_fn=identity(uid,root))
+                            usage=json.loads(check.stdout)
+                            if check.returncode or usage['bytes']>budget_bytes or usage['files']>2000:quota_exceeded=True;break
+                        except (subprocess.TimeoutExpired,ValueError,KeyError):quota_exceeded=True;break
         finally:
             # Also kill detached descendants in the original group after normal exit.
             try:
@@ -121,12 +132,34 @@ def execute(project, run, argv, timeout=60):
                 PROCESSES.pop(run, None)
     text = output.read_bytes()[:24000].decode("utf-8", "replace")
     output.unlink(missing_ok=True)
-    return {"exit_code": p.returncode, "timed_out": timed_out, "output": text}
+    return {"exit_code": p.returncode, "timed_out": timed_out, "quota_exceeded":quota_exceeded,"output": text}
 
 
 def file_operation(root, body):
     # This function runs ONLY after dropping to the project's uid/gid.
     action = body['action']
+    if action=='usage':
+        total=0;count=0
+        for path in root.rglob('*'):
+            if path.is_file() and not path.is_symlink():
+                total+=path.stat().st_size;count+=1
+                if count>5000:raise ValueError('workspace file count limit')
+        return {'bytes':total,'files':count}
+    if action=='asset_chunk':
+        path=target(root,body.get('path',''));stat=path.stat()
+        if not path.is_file() or stat.st_size>64*1024**2:raise ValueError('asset size limit')
+        offset=body.get('offset',0)
+        if type(offset) is not int or not 0<=offset<=stat.st_size:raise ValueError('invalid asset offset')
+        tag=[stat.st_dev,stat.st_ino,stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns]
+        if body.get('tag') is not None and body['tag']!=tag:raise ValueError('asset changed')
+        result={'total':stat.st_size,'tag':tag}
+        with path.open('rb') as stream:
+            if offset==0:
+                result['sha256']=hashlib.file_digest(stream,'sha256').hexdigest();stream.seek(0)
+            stream.seek(offset);raw=stream.read(512*1024)
+        after=path.stat()
+        if [after.st_dev,after.st_ino,after.st_size,after.st_mtime_ns,after.st_ctime_ns]!=tag:raise ValueError('asset changed')
+        return {**result,'base64':base64.b64encode(raw).decode(),'bytes':len(raw)}
     if action=='fingerprint':
         hashes={};total=0
         for path in root.rglob('*'):
@@ -143,6 +176,10 @@ def file_operation(root, body):
         return {"files": [str(p.relative_to(root)) for p in root.rglob("*") if p.is_file() and not p.is_symlink()][:400]}
     path = target(root, body.get("path", ""))
     if action in ('write', 'write_binary'):
+        if body.get('create_only') and path.exists():raise ValueError('file already exists; read and provide its hash')
+        if body.get('expected_sha256') is not None:
+            if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest()!=body['expected_sha256']:
+                raise ValueError('file changed; read before editing')
         content = body.get("content")
         if action == 'write_binary':
             raw = base64.b64decode(body.get('base64',''), validate=True)
@@ -185,12 +222,13 @@ def verify_project(root):
                 if any(p.startswith('.') or p=='attachments' for p in Path(name).parts):raise ValueError()
                 if path.suffix.lower() not in {'.html','.css','.js','.mjs','.json','.png','.jpg','.jpeg','.svg','.webp','.gif','.woff','.woff2','.wasm','.data','.pck','.ogg','.mp3','.wav','.ico'}:raise ValueError()
                 if not path.is_file():raise ValueError()
-                seen[name]=hashlib.sha256(path.read_bytes()).hexdigest()
+                with path.open('rb') as stream:seen[name]=hashlib.file_digest(stream,'sha256').hexdigest()
             except (ValueError,OSError):
                 self.send_error(404);return
             super().do_GET()
         def end_headers(self):
-            self.send_header('Content-Security-Policy',"sandbox allow-scripts allow-pointer-lock; default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self'")
+            # Local verifier serves only project assets, with no owner session/API and no egress.
+            self.send_header('Content-Security-Policy',"sandbox allow-scripts allow-same-origin allow-pointer-lock; default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self'")
             super().end_headers()
     server=ThreadingHTTPServer(('127.0.0.1',0),functools.partial(Preview,directory=str(root)))
     thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
@@ -219,8 +257,8 @@ def operate(body):
         kill_project_processes(uid)
         return {'cancelled': True}
     if action == 'command':
-        return execute(body['project'], body['run'], body['argv'], body.get('timeout', 60))
-    if action not in {'read', 'artifact', 'write', 'write_binary', 'list', 'verify', 'fingerprint'}:
+        return execute(body['project'], body['run'], body['argv'], body.get('timeout', 60),body.get('budget_bytes'))
+    if action not in {'read', 'artifact', 'asset_chunk', 'usage', 'write', 'write_binary', 'list', 'verify', 'fingerprint'}:
         raise ValueError('unsupported operation')
     if action=='verify':kill_project_processes(uid)
     result = subprocess.run([sys.executable, __file__, '--files', str(root)], cwd=ROOT,

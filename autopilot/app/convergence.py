@@ -16,7 +16,7 @@ from urllib.parse import quote, urlsplit, unquote
 import uuid
 
 from fastapi import Depends, HTTPException, Request
-from fastapi.responses import Response
+from fastapi.responses import Response, StreamingResponse
 import httpx
 
 from .auth import Auth, COOKIE
@@ -271,7 +271,7 @@ class Convergence:
     def grant(self,run,kind,data):
         token=secrets.token_urlsafe(32)
         self.db.x('INSERT INTO cv_grants VALUES(?,?,?,?,?,?)',(hashlib.sha256(token.encode()).hexdigest(),run['project'],run['id'],kind,json.dumps(data),time.time()+24*3600))
-        origin=self.private.get('public_origin','https://nova-lab.vellurdigital.com')
+        origin=self.private.get('preview_origin') or self.private.get('public_origin','https://nova-lab.vellurdigital.com')
         return origin+'/convergence/view/'+token+'/'
 
     async def verify(self,rid,inline=False):
@@ -451,11 +451,15 @@ def register(app, ctrl, private):
         return await service.verify(rid)
 
     @app.get('/convergence/view/{token}/{path:path}')
-    async def shared(token:str,path:str):
+    async def shared(token:str,path:str,request:Request):
         grant=service.db.one('SELECT * FROM cv_grants WHERE hash=? AND expires>?',(hashlib.sha256(token.encode()).hexdigest(),time.time()))
         if not grant:raise HTTPException(404)
         data=json.loads(grant['data'])
         headers={'Content-Security-Policy':"sandbox allow-scripts allow-pointer-lock; default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self'",'X-Content-Type-Options':'nosniff','Cache-Control':'private, no-store','Referrer-Policy':'no-referrer'}
+        # Same-origin assets only on a dedicated static hostname with no owner APIs/cookies.
+        preview_host=urlsplit(private.get('preview_origin','')).hostname
+        if preview_host and request.url.hostname==preview_host:
+            headers['Content-Security-Policy']=headers['Content-Security-Policy'].replace('sandbox allow-scripts ','sandbox allow-scripts allow-same-origin ')
         if grant['kind']=='screenshot' and path=='screenshot.png':
             source=Path(private.get('data_dir','/data'))/'verification'/(data['id']+'.png')
             if not source.is_file():raise HTTPException(404)
@@ -464,10 +468,17 @@ def register(app, ctrl, private):
                 raise HTTPException(410,'Screenshot changed; request a fresh verified link')
             return Response(raw,media_type='image/png',headers=headers)
         if grant['kind']!='preview' or path not in data:raise HTTPException(404)
-        artifact=await service.worker({'project':grant['project'],'run':'shared','action':'artifact','path':path})
+        artifact=await service.worker({'project':grant['project'],'run':'shared','action':'asset_chunk','path':path,'offset':0})
         if artifact['sha256']!=data[path]:raise HTTPException(410,'Preview changed; request a fresh verified link')
-        return Response(base64.b64decode(artifact['base64']) if 'base64' in artifact else artifact.get('content',''),
-            media_type=mimetypes.guess_type(path)[0] or 'application/octet-stream',headers=headers)
+        async def chunks():
+            part=artifact;offset=0
+            while True:
+                yield base64.b64decode(part['base64']);offset+=part['bytes']
+                if offset>=part['total']:break
+                part=await service.worker({'project':grant['project'],'run':'shared','action':'asset_chunk','path':path,'offset':offset,'tag':artifact['tag']})
+                if not part['bytes']:raise RuntimeError('preview stream truncated')
+        headers['Content-Length']=str(artifact['total'])
+        return StreamingResponse(chunks(),media_type=mimetypes.guess_type(path)[0] or 'application/octet-stream',headers=headers)
 
     @app.get(PREFIX + "/files/{project}/{path:path}", dependencies=[Depends(owner)])
     async def file(project: int, path: str):
@@ -484,4 +495,6 @@ def register(app, ctrl, private):
             raise HTTPException(401)
         return await service.tool(body)
 
+    from .convergence_scopes import register as register_scopes
+    register_scopes(app,service,owner)
     return service
