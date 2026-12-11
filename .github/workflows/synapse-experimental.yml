@@ -1,7 +1,7 @@
 name: SYNAPSE experimental contracts
 on:
   push:
-    branches: [codex/synapse-convergence]
+    branches: [codex/synapse-convergence, codex/convergence-implementation]
   workflow_dispatch:
 permissions:
   contents: read
@@ -25,7 +25,7 @@ jobs:
         run: pip install -r autopilot/requirements-dev.txt
       - name: Deterministic contract, agent and Service Desk regressions
         working-directory: autopilot
-        run: python -m pytest -q tests/test_synapse.py tests/test_synapse_contract.py tests/test_agent.py tests/test_tickets.py
+        run: python -m pytest -q tests/test_synapse.py tests/test_synapse_contract.py tests/test_convergence.py tests/test_agent.py tests/test_tickets.py
   frontend:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -42,3 +42,7 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run build
+      - name: Build experimental mobile workspace
+        run: npm run build
+        env:
+          VITE_CONVERGENCE: "1"

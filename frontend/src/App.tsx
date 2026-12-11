@@ -23,6 +23,7 @@ const InfraView = lazy(() => import("./views/InfraView").then((m) => ({ default:
 const StudioView = lazy(() => import("./views/StudioView").then((m) => ({ default: m.StudioView })));
 const LiveView = lazy(() => import("./views/LiveView").then((m) => ({ default: m.LiveView })));
 const GameStudioView = lazy(() => import("./views/gamestudio/GameStudioView").then((m) => ({ default: m.GameStudioView })));
+const ConvergenceStudio = lazy(() => import("./views/ConvergenceStudio").then((m) => ({ default: m.ConvergenceStudio })));
 
 export function App() {
   const { me, loading } = useAuth();
@@ -39,6 +40,8 @@ export function App() {
   }
   if (!me?.logged_in) return <LoginScreen />;
   if (me.must_change) return <ChangePasswordScreen />;
+
+  if (import.meta.env.VITE_CONVERGENCE === "1") return <Suspense fallback={<Loading label="Deschid workspace-ul" />}><ConvergenceStudio /></Suspense>;
 
   const view = (() => {
     switch (route.name) {

@@ -1,0 +1,62 @@
+name: nova-convergence
+services:
+  controller:
+    build:
+      context: ./source
+      dockerfile: dev/convergence.controller.Dockerfile
+    image: nova-convergence/controller:experimental
+    restart: unless-stopped
+    environment:
+      AUTOPILOT_DATA_DIR: /data
+      AUTOPILOT_LIVE: "0"
+      AUTOPILOT_PUBLIC_ORIGIN: https://nova-lab.vellurdigital.com
+      CONVERGENCE_PRIVATE_FILE: /run/private.json
+    volumes:
+      - data:/data
+      - ./private.json:/run/private.json:ro
+      - ./password-verifier.json:/run/password-verifier.json:ro
+      - executor-ipc:/run/executor
+    ports: ["127.0.0.1:3341:8080"]
+    networks:
+      control:
+        aliases: [nova-convergence]
+    read_only: true
+    tmpfs: ["/tmp:size=32m"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 256m
+    cpus: 0.3
+    pids_limit: 128
+    logging:
+      options: {max-size: 5m, max-file: "2"}
+  executor:
+    build:
+      context: ./source
+      dockerfile: dev/convergence.executor.Dockerfile
+    image: nova-convergence/executor:experimental
+    restart: unless-stopped
+    init: true
+    volumes:
+      - work:/work
+      - ./executor-key:/run/secrets/tool_key:ro
+      - executor-ipc:/run/executor
+    network_mode: none
+    read_only: true
+    tmpfs: ["/tmp:size=64m,exec"]
+    shm_size: 128m
+    cap_drop: [ALL]
+    cap_add: [SETUID, SETGID, CHOWN, KILL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 768m
+    cpus: 0.6
+    pids_limit: 192
+    logging:
+      options: {max-size: 5m, max-file: "2"}
+networks:
+  control:
+    external: true
+    name: nova-n8n_default
+volumes:
+  data: {}
+  work: {}
+  executor-ipc: {}
