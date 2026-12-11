@@ -36,8 +36,9 @@ class ScopedRuntime:
         self.db.x('CREATE TABLE IF NOT EXISTS cv_scope_calls(scope TEXT NOT NULL,execution TEXT NOT NULL,created REAL NOT NULL,PRIMARY KEY(scope,execution))')
 
     def context_for(self,row):
-        scope=self.db.one('SELECT * FROM cv_runtime_scopes WHERE project=? AND enabled=1 AND expires>?',(row['project'],time.time()))
-        if not scope or row['agent_id'] not in json.loads(scope['agents']):return None
+        # Correlation identifies a Lab lease, not a fixed-project permission grant.
+        # Each consumer must still enforce its own project and native caller policy.
+        if not row or row['agent_id']!=self.service.private.get('agent_id'):return None
         data='vision-lab-v1:'+digest({k:row[k] for k in ('id','project','agent_id','version','digest')})
         proof=hmac.new(self.service.private['tool_key'].encode(),data.encode(),hashlib.sha256).hexdigest()
         return row['id']+'.'+proof

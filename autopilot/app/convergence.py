@@ -178,6 +178,10 @@ class Convergence:
         result = {**latest,"text": text, "approvals": approvals, "response_id": data.get("id")}
         # Native completion is not independent verification of a deliverable.
         state = "waiting_approval" if approvals else ('succeeded' if latest.get('verification',{}).get('verified') else "unverified")
+        if hasattr(self,'capabilities') and self.db.one("SELECT id FROM cv_delegations WHERE run=? AND state IN ('issued','running')",(rid,)):
+            state='running'
+        elif hasattr(self,'capabilities') and self.db.one('SELECT id FROM cv_delegations WHERE run=?',(rid,)):
+            state=self.get(rid)['state']
         self.db.x("UPDATE cv_runs SET state=?,conversation=?,thread=?,result=?,updated=? WHERE id=? AND state NOT IN ('cancelled','interrupted')",
                   (state, conversation, thread, json.dumps(result), time.time(), rid))
         self.event(rid, "approval_requested" if approvals else "agent_finished", {"text": text, "approval_count": len(approvals)})
@@ -266,6 +270,7 @@ class Convergence:
         self.db.x("UPDATE cv_runs SET state='cancelled',updated=? WHERE id=?",(time.time(),rid))
         job=self.jobs.get(rid)
         if job:job.cancel()
+        if hasattr(self,'capabilities'):await self.capabilities.cancel(rid)
         await self.worker({'project':row['project'],'run':rid,'action':'cancel'})
         self.event(rid,'cancelled',{'source':source})
         return {'state':'cancelled'}
@@ -329,6 +334,7 @@ class Convergence:
 
     async def close(self):
         jobs = list(self.jobs.values())
+        if hasattr(self,'capabilities'):jobs+=list(self.capabilities.jobs.values())
         for job in jobs:
             job.cancel()
         await asyncio.gather(*jobs, return_exceptions=True)
@@ -385,6 +391,14 @@ def register(app, ctrl, private):
                     raise HTTPException(400, 'input too long: '+name)
         pseudo={'id':'workflow:'+selected['workflow_id'],'activeVersionId':selected['live_version']}
         rid,fresh=service.admit({'project':body.get('project'),'message':json.dumps(inputs),'service':sid},request.headers.get('Idempotency-Key'),pseudo)
+        if selected['input_schema'].get('x-nova-runtime'):
+            if fresh:
+                try:await service.capabilities.start(rid,sid,inputs,'owner-service:'+rid)
+                except Exception:
+                    service.db.x("UPDATE cv_runs SET state='failed',updated=? WHERE id=? AND state='running'",(time.time(),rid))
+                    service.event(rid,'capability_rejected',{'service':sid})
+                    raise
+            return service.get(rid)
         async def execute():
             try:
                 # The URL is derived only from the verified published workflow's Webhook node.
@@ -499,4 +513,6 @@ def register(app, ctrl, private):
 
     from .convergence_scopes import register as register_scopes
     register_scopes(app,service,owner)
+    from .convergence_capabilities import register as register_capabilities
+    register_capabilities(app,service)
     return service
