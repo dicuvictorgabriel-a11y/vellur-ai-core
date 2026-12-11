@@ -22,13 +22,14 @@ async def scoped(tmp_path):
         if req.url.host=='n8n':
             if req.url.path.startswith('/api/v1/executions/'):return httpx.Response(200,json=identity)
             if req.url.path=='/api/v1/workflows/wrapper':return httpx.Response(200,json={'id':'wrapper','activeVersionId':'approved-v1'})
+            if req.url.path=='/api/v1/agents/agent':return httpx.Response(200,json={'id':'agent','activeVersionId':'agent-v1'})
             raise AssertionError(str(req.url))
         body=json.loads(req.content);calls.append(body)
         if body['action']=='usage':result={'bytes':100,'files':2}
         elif body['action']=='fingerprint':result={'fingerprint':'fixed-source','files':{}}
         elif body['action']=='verify':result={'verified':True,'manifest':{'index.html':'sha'},'report':{'ok':True}}
         elif body['action']=='read' and body['path']=='export_presets.cfg':result={'content':'[preset.0]\nname="Web"\nplatform="Web"\n[preset.0.options]\nvariant/thread_support=false\n'}
-        else:result={'exit_code':0,'path':body.get('path'),'sha256':'sha','content':'source'}
+        else:result={'exit_code':0,'path':body.get('path'),'sha256':'a'*64,'content':'source'}
         return httpx.Response(200,json=result)
     s=Convergence(db,{'n8n_url':'http://n8n','worker_url':'http://worker','api_key':'test-api-key','tool_key':'test-tool-key','agent_id':'agent','tool_workflows':['legacy'],'public_origin':'https://lab.invalid','data_dir':str(tmp_path)},httpx.MockTransport(transport))
     db.x('INSERT INTO cv_projects VALUES(7,?,1)',('VISION',))
@@ -155,6 +156,95 @@ async def test_independent_verification_reuses_existing_gate(scoped):
     result=await scope.tool(KEY,request('verify'))
     assert result['verification']['verified'] and '/convergence/view/' in result['preview_url']
     assert [c['action'] for c in calls]==['fingerprint','verify','fingerprint']
+
+
+def lab(scoped,bind=True,project=7):
+    scope,s,identity,_=scoped
+    if project!=7:s.db.x('INSERT INTO cv_projects VALUES(8,?,1)',('Other project',))
+    rid,_=s.admit({'project':project,'message':'actual Lab request'},'lab-request-identity',{'id':'agent','activeVersionId':'agent-v1'})
+    native={'agentId':'agent','threadId':'agent:webhook:conversation','runId':'native-run','toolCallId':'native-call','integrationType':'webhook'}
+    identity['data']={'parentAgentRun':native}
+    if bind:s.db.x('UPDATE cv_runs SET thread=?,conversation=? WHERE id=?',(native['threadId'],'conversation',rid))
+    return rid
+
+
+@pytest.mark.asyncio
+async def test_lab_reuses_parent_admission_without_capacity_deadlock(scoped):
+    scope,s,_,calls=scoped;rid=lab(scoped)
+    result=await scope.tool(KEY,request())
+    assert result['operation_id']==rid and calls[-1]['run']==rid
+    assert s.get(rid)['state']=='running' and len(s.db.all('SELECT id FROM cv_runs'))==1
+    assert await scope.tool(KEY,request())==result
+    assert len(calls)==1
+    with pytest.raises(HTTPException):await scope.tool(KEY,request(path='different.gd'))
+
+
+@pytest.mark.asyncio
+async def test_first_lab_call_binds_only_verified_context_and_native_parent(scoped):
+    scope,s,identity,_=scoped;rid=lab(scoped,bind=False)
+    context=scope.context_for(s.get(rid))
+    result=await scope.tool(KEY,request(lab_context=context))
+    assert result['operation_id']==rid and s.get(rid)['thread']==identity['data']['parentAgentRun']['threadId']
+    identity['data']['parentAgentRun']['threadId']='agent:webhook:another-session'
+    with pytest.raises(HTTPException) as e:await scope.tool(KEY,request(eid='2',lab_context=context))
+    assert e.value.status_code==403
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('bad',['forged','0'*32+'.'+'a'*64])
+async def test_forged_initial_lab_context_does_not_bind_or_execute(scoped,bad):
+    scope,s,_,calls=scoped;rid=lab(scoped,bind=False)
+    with pytest.raises(HTTPException) as e:await scope.tool(KEY,request(lab_context=bad))
+    assert e.value.status_code==403 and not calls and s.get(rid)['thread'] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('change',[{'integrationType':'n8n_chat'},{'runId':''},{'toolCallId':''}])
+async def test_real_context_still_requires_matching_native_webhook_provenance(scoped,change):
+    scope,s,identity,calls=scoped;rid=lab(scoped,bind=False)
+    context=scope.context_for(s.get(rid));identity['data']['parentAgentRun'].update(change)
+    with pytest.raises(HTTPException) as e:await scope.tool(KEY,request(lab_context=context))
+    assert e.value.status_code==403 and not calls and s.get(rid)['thread'] is None
+
+
+@pytest.mark.asyncio
+async def test_lab_project_cancellation_and_version_boundaries(scoped):
+    scope,s,identity,calls=scoped;rid=lab(scoped,project=8)
+    with pytest.raises(HTTPException):await scope.tool(KEY,request())
+    s.db.x('UPDATE cv_runs SET project=7,state=? WHERE id=?',('cancelled',rid))
+    with pytest.raises(HTTPException):await scope.tool(KEY,request())
+    s.db.x('UPDATE cv_runs SET state=?,version=? WHERE id=?',('running','different-version',rid))
+    with pytest.raises(HTTPException):await scope.tool(KEY,request())
+    assert not calls
+
+
+@pytest.mark.asyncio
+async def test_bound_lab_verification_and_revoke_keep_shared_lifecycle(scoped):
+    scope,s,_,calls=scoped;rid=lab(scoped)
+    result=await scope.tool(KEY,request('verify'))
+    assert result['verification']['verified'] and s.get(rid)['state']=='running'
+    assert s.get(rid)['result']['verification']['verified']
+    await scope.tool(KEY,request('write',eid='2',content='changed'))
+    assert 'verification' not in s.get(rid)['result']
+    await scope.revoke('project-vision')
+    assert s.get(rid)['state']=='cancelled' and calls[-1]['action']=='cancel'
+
+
+@pytest.mark.asyncio
+async def test_versioned_read_does_not_accept_stale_content(scoped):
+    scope,s,_,_=scoped;rid=lab(scoped)
+    result=await scope.tool(KEY,request(expected_sha256='a'*64))
+    assert result['ok'] and result['operation_id']==rid
+    with pytest.raises(HTTPException) as e:await scope.tool(KEY,request(eid='2',expected_sha256='b'*64))
+    assert e.value.status_code==409 and s.get(rid)['state']=='running'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('payload',[{'payload':{'action':'status'}},{'action':'status','args':{}}])
+async def test_payload_errors_are_diagnostic_400_without_authorization_changes(scoped,payload):
+    scope,_,_,calls=scoped
+    with pytest.raises(HTTPException) as e:await scope.tool(KEY,{'execution_id':'1','payload':payload})
+    assert e.value.status_code==400 and not calls
 
 
 @pytest.fixture

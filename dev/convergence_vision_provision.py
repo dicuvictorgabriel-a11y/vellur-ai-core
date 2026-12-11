@@ -47,19 +47,24 @@ agent=api('GET','agents/'+receipt['agent_id']);before=root/'backups'/'vision-age
 config=copy.deepcopy(agent['config'])
 if any(t.get('name')=='vision_runtime' for t in config.get('tools',[])):raise SystemExit('VISION tool already present; review instead of overwriting')
 config['tools'].append({'type':'workflow','workflowId':workflow['id'],'workflow':workflow['name'],'name':'vision_runtime','requireApproval':False,
-    'description':'Preauthorized bounded routine Godot development in PROJECT VISION only. No shell, deletion, host or production access. JSON payload: status,list,read(path),write(path,content,expected_sha256 for edits),godot_info,godot_import,godot_run,godot_export,verify. Real receipts include ok,project_id,operation_id. Available to standalone sessions without a NOVA task lease.'})
+    'description':'Preauthorized bounded routine Godot development in PROJECT VISION, standalone or the same project in NOVA Lab. No shell, deletion, host or production access. JSON payload: status,list,read(path,optional expected_sha256),write(path,content,expected_sha256 for edits),godot_info,godot_import,godot_run,godot_export,verify. In Lab copy envelope runtime_context into lab_context inside the operation JSON string.',
+    'inputs':{'payload':{'mode':'ai','description':'One operation JSON string, e.g. {"action":"status","lab_context":"<runtime_context from NOVA input>"}. Do not nest payload or add args. Standalone calls omit lab_context. Read after write with expected_sha256 from its receipt.'}}})
 config['instructions']+='''
 
 ## PROJECT VISION preauthorized workspace
 The owner granted vision_runtime a dedicated revocable service identity for the fixed
-PROJECT VISION workspace. In standalone n8n/Assistant work on PROJECT VISION, use this
-tool for the supported bounded routine operations without requesting per-operation
-approval. It is not a general shell or infrastructure permission. Keep the existing
-nova_runtime approvals for ordinary NOVA Lab requests and other projects; do not use
-VISION as a fallback to bypass a rejection or write another project's files.
+PROJECT VISION workspace. In standalone n8n/Assistant work or NOVA Lab work on this
+same project, use this tool for supported bounded routine operations without requesting
+per-operation approval. In Lab copy runtime_context from the original authenticated
+NOVA envelope into lab_context inside the operation JSON string. The backend verifies
+native provenance and the existing lease; do not invent task/project/session identity.
+Do not nest payload or add args. Standalone calls omit lab_context. Keep nova_runtime
+approvals for other owner-authorized work; never bypass a rejection or another project.
 Use the status response for the actual project identifier; never invent one. New
 files use write(path,content). Before editing an existing file, read it and pass its
-sha256 as expected_sha256. Paths are relative, no hidden/control files or traversal.
+sha256 as expected_sha256. For a read after writing, also provide expected_sha256 from
+the write receipt to request that exact version. Paths are relative, no hidden/control
+files or traversal.
 Godot operations are fixed headless commands. Use Compatibility rendering and a Web
 preset with variant/thread_support=false. Then godot_import, godot_run, godot_export
 and verify. Inspect ok and exit_code: a tool response alone is not success. verify

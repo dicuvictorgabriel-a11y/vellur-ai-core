@@ -6,6 +6,7 @@ never filled in or trusted from a model. Legacy native authorization remains sep
 """
 import asyncio
 import hashlib
+import hmac
 import json
 from pathlib import PurePosixPath
 import re
@@ -34,6 +35,40 @@ class ScopedRuntime:
         self.db.x('CREATE TABLE IF NOT EXISTS cv_runtime_scopes(id TEXT PRIMARY KEY,project INTEGER NOT NULL,secret_hash TEXT UNIQUE NOT NULL,workflow TEXT NOT NULL,workflow_version TEXT NOT NULL,agents TEXT NOT NULL,enabled INTEGER NOT NULL,expires REAL NOT NULL,policy INTEGER NOT NULL)')
         self.db.x('CREATE TABLE IF NOT EXISTS cv_scope_calls(scope TEXT NOT NULL,execution TEXT NOT NULL,created REAL NOT NULL,PRIMARY KEY(scope,execution))')
 
+    def context_for(self,row):
+        scope=self.db.one('SELECT * FROM cv_runtime_scopes WHERE project=? AND enabled=1 AND expires>?',(row['project'],time.time()))
+        if not scope or row['agent_id'] not in json.loads(scope['agents']):return None
+        data='vision-lab-v1:'+digest({k:row[k] for k in ('id','project','agent_id','version','digest')})
+        proof=hmac.new(self.service.private['tool_key'].encode(),data.encode(),hashlib.sha256).hexdigest()
+        return row['id']+'.'+proof
+
+    async def lab_parent(self,scope,parent,context):
+        thread=parent.get('threadId')
+        row=self.db.one('SELECT * FROM cv_runs WHERE thread=? ORDER BY created DESC LIMIT 1',(thread,)) if thread else None
+        if context is not None:
+            if not isinstance(context,str) or not re.fullmatch(r'[0-9a-f]{32}\.[0-9a-f]{64}',context):raise HTTPException(403,'invalid Lab correlation proof')
+            candidate=self.db.one('SELECT * FROM cv_runs WHERE id=?',(context.split('.')[0],))
+            expected=self.context_for(candidate) if candidate else None
+            if not expected or not hmac.compare_digest(context,expected):raise HTTPException(403,'invalid Lab correlation proof')
+            if row and row['id']!=candidate['id']:raise HTTPException(403,'Lab task/session mismatch')
+            row=candidate
+        if not row:return None
+        if any(not isinstance(parent.get(k),str) or not parent[k] for k in ('agentId','threadId','runId','toolCallId')):
+            raise HTTPException(403,'complete native provenance required for a Lab lease')
+        prefix=row['agent_id']+':webhook:'
+        if parent.get('integrationType')!='webhook' or not thread.startswith(prefix) or parent['agentId']!=row['agent_id']:
+            raise HTTPException(403,'native session does not match the Lab lease')
+        if row['project']!=scope['project'] or row['state']!='running':raise HTTPException(403,'Lab lease inactive or outside the VISION workspace')
+        current=await self.service.n8n('GET','agents/'+row['agent_id'])
+        if current.get('activeVersionId')!=row['version']:raise HTTPException(409,'published agent changed; Lab lease version differs')
+        if row['thread'] and row['thread']!=thread:raise HTTPException(403,'Lab lease already bound to another native session')
+        if not row['thread']:
+            if context is None:raise HTTPException(400,'first Lab operation requires runtime_context from the request envelope')
+            self.db.x("UPDATE cv_runs SET thread=?,conversation=? WHERE id=? AND thread IS NULL AND state='running'",(thread,thread[len(prefix):],row['id']))
+        bound=self.service.get(row['id'])
+        if bound['thread']!=thread or bound['state']!='running':raise HTTPException(403,'Lab lease is no longer active')
+        return bound
+
     async def create(self,body):
         sid=body.get('id');pid=body.get('project');secret=body.get('secret_hash','')
         if not isinstance(sid,str) or not re.fullmatch(r'[a-z][a-z0-9-]{2,40}',sid):raise HTTPException(400,'invalid scope id')
@@ -53,7 +88,7 @@ class ScopedRuntime:
         if not scope:raise HTTPException(404,'unknown runtime scope')
         self.db.x('UPDATE cv_runtime_scopes SET enabled=0 WHERE id=?',(sid,))
         self.db.x('UPDATE cv_grants SET expires=0 WHERE project=?',(scope['project'],))
-        for r in self.db.all("SELECT id FROM cv_runs WHERE agent_id=? AND state NOT IN ('succeeded','unverified','failed','cancelled','interrupted')",('scope:'+sid,)):
+        for r in self.db.all("SELECT id FROM cv_runs WHERE project=? AND (agent_id=? OR id IN (SELECT run FROM cv_tool_receipts WHERE key LIKE ?)) AND state NOT IN ('succeeded','unverified','failed','cancelled','interrupted')",(scope['project'],'scope:'+sid,'scope:'+sid+':%')):
             await self.service.cancel(r['id'],'scope_revoked')
         self.service.event('scope:'+sid,'scope_revoked',{'scope':sid})
         return {'id':sid,'revoked':True}
@@ -89,43 +124,65 @@ class ScopedRuntime:
         if isinstance(payload,str):
             try:payload=json.loads(payload)
             except ValueError:raise HTTPException(400,'payload must be JSON')
-        if not isinstance(payload,dict) or payload.get('action') not in OPERATIONS:raise HTTPException(403,'operation is not preauthorized; use the existing owner-approved path')
+        if not isinstance(payload,dict) or not isinstance(payload.get('action'),str):raise HTTPException(400,'payload must contain the operation directly, for example {"action":"status"}; do not wrap payload inside payload')
+        if payload['action'] not in OPERATIONS:raise HTTPException(403,'operation is not preauthorized; use the existing owner-approved path')
+        payload=dict(payload);context=payload.pop('lab_context',None)
         action=payload['action']
-        allowed={'action'}|({'path'} if action=='read' else {'path','content','expected_sha256'} if action=='write' else set())
+        allowed={'action'}|({'path','expected_sha256'} if action=='read' else {'path','content','expected_sha256'} if action=='write' else set())
         if set(payload)-allowed:raise HTTPException(400,'unsupported operation fields')
         if action in ('read','write'):payload={**payload,'path':project_path(payload.get('path'))}
         if action=='write':
             if not isinstance(payload.get('content'),str) or len(payload['content'].encode())>1024**2:raise HTTPException(413,'write limit: 1 MiB')
+        if action in ('read','write'):
             expected=payload.get('expected_sha256')
             if expected is not None and (not isinstance(expected,str) or not re.fullmatch(r'[0-9a-f]{64}',expected)):raise HTTPException(400,'invalid expected hash')
         lock=self.locks.setdefault(scope['id'],asyncio.Lock())
         if lock.locked():raise HTTPException(429,'scope has an operation in progress')
         async with lock:
+            parent_run=await self.lab_parent(scope,parent,context)
             recent=self.db.one('SELECT COUNT(*) AS n FROM cv_scope_calls WHERE scope=? AND created>?',(scope['id'],time.time()-3600))['n']
             old=self.db.one('SELECT execution FROM cv_scope_calls WHERE scope=? AND execution=?',(scope['id'],eid))
             if not old and recent>=120:raise HTTPException(429,'scope limit: 120 operations per hour')
-            rid,fresh=self.service.admit({'project':scope['project'],'message':'VISION · '+action,'operation':payload},'scope:'+scope['id']+':'+eid,
-                {'id':'scope:'+scope['id'],'activeVersionId':'policy-'+str(scope['policy'])+':'+scope['workflow_version']})
-            if not fresh:
-                row=self.service.get(rid)
-                if 'runtime_receipt' in row['result']:return row['result']['runtime_receipt']
-                raise HTTPException(409,'previous outcome is uncertain; reconcile before retry')
+            receipt_key='scope:'+scope['id']+':'+eid;checksum=digest({'operation':payload,'context':context})
+            if parent_run:
+                rid=parent_run['id']
+            else:
+                rid,fresh=self.service.admit({'project':scope['project'],'message':'VISION · '+action,'operation':payload},receipt_key,
+                    {'id':'scope:'+scope['id'],'activeVersionId':'policy-'+str(scope['policy'])+':'+scope['workflow_version']})
+                if not fresh:
+                    row=self.service.get(rid)
+                    if 'runtime_receipt' in row['result']:return row['result']['runtime_receipt']
+                    raise HTTPException(409,'previous outcome is uncertain; reconcile before retry')
+            with self.db.transaction() as con:
+                prior=con.execute('SELECT * FROM cv_tool_receipts WHERE key=?',(receipt_key,)).fetchone()
+                if prior:
+                    if prior['run']!=rid or prior['digest']!=checksum:raise HTTPException(409,'scoped execution payload conflict')
+                    if prior['state']=='done':return json.loads(prior['result'])
+                    raise HTTPException(409,'previous outcome is uncertain; reconcile before retry')
+                con.execute("INSERT INTO cv_tool_receipts(key,run,digest,state) VALUES(?,?,?,'executing')",(receipt_key,rid,checksum))
             self.db.x('INSERT OR IGNORE INTO cv_scope_calls VALUES(?,?,?)',(scope['id'],eid,time.time()))
             self.service.event(rid,'scoped_identity',{'scope':scope['id'],'execution_id':eid,'workflow':scope['workflow'],'native_agent':parent.get('agentId'),'policy':POLICY})
             try:
+                if action in ('write','godot_import','godot_run','godot_export'):
+                    result=self.service.get(rid)['result']
+                    for field in ('verification','verification_summary','verification_cache_hit','preview_url','screenshot_url','artifacts'):result.pop(field,None)
+                    self.db.x('UPDATE cv_runs SET result=? WHERE id=?',(json.dumps(result),rid))
                 receipt=await self.operate(scope,rid,payload)
                 latest=self.db.one('SELECT enabled,expires FROM cv_runtime_scopes WHERE id=?',(scope['id'],))
-                if not latest['enabled'] or latest['expires']<=time.time() or self.service.get(rid)['state']=='cancelled':raise HTTPException(403,'scope revoked or operation cancelled')
+                if not latest['enabled'] or latest['expires']<=time.time() or self.service.get(rid)['state'] in ('cancelled','interrupted'):raise HTTPException(403,'scope revoked or operation cancelled')
+                if parent_run and self.service.get(rid)['state']!='running':raise HTTPException(403,'Lab lease is no longer active')
                 ok=receipt.get('exit_code',0)==0 and not receipt.get('timed_out') and not receipt.get('quota_exceeded')
                 if action.startswith('godot_') and 'ERROR:' in receipt.get('output',''):ok=False
                 if action=='verify':ok=bool(receipt.get('verification',{}).get('verified'))
                 receipt={**receipt,'ok':ok,'scope':scope['id'],'project_id':scope['project'],'operation_id':rid}
-                result={**self.service.get(rid)['result'],'runtime_receipt':receipt,'text':'VISION · '+action+(' passed' if ok else ' needs attention'),'approvals':[]}
-                self.db.x('UPDATE cv_runs SET state=?,result=?,updated=? WHERE id=?',('succeeded' if ok else 'failed',json.dumps(result),time.time(),rid))
+                self.db.x("UPDATE cv_tool_receipts SET state='done',result=? WHERE key=?",(json.dumps(receipt),receipt_key))
+                if not parent_run:
+                    result={**self.service.get(rid)['result'],'runtime_receipt':receipt,'text':'VISION · '+action+(' passed' if ok else ' needs attention'),'approvals':[]}
+                    self.db.x('UPDATE cv_runs SET state=?,result=?,updated=? WHERE id=?',('succeeded' if ok else 'failed',json.dumps(result),time.time(),rid))
                 self.service.event(rid,'runtime',{'action':action,'path':payload.get('path'),'scope':scope['id']})
                 return receipt
             except BaseException as error:
-                self.db.x("UPDATE cv_runs SET state='failed',updated=? WHERE id=? AND state='running'",(time.time(),rid))
+                if not parent_run:self.db.x("UPDATE cv_runs SET state='failed',updated=? WHERE id=? AND state='running'",(time.time(),rid))
                 self.service.event(rid,'failed',{'error':type(error).__name__})
                 if isinstance(error,httpx.HTTPStatusError):raise HTTPException(409,'Runtime refused the operation; reread existing files and inspect the project before retrying') from None
                 raise
@@ -137,7 +194,10 @@ class ScopedRuntime:
             usage=await s.worker({**base,'action':'usage'})
             if usage['bytes']>256*1024**2 or usage['files']>2000:raise HTTPException(413,'workspace limit; owner cleanup required')
         if action in ('read','list','write'):
-            return await s.worker({**base,**payload,**({'create_only':not payload.get('expected_sha256')} if action=='write' else {})})
+            result=await s.worker({**base,**payload,**({'create_only':not payload.get('expected_sha256')} if action=='write' else {})})
+            if action=='read' and payload.get('expected_sha256') and result.get('sha256')!=payload['expected_sha256']:
+                raise HTTPException(409,'file version differs from the requested hash')
+            return result
         if action=='verify':
             await s.verify(rid,inline=True)
             result=s.get(rid)['result']

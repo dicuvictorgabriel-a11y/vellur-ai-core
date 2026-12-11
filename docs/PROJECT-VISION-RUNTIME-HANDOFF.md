@@ -28,6 +28,8 @@ Pass a **JSON string** in the workflow input `payload`. Examples:
 
 New files omit `expected_sha256` and are create-only. Existing files require a read and matching hash before editing. Files are UTF-8, max 1 MiB per write/read. Paths must be relative; traversal, hidden/control files and project overrides are refused. Binary assets can be produced by project code and served through verified previews; a general binary-upload or arbitrary-shell tool is not granted by this contract.
 
+For a version-specific read after writing, pass `expected_sha256` from the write receipt to `read` as well. This requests that exact version and avoids treating an earlier native cached read as new evidence. A hash mismatch returns 409. Do not retry an identical failed native tool-call ID after the file state changes.
+
 Typical sequence: write the Godot source/preset, `godot_import`, `godot_run`, `godot_export`, `verify`. Inspect **`ok`**, **`exit_code`**, timeout/quota fields and actual browser facts. A returned HTTP response is not a completion verdict. Nonzero Godot exits, engine errors and unsuccessful verification produce `ok: false`.
 
 Godot **4.7.2 stable** and matching Web templates were already installed and are reused. Web preset name is `Web`, platform is `Web`, and `variant/thread_support=false` must be explicit. Use Compatibility rendering. The fixed export produces `index.html` in the project root. Native Android/iOS builds and network/package installation are outside this grant. This follows Godot's [headless CLI](https://docs.godotengine.org/en/latest/tutorials/editor/command_line_tutorial.html) and [single-thread Web export guidance](https://docs.godotengine.org/en/latest/tutorials/export/exporting_for_web.html).
@@ -48,7 +50,9 @@ The backend verifies the live n8n execution, exact wrapper ID and exact executed
 
 Responses retain operation-specific fields and add `ok`, `scope`, `project_id` and `operation_id`. These operation IDs are canonical `cv_runs` records; progress/audit events use the existing journal. No second agent loop, task engine, memory store or model call was introduced.
 
-This principal is intended for standalone VISION work. Ordinary requests admitted through NOVA Lab continue to use their existing native task lease and `nova_runtime`; do not use VISION to bypass another project's approval or an active Lab task. The existing global experimental capacity can return 409 while other work is active.
+VISION operations also support an active NOVA Lab request for this same project. They reuse its task ID, lifecycle, receipts and events instead of attempting a second admission. In Lab, copy `runtime_context` from the authenticated request envelope into `lab_context` inside the operation JSON string. It is an authenticated task-correlation proof; server keys never enter the prompt. The backend verifies the existing native provenance, scope, project, agent version and active lease before binding the first native session. It does not accept a model-chosen task/project ID. Subsequent calls can use the bound native thread. Cancelled, closed, foreign-project or foreign-session leases are refused. Standalone calls omit `lab_context` and retain their previous admission behavior. The existing single-request capacity still applies to unrelated work.
+
+Correct native tool arguments: `{"payload":"{\"action\":\"status\",\"lab_context\":\"<runtime_context from NOVA envelope>\"}"}`. Inside that string the operation is directly at the root; an additional `payload` wrapper or an `args` object is invalid. No setup step in n8n Assistant is needed before using the already configured tool. See [the confirmed Lab-path incident and validation](PROJECT-VISION-LAB-FIX.md).
 
 ## Bounds, errors and cancellation
 

@@ -150,8 +150,10 @@ class Convergence:
         if approval is None:
             path = base + "/responses"
             attachments=self.db.all('SELECT id,name,path,sha256 FROM cv_attachments WHERE project=? ORDER BY created LIMIT 50',(row['project'],))
-            request = {"input": json.dumps({'request_id':rid,'project_id':row['project'],'request':body['message'],
-                'attachments':attachments},ensure_ascii=False)}
+            envelope={'request_id':rid,'project_id':row['project'],'request':body['message'],'attachments':attachments}
+            context=self.scopes.context_for(row) if hasattr(self,'scopes') else None
+            if context:envelope['runtime_context']=context
+            request = {"input": json.dumps(envelope,ensure_ascii=False)}
             if row["conversation"]:
                 request["conversation"] = row["conversation"]
         else:

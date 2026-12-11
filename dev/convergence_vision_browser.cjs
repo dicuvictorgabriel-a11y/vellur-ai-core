@@ -3,7 +3,10 @@ const {execFileSync}=require('node:child_process');
 const fs=require('node:fs');const path=require('node:path');
 const {chromium,webkit}=require('../frontend/node_modules/playwright');
 (async()=>{
- const command="sudo python3 -c 'from pathlib import Path; print(Path(\"/opt/nova-convergence/vision-preview-receipt.json\").read_text())'";
+ const run=process.env.VISION_LAB_RUN_ID;
+ if(run&&!/^[0-9a-f]{32}$/.test(run))throw Error('Invalid Lab run identifier');
+ const command=run?'sudo python3 /tmp/convergence_vision_lab_preview.py '+run:
+  "sudo python3 -c 'from pathlib import Path; print(Path(\"/opt/nova-convergence/vision-preview-receipt.json\").read_text())'";
  const receipt=JSON.parse(execFileSync('ssh',['-o','ConnectTimeout=10','dicuvictorgabriel@185.4.113.26',command],{encoding:'utf8'}));
  if(new URL(receipt.preview_url).origin!=='https://vision-preview.vellurdigital.com')throw Error('Unexpected preview origin');
  const out=process.env.CONVERGENCE_EVIDENCE_DIR||path.join(__dirname,'../frontend/test-results/convergence');
@@ -32,7 +35,7 @@ const {chromium,webkit}=require('../frontend/node_modules/playwright');
     no_cookies:(await context.cookies()).length===0,private_api_status:privateApi.status(),runtime_api_status:runtimeApi.status()});
   }finally{await browser.close()}
  }
- fs.writeFileSync(path.join(out,'vision-playable-browser.json'),JSON.stringify(results,null,2));
+ fs.writeFileSync(path.join(out,run?'vision-lab-playable-browser.json':'vision-playable-browser.json'),JSON.stringify(results,null,2));
  console.log(JSON.stringify(results));
  if(results.some(r=>r.page_errors.length||r.private_api_status!==404||r.runtime_api_status!==404||!r.no_cookies||!r.no_overflow))process.exit(1);
 })().catch(e=>{console.error(e.message.replace(/https?:\/\/[^\s]+/g,'[private preview URL]'));process.exit(1)});
