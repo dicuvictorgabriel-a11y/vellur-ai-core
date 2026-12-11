@@ -1,0 +1,609 @@
+{
+  "name": "SYNAPSE · NOVA asynchronous orchestration · contract v1 DRAFT",
+  "nodes": [
+    {
+      "id": "5f080b8a-9b62-5d0f-a2b2-f160b90985cc",
+      "name": "Authenticated NOVA request",
+      "webhookId": "5da29eef-82d2-5bd9-b7e2-ad204a27f82f",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        -800,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "synapse/run",
+        "authentication": "jwtAuth",
+        "responseMode": "onReceived",
+        "options": {
+          "responseCode": 202
+        }
+      },
+      "credentials": {
+        "jwtAuth": {
+          "id": "SynapseDispatchJwt01",
+          "name": "SYNAPSE short-lived dispatch JWT"
+        }
+      }
+    },
+    {
+      "id": "663b548c-e063-54f8-934b-be87a0e906b6",
+      "name": "Keep task reference and execution identity",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -540,
+        0
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "tid",
+              "name": "task_id",
+              "type": "number",
+              "value": "={{ Number($json.body.task_id) }}"
+            },
+            {
+              "id": "contract",
+              "name": "contract_version",
+              "type": "number",
+              "value": "={{ $json.body.contract_version || 1 }}"
+            },
+            {
+              "id": "initial",
+              "name": "initial_run",
+              "type": "number",
+              "value": "={{ $json.body.initial_run || $json.body.run }}"
+            },
+            {
+              "id": "run",
+              "name": "run",
+              "type": "number",
+              "value": "={{ $json.body.run }}"
+            },
+            {
+              "id": "digest",
+              "name": "config_digest",
+              "type": "string",
+              "value": "={{ $json.body.config_digest }}"
+            },
+            {
+              "id": "exec",
+              "name": "execution_id",
+              "type": "string",
+              "value": "={{ $execution.id }}"
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "options": {}
+      }
+    },
+    {
+      "id": "853f7360-3e94-5848-9597-165edc13ca59",
+      "name": "Lease task and original configuration",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "position": [
+        -260,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://synapse-nova:8080/synapse/internal/prepare",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ contract_version:1, task_id:$json.task_id, initial_run:$json.initial_run, run:$json.run, config_digest:$json.config_digest, execution_id:$json.execution_id }) }}",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "SynapseInternalAuth01",
+          "name": "SYNAPSE internal service"
+        }
+      }
+    },
+    {
+      "id": "cf2908c2-e64f-5a9f-8024-b7bd474207ca",
+      "name": "Owner already cancelled?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "14cd9f96-9141-4d1c-bdfc-6007c404e8bb",
+              "leftValue": "={{ $json.cancelled || $json.terminal }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "385088ab-a1a2-53bc-814e-5fdd240b18bc",
+      "name": "Start native NOVA isolated execution",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "position": [
+        260,
+        80
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://synapse-nova:8080/synapse/internal/execute",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ contract_version:1, task_id:$json.task_id, initial_run:$json.initial_run, run:$json.run, config_digest:$json.config_digest, execution_id:$json.execution_id, mode:'initial', idempotency_key:$json.idempotency_keys.initial }) }}",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "SynapseInternalAuth01",
+          "name": "SYNAPSE internal service"
+        }
+      }
+    },
+    {
+      "id": "3ca83a0f-6118-59ea-9c5f-a37b56fbbaf3",
+      "name": "Wait without occupying a worker",
+      "webhookId": "0dc3d399-afc8-51fd-a4a4-cafef32b9840",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        520,
+        80
+      ],
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": 5,
+        "unit": "seconds"
+      }
+    },
+    {
+      "id": "7d95a2e8-5d2a-574b-8612-cc21755dacd1",
+      "name": "Read execution and independent QA result",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "position": [
+        780,
+        80
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://synapse-nova:8080/synapse/internal/status",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ contract_version:1, task_id:$json.task_id, initial_run:$json.initial_run, run:$json.run, config_digest:$json.config_digest, execution_id:$json.execution_id }) }}",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "SynapseInternalAuth01",
+          "name": "SYNAPSE internal service"
+        }
+      }
+    },
+    {
+      "id": "06146bdc-92b9-5885-b4f8-fd1e1bd76165",
+      "name": "Native phase finished?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1040,
+        80
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "5696e418-28bb-480b-b4ba-94a29010bd2f",
+              "leftValue": "={{ $json.phase_done }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "cefe7e0e-941a-5499-87dd-e09b92e4b43e",
+      "name": "Continue truncated output?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1300,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "d4661ea7-2f91-4a71-b274-85c0cf1a88e2",
+              "leftValue": "={{ $json.can_continue }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "d0579685-092a-5fd7-a40a-3341d5e6aba2",
+      "name": "Continue the same OpenCode session",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "position": [
+        1550,
+        -180
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://synapse-nova:8080/synapse/internal/execute",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ contract_version:1, task_id:$json.task_id, initial_run:$json.initial_run, run:$json.run, config_digest:$json.config_digest, execution_id:$json.execution_id, mode:'continue', idempotency_key:$json.idempotency_keys.continue }) }}",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "SynapseInternalAuth01",
+          "name": "SYNAPSE internal service"
+        }
+      }
+    },
+    {
+      "id": "4e957f6c-47c8-5767-a3af-ea27e8fa0919",
+      "name": "Correct a verified actionable failure?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1550,
+        160
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "18370a82-8a26-4f8e-b7fa-f72fc95b8ecb",
+              "leftValue": "={{ $json.can_correct }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "1c5127e5-da1c-5664-8708-b4671146963e",
+      "name": "Run bounded correction with NOVA findings",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "position": [
+        1810,
+        80
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://synapse-nova:8080/synapse/internal/execute",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ contract_version:1, task_id:$json.task_id, initial_run:$json.initial_run, run:$json.run, config_digest:$json.config_digest, execution_id:$json.execution_id, mode:'correct', idempotency_key:$json.idempotency_keys.correct }) }}",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "SynapseInternalAuth01",
+          "name": "SYNAPSE internal service"
+        }
+      }
+    },
+    {
+      "id": "2d719379-d799-5458-acee-63b0c5aae871",
+      "name": "Return delivery control to NOVA",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "position": [
+        2070,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://synapse-nova:8080/synapse/internal/finalize",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ contract_version:1, task_id:$json.task_id, initial_run:$json.initial_run, run:$json.run, config_digest:$json.config_digest, execution_id:$json.execution_id }) }}",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "SynapseInternalAuth01",
+          "name": "SYNAPSE internal service"
+        }
+      }
+    },
+    {
+      "id": "7128ab13-51a6-5a2a-8a04-9f8551885e28",
+      "name": "Owner guide · orchestration",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -550,
+        -410
+      ],
+      "parameters": {
+        "content": "## SYNAPSE · Real orchestration\nNOVA admits the request and pins the published configuration. This workflow leases the task, starts the existing isolated executor, waits asynchronously, reads independently verified results and decides whether to continue, correct or finalize.\n\nThe native IF nodes above are the orchestration decisions. NOVA rechecks permissions, budgets, cancellation, source fingerprints and correction limits on every action. Duplicate delivery cannot start a second phase.\n\nNo AI calls occur in n8n. OpenCode, model routing optimizations, ASCENSION, Visual Inspector, previews, memory and delivery are reused from NOVA. Never replace the bounded endpoints with a generic shell or admin endpoint.",
+        "height": 300,
+        "width": 1350
+      }
+    }
+  ],
+  "connections": {
+    "Authenticated NOVA request": {
+      "main": [
+        [
+          {
+            "node": "Keep task reference and execution identity",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Keep task reference and execution identity": {
+      "main": [
+        [
+          {
+            "node": "Lease task and original configuration",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lease task and original configuration": {
+      "main": [
+        [
+          {
+            "node": "Owner already cancelled?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Owner already cancelled?": {
+      "main": [
+        [
+          {
+            "node": "Return delivery control to NOVA",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Start native NOVA isolated execution",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Start native NOVA isolated execution": {
+      "main": [
+        [
+          {
+            "node": "Wait without occupying a worker",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait without occupying a worker": {
+      "main": [
+        [
+          {
+            "node": "Read execution and independent QA result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read execution and independent QA result": {
+      "main": [
+        [
+          {
+            "node": "Native phase finished?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Native phase finished?": {
+      "main": [
+        [
+          {
+            "node": "Continue truncated output?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wait without occupying a worker",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Continue truncated output?": {
+      "main": [
+        [
+          {
+            "node": "Continue the same OpenCode session",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Correct a verified actionable failure?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Continue the same OpenCode session": {
+      "main": [
+        [
+          {
+            "node": "Wait without occupying a worker",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Correct a verified actionable failure?": {
+      "main": [
+        [
+          {
+            "node": "Run bounded correction with NOVA findings",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return delivery control to NOVA",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run bounded correction with NOVA findings": {
+      "main": [
+        [
+          {
+            "node": "Wait without occupying a worker",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "timezone": "Europe/Bucharest",
+    "executionOrder": "v1",
+    "executionTimeout": 14400,
+    "saveDataErrorExecution": "none",
+    "saveDataSuccessExecution": "none",
+    "saveManualExecutions": false
+  },
+  "active": false
+}

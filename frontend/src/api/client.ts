@@ -59,6 +59,9 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     headers.set("Content-Type", "application/json");
   }
   if (method !== "GET" && method !== "HEAD") headers.set("X-Vellur-Request", "1");
+  if (import.meta.env.VITE_SYNAPSE === "1" && method === "POST" && (path === "tickets" || path === "agent/tasks")) {
+    headers.set("Idempotency-Key", crypto.randomUUID());
+  }
   const response = await fetch(API_BASE + path.replace(/^\/+/, ""), {
     ...init,
     headers,

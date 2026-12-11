@@ -23,9 +23,9 @@ from .settings import Settings
 from .tunnel import Tunnel
 
 
-def build(env: Env | None = None) -> Controller:
+def build(env: Env | None = None, db: DB | None = None) -> Controller:
     env = env or Env()
-    db = DB(os.path.join(env.data_dir, "autopilot.db"))
+    db = db or DB(os.path.join(env.data_dir, "autopilot.db"))
     settings = Settings(db, env)
     providers = {
         "hyperai": HyperAIProvider(settings.get, env.ssh_key_path),

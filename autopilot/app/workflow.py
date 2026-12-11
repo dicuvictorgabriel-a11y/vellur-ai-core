@@ -66,9 +66,9 @@ def _text(prompt: str) -> tuple[str, str]:
     return body, "\n".join([body] + parts["acceptance"] + parts["expected"]).strip()
 
 
-def classify(prompt: str, criteria: int = 0, design: bool = True, ttype: Optional[str] = None) -> dict:
+def classify(prompt: str, criteria: int = 0, design: bool = True, ttype: Optional[str] = None, spec: Optional[dict] = None) -> dict:
     """The workflow for one request: {class, title, visual, scope, large, stages, conditional, skills, guidance}."""
-    wf = load()
+    wf = spec if spec is not None else load()
     classes = {c["id"]: c for c in wf["classes"]}
     ttype = ttype if ttype is not None else ticket_type(prompt)
     body, text = _text(prompt)

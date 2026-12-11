@@ -1137,6 +1137,18 @@ class AgentManager:
                    "Do NOT execute or open the target: static analysis only (runtime tools are not offered).")
         return REA_PROMPT.format(target=a.get("target", ""), scope=a.get("scope", "static analysis"), dynamic=dynamic)
 
+    def classify_task(self, prompt: str, criteria: int, design: bool) -> dict:
+        return wfi.classify(prompt, criteria, design)
+
+    def prompt_template(self, tid: int | None, kind: str = "agent") -> str:
+        if kind == "visual":
+            from .visual_critic import PROMPT
+            return PROMPT
+        return AGENT_GUIDE
+
+    def knowledge_for_task(self, prompt: str, repo: str, task_id: int | None) -> tuple:
+        return self.knowledge.for_task(prompt, repo)
+
     async def create(self, prompt: str, model: str, repo: str = "", base: str = "", visual_inspection: bool = False,
                      auto_screenshots: bool = False, attachments: Optional[list[str]] = None,
                      tools: Optional[list] = None, tool_options: Optional[dict] = None,
@@ -1181,7 +1193,7 @@ class AgentManager:
         for revision in prior_requirements or []:
             qa.add_criterion(checklist, revision)
         if st.get("agent_workflow_intelligence", True):
-            w = wfi.classify(prompt, len(checklist["criteria"]), bool(st.get("agent_design_intelligence", True)))
+            w = self.classify_task(prompt, len(checklist["criteria"]), bool(st.get("agent_design_intelligence", True)))
             self.db.kv_set(f"task_workflow_{tid}", w)
             if w["class"] == "xbox_game":       # native Xbox game: NOVA builds it natively (docs/XBOX.md)
                 self.db.kv_set(f"task_xbox_{tid}", {"enabled": True})
@@ -1272,14 +1284,14 @@ class AgentManager:
             # Long game briefs often place controls at the end, beyond the FTS term budget.
             control_terms = list(dict.fromkeys(wfi.GAME_MOTION.findall(request.lower())))
             request = " ".join(control_terms + [request])
-        knowledge, _ = self.knowledge.for_task(request, repo)
+        knowledge, _ = self.knowledge_for_task(request, repo, task_id)
         context = f"\n\n=== PROJECT KNOWLEDGE ===\n{knowledge}\n\n" if knowledge else "\n"
         if repo and repo == self.env.self_repo:
             installed = (self.db.kv_get("release") or {}).get("installed") or "unrecorded"
             context += (f"NOVA installed revision: {installed}. The checkout can differ. "
                         "Use AGENTS.md as the architecture index and `nova-capabilities search <need>` "
                         "for installed worker capabilities.\n")
-        return f"{AGENT_GUIDE}{extra}{context}{notes}Task from the owner:\n{prompt}"
+        return f"{self.prompt_template(task_id)}{extra}{context}{notes}Task from the owner:\n{prompt}"
 
     async def _drive(self, tid: int, prompt: str, first: bool, visual_inspection: bool = False,
                      auto_screenshots: bool = False) -> None:
@@ -1816,6 +1828,10 @@ class AgentManager:
         rows = self.db.all("SELECT ts,latency_ms,ok,status,out_tokens,model,provider,error FROM usage WHERE tag=? ORDER BY id",
                            (f"task:{tid}",))
         return timing.analyse(t, self.events(tid, 0, 100000), [dict(r) for r in rows])
+
+    def orchestration_active(self, tid: int) -> bool:
+        """Optional external orchestration; native production lifecycle remains unchanged."""
+        return False
 
     async def cancel(self, tid: int) -> dict:
         t = self.task(tid)

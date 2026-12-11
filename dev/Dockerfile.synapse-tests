@@ -1,0 +1,7 @@
+FROM vellur-ai-core/autopilot:local
+USER root
+COPY --from=vellur-ai-core/agent:local /usr/local/bin/node /usr/local/bin/node
+RUN apt-get update -qq && apt-get install -y --no-install-recommends git bash curl procps >/dev/null && rm -rf /var/lib/apt/lists/*
+RUN pip install --no-cache-dir pytest==9.2.0 pytest-asyncio==1.5.0 pytest-xdist==3.8.0
+WORKDIR /tmp
+ENTRYPOINT ["bash", "/src/dev/synapse_test.sh"]

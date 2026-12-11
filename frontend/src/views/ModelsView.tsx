@@ -8,6 +8,7 @@ import { RouteEditor } from "./models/RouteEditor";
 import { Providers } from "./models/Providers";
 import { Catalog } from "./models/Catalog";
 import { Prices } from "./models/Prices";
+import { SYNAPSE, SYNAPSE_CONFIG_URL } from "../synapse";
 
 function poolFrom(routing: RoutingState | null, llm: LlmState): string[] {
   const targets = new Set(routing?.pool || []);
@@ -51,6 +52,8 @@ export function ModelsView() {
         description="Choose how public model names map to real targets, keep provider keys, and see every discovered model grouped by what it can actually do."
       />
       <RoutingPolicy data={routing.data} onSaved={reload} />
+      {SYNAPSE ? <p role="note">Routes are read-only here. <a href={SYNAPSE_CONFIG_URL}>Edit the published n8n configuration</a>.</p> : null}
+      <fieldset disabled={SYNAPSE} style={{ border: 0, padding: 0, margin: 0 }} aria-label="Model routes">
       <RouteEditor
         routes={(llm.data.routes || {}) as Record<string, string[]>}
         effective={llm.data.effective || {}}
@@ -59,6 +62,7 @@ export function ModelsView() {
         saving={busy}
         onSave={saveRoutes}
       />
+      </fieldset>
       <Providers data={llm.data} onChanged={reload} />
       <Catalog
         rows={models.data.models}

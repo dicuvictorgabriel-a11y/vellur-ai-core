@@ -1,0 +1,44 @@
+name: SYNAPSE experimental contracts
+on:
+  push:
+    branches: [codex/synapse-convergence]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: synapse-experimental-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: autopilot/requirements-dev.txt
+      - name: Install existing test dependencies
+        run: pip install -r autopilot/requirements-dev.txt
+      - name: Deterministic contract, agent and Service Desk regressions
+        working-directory: autopilot
+        run: python -m pytest -q tests/test_synapse.py tests/test_synapse_contract.py tests/test_agent.py tests/test_tickets.py
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build

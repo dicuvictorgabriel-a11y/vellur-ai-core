@@ -88,10 +88,13 @@ STRUCTURED = {"routes": _routes, "prices": _prices, "image_prices": _image_price
 class Settings:
     def __init__(self, db: DB, env: Env):
         self.db, self.env = db, env
+        self.control_plane = None  # optional isolated SYNAPSE pilot; production defaults are unchanged
 
     def get(self) -> dict:
         s = dict(DEFAULT_SETTINGS)
         s.update(self.db.settings_get())
+        if self.control_plane is not None:
+            s.update(self.control_plane.settings_overlay())
         # Ceilings always win, even over stored values.
         s["monthly_budget_usd"] = min(float(s["monthly_budget_usd"]), self.env.hard_max_monthly_usd)
         if self.env.hard_max_total_usd > 0:
@@ -101,6 +104,10 @@ class Settings:
         return s
 
     def update(self, changes: dict) -> dict:
+        if self.control_plane is not None:
+            owned = set(changes) & self.control_plane.owned_settings
+            if owned:
+                raise SettingsError("Managed by n8n; publish the SYNAPSE configuration workflow: " + ", ".join(sorted(owned)))
         clean: dict = {}
         for k, v in changes.items():
             if k not in DEFAULT_SETTINGS:

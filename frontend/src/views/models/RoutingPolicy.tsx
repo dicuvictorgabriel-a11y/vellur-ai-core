@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { SYNAPSE } from "../../synapse";
 import { Button, InlineNotification, Modal, NumberInput, Tag } from "@carbon/react";
 import { api } from "../../api/client";
 import { timeAgo } from "../../utils";
@@ -74,6 +75,7 @@ export function RoutingPolicy({
             type="button"
             role="radio"
             aria-checked={mode === value}
+            disabled={SYNAPSE}
             className={mode === value ? "is-on" : ""}
             onClick={() => {
               setMode(value);

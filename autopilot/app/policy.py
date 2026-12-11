@@ -222,6 +222,11 @@ class Policy:
                     if self.r.tag_cost(tag) + task_open + usd > cfg["task_limit_usd"]:
                         return None, f"would exceed the per-task limit (${cfg['task_limit_usd']:.2f})"
             if tag.startswith("task:"):
+                # Optional experimental control-plane hook; ordinary NOVA routers are unchanged.
+                request_limit = self.r.request_budget(tag) if hasattr(self.r, "request_budget") else 0
+                request_open = sum(v[2] for v in self._reserved.values() if v[0] == tag)
+                if request_limit > 0 and self.r.tag_cost(tag) + request_open + max(0.0, usd) > request_limit + 1e-9:
+                    return None, f"would exceed the NOVA request budget (${request_limit:.2f})"
                 run_limit = float(st.get("agent_max_usd") or 0.0)
                 if run_limit > 0:
                     tid = tag.split(":", 1)[1]

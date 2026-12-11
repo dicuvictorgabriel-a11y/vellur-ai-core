@@ -1,0 +1,30 @@
+{
+  "audit_date": "2026-12-11",
+  "installed_n8n": "3.5.6",
+  "installed_nova_revision": "8896ca1591b7f12dfc6fd720732d20ff45fe2209",
+  "method": "Read-only source, SQLite, authenticated GET, official documentation; no AI inference or workflow execution",
+  "public_api": {
+    "agent_list_read_versions_executions": 200,
+    "workflow_capability_discovery": 200,
+    "agent_capability_discovery": 200,
+    "data_tables": 200,
+    "promotions_settings": 403
+  },
+  "limits": [
+    "Agents and self-hosted Knowledge are Preview",
+    "Agent evaluations have a per-user feature flag",
+    "Public agent run rejects approval-requiring tools and aborts on disconnect in installed source",
+    "MCP workflow execution does not support HITL",
+    "Workflow /run is manual execution using saved run data, not production service ingress",
+    "Available in MCP is not a business-service authorization boundary",
+    "Current SYNAPSE still executes OpenCode",
+    "Pilot attaches production database; not full staging isolation"
+  ],
+  "final_audit_at_utc": "2026-12-11T07:28:30Z",
+  "unchanged": {
+    "nova_revision": true,
+    "nova_audited_source_hashes": true,
+    "synapse_workflow_versions": true
+  },
+  "proposed_next_gate": "Isolated native agent, scoped tools, approval, budget, cancellation and immutable release proof"
+}

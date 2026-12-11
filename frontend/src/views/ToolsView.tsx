@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { SYNAPSE } from "../synapse";
 import { InlineNotification } from "@carbon/react";
 import { Renew } from "@carbon/icons-react";
 import { api } from "../api/client";
@@ -179,17 +180,17 @@ function BrowserCard({ tool, state, onChanged }: { tool: AgentToolInfo; state: A
         </label>
         <label className="ag-check">
           <span>Automatic corrections when verification fails</span>
-          <select value={corrections} disabled={!!busy || !gate} aria-label="Automatic corrections"
+          <select value={corrections} disabled={SYNAPSE || !!busy || !gate} aria-label="Automatic corrections"
                   onChange={(e) => void run("corr", () => api.updateSettings({ agent_quality_corrections: Number(e.target.value) }))}>
             {[0, 1, 2, 3].map((n) => <option key={n} value={n}>{n === 0 ? "none" : `up to ${n}`}</option>)}
           </select>
         </label>
         <label className="ag-check">
-          <input type="checkbox" checked={workflow} disabled={!!busy} onChange={(e) => void run("workflow", () => api.updateSettings({ agent_workflow_intelligence: e.target.checked }))} />
+          <input type="checkbox" checked={workflow} disabled={SYNAPSE || !!busy} onChange={(e) => void run("workflow", () => api.updateSettings({ agent_workflow_intelligence: e.target.checked }))} />
           <span>Adapt the way of working to each request and give the agent only the skills it needs (recommended)</span>
         </label>
         <label className="ag-check">
-          <input type="checkbox" checked={design} disabled={!!busy || !workflow} onChange={(e) => void run("design", () => api.updateSettings({ agent_design_intelligence: e.target.checked }))} />
+          <input type="checkbox" checked={design} disabled={SYNAPSE || !!busy || !workflow} onChange={(e) => void run("design", () => api.updateSettings({ agent_design_intelligence: e.target.checked }))} />
           <span>Design rules for visual work, and NOVA's design detector on changed pages (advice, never a failure)</span>
         </label>
       </div>

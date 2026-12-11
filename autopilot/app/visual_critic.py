@@ -172,7 +172,8 @@ class VisualCritic:
             return {"status": "unavailable", "reason": reason or "known token prices required"}
         text = f"Owner objective: {task['prompt'][:3000]}\nCurrent purpose/state: {data.purpose}"
         # Conservative image/input allowance, reserved for the task even on timeout or restart.
-        ceiling = ((len(text) + len(PROMPT)) + 32768 * len(images)) * price[0] / 1e6 + 768 * price[1] / 1e6
+        prompt = self.agent.prompt_template(tid, "visual") if hasattr(self.agent, "prompt_template") else PROMPT
+        ceiling = ((len(text) + len(prompt)) + 32768 * len(images)) * price[0] / 1e6 + 768 * price[1] / 1e6
         if s.get("reserved_usd", 0) + ceiling > cfg.budget_usd:
             return {"status": "budget", "reason": "conservative request estimate exceeds remaining task allowance"}
         tag = f"critic:{tid}"
@@ -184,7 +185,7 @@ class VisualCritic:
         s.pop("result", None)
         self.db.kv_set(f"visual_critic_{tid}", s)
         payload = {"model": "vellur-max", "stream": False, "max_tokens": 768, "messages": [
-            {"role": "system", "content": PROMPT}, {"role": "user", "content": [
+            {"role": "system", "content": prompt}, {"role": "user", "content": [
                 {"type": "text", "text": text},
                 *[{"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(i).decode(),
                                                    "detail": "low"}} for i in images]]}]}

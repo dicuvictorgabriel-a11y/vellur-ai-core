@@ -7,6 +7,7 @@ import { Loading } from "./components/Ui";
 import { useAuth } from "./auth";
 import { useHashRoute } from "./router";
 import { LiveProvider } from "./live";
+import { SynapseBanner } from "./synapse";
 
 const ChatView = lazy(() => import("./views/ChatView").then((m) => ({ default: m.ChatView })));
 const AgentView = lazy(() => import("./views/AgentView").then((m) => ({ default: m.AgentView })));
@@ -84,6 +85,7 @@ export function App() {
     <IdentityProvider>
       <LiveProvider>
         <AppShell route={route}>
+          <SynapseBanner />
           <ErrorBoundary key={route.name}>
             <Suspense fallback={<Loading label="Loading view" />}>{view}</Suspense>
           </ErrorBoundary>

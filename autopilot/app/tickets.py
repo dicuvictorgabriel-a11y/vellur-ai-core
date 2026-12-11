@@ -571,7 +571,7 @@ class Tickets:
     async def cancel(self, tid: int, note: str = "") -> dict:
         row = self.reconcile(tid)
         task = self._latest_task(tid)
-        if task and task["state"] in RUNNING:
+        if task and (task["state"] in RUNNING or self.agent.orchestration_active(task["id"])):
             try:
                 await self.agent.cancel(task["id"])
             except AgentError:
