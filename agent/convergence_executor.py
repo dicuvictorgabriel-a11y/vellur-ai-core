@@ -273,6 +273,11 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == '--health':
         # Override the base image's TCP probe: this worker has no network interface.
+        # Root deliberately lacks DAC override; probe with the socket owner's identity.
+        if os.geteuid() == 0:
+            os.setgroups([])
+            os.setgid(10001)
+            os.setuid(10001)
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
             probe.settimeout(3)
             probe.connect('/run/executor/api.sock')
