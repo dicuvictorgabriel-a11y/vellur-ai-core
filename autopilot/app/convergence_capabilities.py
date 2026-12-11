@@ -56,13 +56,15 @@ class Capabilities:
         eid=str(body.get('execution_id',''))
         if not re.fullmatch(r'\d{1,20}',eid):raise HTTPException(400,'execution id required')
         execution=await self.s.n8n('GET','executions/'+eid+'?includeData=true')
-        approved=self.s.private.get('capability_tool',{})
-        if (execution.get('workflowId')!=approved.get('id') or execution.get('workflowVersionId')!=approved.get('version') or execution.get('status')!='running'):raise HTTPException(403,'unapproved capability caller')
+        approved=next((x for x in (self.s.private.get('capability_tool',{}),self.s.private.get('capability_discovery',{}))
+            if x.get('id') and execution.get('workflowId')==x['id'] and execution.get('workflowVersionId')==x.get('version')),None)
+        if not approved or execution.get('status')!='running':raise HTTPException(403,'unapproved capability caller')
         payload=body.get('payload')
         if isinstance(payload,str):
             try:payload=json.loads(payload)
             except ValueError:raise HTTPException(400,'payload must be JSON')
         if not isinstance(payload,dict) or set(payload)-{'action','service_id','inputs','lab_context'}:raise HTTPException(400,'invalid capability request')
+        if approved.get('read_only') and payload.get('action')!='list':raise HTTPException(403,'discovery identity cannot invoke services')
         context=payload.get('lab_context')
         if not isinstance(context,str):raise HTTPException(403,'active Lab context required')
         row=self.db.one('SELECT * FROM cv_runs WHERE id=?',(context.split('.')[0],))
@@ -74,12 +76,44 @@ class Capabilities:
             return {'services':[{'service_id':r['service_id'],'title':r['title'],'description':r['description'],
                 'input_schema':{k:v for k,v in r['input_schema'].items() if k!='x-nova-runtime'}} for r in rows if r['input_schema'].get('x-nova-runtime')]}
         if payload.get('action','invoke')!='invoke':raise HTTPException(400,'unsupported capability action')
-        return await self.start(parent['id'],payload.get('service_id'),payload.get('inputs',{}),'native:'+eid)
+        native_parent=execution.get('data',{}).get('parentAgentRun') or {}
+        pending=next((x for x in parent['result'].get('approvals',[]) if x.get('id')==native_parent.get('toolCallId') and x.get('name')=='nova_service'),None)
+        if not pending or not pending.get('service_release'):raise HTTPException(403,'version-bound native service approval required')
+        return await self.start(parent['id'],payload.get('service_id'),payload.get('inputs',{}),'native:'+eid,pending['service_release'])
 
-    async def start(self,rid,sid,values,key):
+    async def preflight(self,project,sid,values):
+        if type(project) is not int or not self.db.one('SELECT id FROM cv_projects WHERE id=?',(project,)):raise HTTPException(400,'unknown project')
+        selected,_=await self.selected(sid);inputs_for(selected,values)
+        return {'service_id':sid,'project_id':project,'workflow_id':selected['workflow_id'],
+            'approved_version':selected['live_version'],'eligible':True,'invoked':False,'requires_native_approval':True,'requires_active_parent_on_invocation':True}
+
+    async def approval_release(self,approval):
+        """Check availability before showing/resuming a paid native approval.
+
+        This never approves/denies/resumes a native call or invokes a service.
+        Non-capability approvals retain their existing policy unchanged.
+        """
+        if approval.get('name')!='nova_service':return None
+        try:
+            args=approval.get('arguments',{})
+            if isinstance(args,str):args=json.loads(args)
+            payload=args.get('payload') if isinstance(args,dict) else None
+            if isinstance(payload,str):payload=json.loads(payload)
+        except (ValueError,TypeError):raise HTTPException(400,'invalid service approval arguments')
+        if not isinstance(payload,dict):raise HTTPException(400,'invalid service approval arguments')
+        if payload.get('action')=='list':raise HTTPException(409,'use read-only nova_services discovery; no execution approval is needed')
+        if payload.get('action','invoke')!='invoke':raise HTTPException(400,'unsupported service approval action')
+        selected,_=await self.selected(payload.get('service_id'));values=inputs_for(selected,payload.get('inputs',{}))
+        return {'service_id':selected['service_id'],'version':selected['live_version'],'inputs_digest':digest(values)}
+
+    async def start(self,rid,sid,values,key,approved_release=None):
         row=self.s.get(rid)
         if row['state']!='running':raise HTTPException(403,'Lab parent is not active')
         selected,policy=await self.selected(sid);values=inputs_for(selected,values)
+        if approved_release is not None and approved_release!={'service_id':sid,'version':selected['live_version'],'inputs_digest':digest(values)}:
+            raise HTTPException(409,'native approval release or inputs changed')
+        if row['agent_id']=='workflow:'+selected['workflow_id'] and row['version']!=selected['live_version']:
+            raise HTTPException(409,'service release changed after admission')
         did=hashlib.sha256((rid+':'+key).encode()).hexdigest()[:32]
         checksum=digest({'service':sid,'inputs':values,'project':row['project']})
         old=self.db.one('SELECT * FROM cv_delegations WHERE id=?',(did,))

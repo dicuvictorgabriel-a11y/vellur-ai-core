@@ -4,7 +4,7 @@ import json
 import pytest
 import httpx
 from fastapi import HTTPException
-from app.convergence import Convergence
+from app.convergence import Convergence,digest
 from app.convergence_scopes import ScopedRuntime
 from app.convergence_capabilities import Capabilities,inputs_for
 from app.db import DB
@@ -118,6 +118,8 @@ async def test_native_binding_uses_verified_lab_context(cap):
     es['105']={'workflowId':'tool','workflowVersionId':'tool-v1','status':'running','data':{'parentAgentRun':parent}}
     context=s.scopes.context_for(s.get(rid))
     body={'execution_id':'105','payload':{'lab_context':context,'service_id':'creative','inputs':{'request':'Another real request'}}}
+    stamp={'service_id':'creative','version':'creative-v1','inputs_digest':digest(body['payload']['inputs'])}
+    s.db.x('UPDATE cv_runs SET result=? WHERE id=?',(json.dumps({'approvals':[{'id':'call-1','name':'nova_service','service_release':stamp}]}),rid))
     # Existing active invocation prevents a duplicate orchestration, after binding.
     with pytest.raises(HTTPException) as e:await c.native('private-test-key',body)
     assert e.value.status_code==409 and s.get(rid)['thread']==parent['threadId']
@@ -170,3 +172,108 @@ async def test_catalog_discovery_uses_same_native_identity(cap):
     response=await c.native('private-test-key',{'execution_id':'105','payload':{'action':'list','lab_context':s.scopes.context_for(s.get(rid))}})
     assert response['services'][0]['service_id']=='creative' and 'x-nova-runtime' not in response['services'][0]['input_schema']
     assert not calls
+
+
+@pytest.mark.asyncio
+async def test_project_preflight_is_read_only_and_rejects_unknown_projects(cap):
+    c,s,rid,_,_,calls,_,_=cap
+    before=len(s.db.all('SELECT id FROM cv_delegations'))
+    result=await c.preflight(11,'creative',{'request':'A real request sentence'})
+    assert result['eligible'] and not result['invoked'] and result['project_id']==11
+    assert result['approved_version']=='creative-v1' and result['requires_native_approval']
+    with pytest.raises(HTTPException):await c.preflight(999,'creative',{'request':'A real request sentence'})
+    assert len(s.db.all('SELECT id FROM cv_delegations'))==before and not calls
+
+
+@pytest.mark.asyncio
+async def test_discovery_identity_cannot_invoke_paid_services(cap):
+    c,s,rid,_,es,calls,_,selected=cap
+    selected.update(title='Creative service',description='Approved service')
+    s.private['capability_discovery']={'id':'discover','version':'discover-v1','read_only':True}
+    es['106']={'workflowId':'discover','workflowVersionId':'discover-v1','status':'running','data':{'parentAgentRun':{
+        'agentId':'agent','threadId':'agent:webhook:real-session','runId':'native-run','toolCallId':'call-1','integrationType':'webhook'}}}
+    context=s.scopes.context_for(s.get(rid))
+    body={'execution_id':'106','payload':{'action':'list','lab_context':context}}
+    assert (await c.native('private-test-key',body))['services'][0]['service_id']=='creative'
+    body['payload']={'service_id':'creative','inputs':{'request':'Do not execute'},'lab_context':context}
+    with pytest.raises(HTTPException) as e:await c.native('private-test-key',body)
+    assert e.value.status_code==403 and not calls
+
+
+@pytest.fixture
+async def approval_cv(tmp_path):
+    db=DB(str(tmp_path/'approvals.db'));calls=[]
+    selected={'service_id':'creative','workflow_id':'creative','live_version':'creative-v1','input_schema':{'type':'object','required':['request'],
+        'properties':{'request':{'type':'string','minLength':12}},'x-nova-runtime':{'wrapper':'runtime','version':'runtime-v1','operations':['read']}}}
+    state={'available':True,'action':'invoke'}
+    async def transport(req):
+        calls.append(req.url.path)
+        if req.url.path=='/api/v1/agents/agent':return httpx.Response(200,json={'id':'agent','activeVersionId':'agent-v1'})
+        if req.url.path=='/api/v1/workflows/runtime':return httpx.Response(200,json={'activeVersionId':'runtime-v1'})
+        if req.url.path=='/agent-webhook/agent/responses':
+            payload={'action':state['action'],'service_id':'creative','inputs':{'request':'A real request sentence'},'lab_context':'private-correlation'}
+            return httpx.Response(200,json={'conversation':{'id':'conversation'},'output':[{'type':'approval_request','name':'nova_service','id':'approve1',
+                'arguments':json.dumps({'payload':json.dumps(payload)}),'url':'https://n8n.invalid/agent-webhook/agent/approvals/conversation/run1/approve1'}]})
+        if req.url.path=='/agent-webhook/agent/approvals/conversation/run1/approve1':
+            assert json.loads(req.content)['approved'] is True
+            return httpx.Response(200,json={'conversation':{'id':'conversation'},'output':[]})
+        raise AssertionError('unexpected request '+req.url.path)
+    s=Convergence(db,{'tool_key':'private-test-key','api_key':'test','channel_key':'test-channel','n8n_url':'http://n8n','worker_url':'http://worker','agent_id':'agent','tool_workflows':[]},httpx.MockTransport(transport))
+    s.capabilities=Capabilities(s)
+    async def services(refresh=False):
+        if state['available']=='error':raise httpx.ConnectError('fixture availability lookup failed')
+        return [selected] if state['available'] else []
+    s.services=services;db.x("INSERT INTO cv_projects VALUES(11,'AFTERLIGHT contract fixture',1)")
+    rid,_=s.admit({'project':11,'message':'No real model calls'},'approval-preflight-test',{'id':'agent','activeVersionId':'agent-v1'})
+    yield s,rid,state,selected,calls
+    await s.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('action,available',[('invoke',False),('list',True)])
+async def test_unavailable_or_discovery_call_never_becomes_an_actionable_approval(approval_cv,action,available):
+    s,rid,state,_,calls=approval_cv;state.update(action=action,available=available)
+    await s.turn(rid,{'message':'No real model calls'})
+    row=s.get(rid)
+    assert row['state']=='unverified' and not row['result']['approvals'] and row['result']['blocked_approvals']
+    assert row['result']['native_session_blocked']
+    with pytest.raises(HTTPException):s.approve(rid,'approve1',True)
+    assert not any('/approvals/' in p or '/webhook/' in p for p in calls)
+    revision,_=s.admit({'project':11,'message':'New request','revision_of':rid},'fresh-session-on-block',{'id':'agent','activeVersionId':'agent-v1'})
+    assert s.get(revision)['conversation'] is None and s.get(revision)['project']==11
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('change',['unavailable','release'])
+async def test_service_revalidated_before_approval_resume(approval_cv,change):
+    s,rid,state,selected,calls=approval_cv
+    await s.turn(rid,{'message':'No real model calls'})
+    assert s.get(rid)['result']['approvals'][0]['service_release']['version']=='creative-v1'
+    if change=='unavailable':state['available']=False
+    else:selected['live_version']='creative-v2'
+    s.approve(rid,'approve1',True);await s.jobs[rid]
+    assert s.get(rid)['state']=='unverified' and not s.get(rid)['result']['approvals']
+    assert not any('/approvals/' in p for p in calls)
+
+
+@pytest.mark.asyncio
+async def test_valid_paid_service_still_requires_explicit_native_approval(approval_cv):
+    s,rid,_,_,calls=approval_cv
+    await s.turn(rid,{'message':'No real model calls'})
+    assert s.get(rid)['state']=='waiting_approval'
+    assert not any('/approvals/' in p for p in calls)
+    s.approve(rid,'approve1',True);await s.jobs[rid]
+    assert len([p for p in calls if '/approvals/' in p])==1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('before_display',[True,False])
+async def test_catalog_transport_failure_cannot_leave_actionable_approval(approval_cv,before_display):
+    s,rid,state,_,calls=approval_cv
+    if before_display:state['available']='error'
+    await s.turn(rid,{'message':'No real model calls'})
+    if not before_display:
+        state['available']='error';s.approve(rid,'approve1',True);await s.jobs[rid]
+    result=s.get(rid)['result']
+    assert not result['approvals'] and result['blocked_approvals'][0]['code']==503
+    assert not any('/approvals/' in p for p in calls)

@@ -14,7 +14,8 @@ The legacy `vision_runtime` tool remains restricted to its original workspace, f
 
 | Artifact | ID / version |
 |---|---|
-| Creative pipeline | `dAa0ZmXLaJKEe9CS` / `34395a0f-f4c6-482c-8344-7aca1d50f9e5` |
+| Creative pipeline | `dAa0ZmXLaJKEe9CS` / `cc75f569-cf47-4727-907b-19f5692b45cf` (owner-published release explicitly reapproved) |
+| Read-only native discovery | `hmGOVnOQBeaQkcVX` / `e36906d6-0a43-4120-bf98-c128fe9db25c` |
 | Reusable native service tool | `JPJ6oaPe8kBiJj7j` / `8d4a5e42-ae38-4960-be56-8331f8a74a39` |
 | Delegated project runtime | `6DbG7VVmZ42CEd8X` / `2a4ca749-8830-4a1e-a048-73ff278e8cf7` |
 | Existing Lab apply | `oJAjzmKJuqiF3aYN` / `765c0780-fa79-497a-87b1-356a495afc0a` |
@@ -23,9 +24,9 @@ The legacy `vision_runtime` tool remains restricted to its original workspace, f
 
 [Creative workflow](https://n8n.vellurdigital.com/workflow/dAa0ZmXLaJKEe9CS), [service tool](https://n8n.vellurdigital.com/workflow/JPJ6oaPe8kBiJj7j), [runtime adapter](https://n8n.vellurdigital.com/workflow/6DbG7VVmZ42CEd8X), [NOVA Lab](https://nova-lab.vellurdigital.com/autopilot/).
 
-Compared with baseline `81209cfd-b65d-4321-b726-b1b2a995764f`, all 36 non-integration nodes remain byte-for-byte identical as JSON, including prompts, AI requests, correction decisions and quality gates. All model, token, budget, price and escalation settings remain identical. Only webhook authentication, the initial delegation guard, runtime destination/context forwarding and project-root metadata changed. The Lab apply integration also fixes an existing parsing error: its initial empty array previously prevented parsing `files_json`.
+The initial integration release `34395a0f-f4c6-482c-8344-7aca1d50f9e5` preserved all 36 non-integration nodes compared with baseline `81209cfd-b65d-4321-b726-b1b2a995764f`, including creative/model/escalation/quality settings. Only authentication, the delegation guard, runtime/context forwarding and project-root metadata changed. Lab apply also fixed an existing parsing error: its initial empty array prevented parsing `files_json`. The owner subsequently published a new creative release; the catalog repair below preserved that published graph exactly.
 
-A concurrent owner/Assistant draft (`7336c3dc-d3f5-44b9-a9f5-41f44d2fe2a1` when inspected) contains additional creative edits. It was preserved and **not published** by this implementation. The approved published release remains the one above. Publishing a different release requires reapproving that exact `live_version` in the catalog; otherwise admission fails closed. The original delivery object's descriptive `execution.runtime: "project-vision"` label remains in the preserved output; authoritative project identity comes from the verified backend binding and `lab_project_id`, never that legacy label.
+At initial delivery, owner draft `7336c3dc-d3f5-44b9-a9f5-41f44d2fe2a1` was preserved and not published by this implementation. The owner later published `cc75f569-cf47-4727-907b-19f5692b45cf`; its exact version is now approved in the existing catalog. Publishing another release still requires explicit reapproval. See [catalog repair and approval evidence](CONVERGENCE-CATALOG-REAPPROVAL.md). Authoritative project identity always comes from verified backend binding and `lab_project_id`, never a descriptive runtime label in workflow output.
 
 ## Native tool contract for n8n Assistant
 
@@ -47,7 +48,7 @@ Do not call the paid webhook directly and do not give it a fixed VISION identity
 
 Optional inputs: `reference_image_url`, `project_slug`, `max_usd` (0.01–0.5). The slug is descriptive metadata, never a permission. Reserved project, parent-task, delegation and execution fields are forbidden as service inputs.
 
-`{"action":"list","lab_context":"..."}` discovers approved runtime-backed services and their input schemas through the same verified caller. No frontend or backend implementation is needed for another service following this contract.
+Use the native **`nova_services`** tool with `lab_context` copied from the original envelope to discover approved runtime-backed services. Its dedicated pinned identity is read-only and cannot invoke services; no execution approval is requested. Do not use `action:list` on the paid `nova_service` approval tool. The backend retains the old list contract for compatibility, but NOVA's approval preflight blocks that unnecessary approval and directs the caller to read-only discovery. No frontend or backend implementation is needed for another service following this contract.
 
 Native approval remains required for this paid service invocation. Routine runtime operations inside its approved delegation need no additional individual approval. The existing `nova_runtime` approval policy is unchanged.
 
@@ -66,6 +67,8 @@ Accepted response:
 This means pending work. Do not report completion, start a parallel implementation or repeatedly invoke a pending service. Lab Activity uses the same parent task/events. Native agent response completion cannot prematurely finalize an active capability. Independent verification determines the final task outcome and preview links.
 
 Owner entry: existing `POST /autopilot/api/convergence/services/{service_id}/run`, owner session + CSRF + `Idempotency-Key`, body `{"project":actual_project,"inputs":{...}}`, returns 202 and the canonical task. Native entry: the approved service-tool wrapper calls `/convergence/internal/capabilities/invoke` with its actual `$execution.id`; backend verifies the live pinned workflow, full native agent provenance, current agent release and HMAC Lab context before binding the existing parent. No nested task admission.
+
+Read-only owner eligibility: `POST /autopilot/api/convergence/services/{service_id}/preflight`, same owner session/CSRF, body `{"project":actual_project,"inputs":{...}}`. Returns the exact approved version, project eligibility and `invoked:false`; no task, delegation, runtime operation or paid call is created. Native invocation additionally verifies the server-recorded approval's exact release, input digest and native tool-call ID. Unavailable or changed releases are blocked before presenting/resuming an approval.
 
 ## Registering another runtime-backed service
 

@@ -121,7 +121,7 @@ class Convergence:
             con.execute("INSERT INTO cv_runs(id,project,request,request_key,digest,agent_id,version,state,created,updated) VALUES(?,?,?,?,?,?,?,'running',?,?)",
                         (rid, project, message, key, checksum, agent["id"], agent["activeVersionId"], now, now))
             con.execute('UPDATE cv_runs SET input_data=? WHERE id=?',(json.dumps(body),rid))
-            if prior and prior['agent_id'] == agent['id']:
+            if prior and prior['agent_id'] == agent['id'] and not prior['result'].get('native_session_blocked'):
                 con.execute('UPDATE cv_runs SET conversation=?,thread=? WHERE id=?', (prior['conversation'], prior['thread'], rid))
         self.event(rid, "admitted", {"agent": agent["id"], "version": agent["activeVersionId"]})
         return rid, True
@@ -161,6 +161,17 @@ class Convergence:
             selected = next((p for p in pending if p["id"] == approval["id"]), None)
             if not selected:
                 raise HTTPException(409, "approval is no longer pending")
+            if hasattr(self,'capabilities'):
+                try:
+                    release=await self.capabilities.approval_release(selected)
+                    if release is not None and release!=selected.get('service_release'):
+                        raise HTTPException(409,'approved service release changed; a new request and approval are required')
+                except HTTPException as error:
+                    self.block_approvals(rid,[{'id':selected['id'],'tool':selected.get('name'),'reason':str(error.detail),'code':error.status_code}])
+                    return
+                except httpx.HTTPError:
+                    self.block_approvals(rid,[{'id':selected['id'],'tool':selected.get('name'),'reason':'service availability could not be verified','code':503}])
+                    return
             path = urlsplit(selected["url"]).path
             if not path.startswith(base + "/approvals/" + quote(row["conversation"], safe="") + "/"):
                 raise RuntimeError("invalid approval URL")
@@ -173,6 +184,20 @@ class Convergence:
         text = "\n".join(c.get("text", "") for o in data.get("output", []) for c in o.get("content", []))
         conversation = data["conversation"]["id"]
         thread = row["agent_id"] + ":webhook:" + conversation
+        blocked=[]
+        if hasattr(self,'capabilities'):
+            for item in approvals:
+                try:
+                    release=await self.capabilities.approval_release(item)
+                    if release is not None:item['service_release']=release
+                except HTTPException as error:
+                    blocked.append({'id':item['id'],'tool':item.get('name'),'reason':str(error.detail),'code':error.status_code})
+                except httpx.HTTPError:
+                    blocked.append({'id':item['id'],'tool':item.get('name'),'reason':'service availability could not be verified','code':503})
+        if blocked:
+            self.db.x('UPDATE cv_runs SET conversation=?,thread=? WHERE id=? AND state NOT IN (\'cancelled\',\'interrupted\')',(conversation,thread,rid))
+            self.block_approvals(rid,blocked)
+            return
         # A late response cannot reopen a cancelled request.
         latest=self.get(rid)['result']
         result = {**latest,"text": text, "approvals": approvals, "response_id": data.get("id")}
@@ -185,6 +210,15 @@ class Convergence:
         self.db.x("UPDATE cv_runs SET state=?,conversation=?,thread=?,result=?,updated=? WHERE id=? AND state NOT IN ('cancelled','interrupted')",
                   (state, conversation, thread, json.dumps(result), time.time(), rid))
         self.event(rid, "approval_requested" if approvals else "agent_finished", {"text": text, "approval_count": len(approvals)})
+
+    def block_approvals(self,rid,blocked):
+        # Fail closed without resuming the model or leaving an actionable UI loop.
+        # The abandoned native HITL checkpoint has no active runtime lease. A
+        # revision starts a fresh native session, retaining the project/task history.
+        result={**self.get(rid)['result'],'approvals':[],'blocked_approvals':blocked,'native_session_blocked':True,
+            'text':'Service approval blocked before execution: '+'; '.join(x['reason'] for x in blocked)}
+        self.db.x("UPDATE cv_runs SET state='unverified',result=?,updated=? WHERE id=? AND state NOT IN ('cancelled','interrupted')",(json.dumps(result),time.time(),rid))
+        self.event(rid,'approval_blocked',{'blocked':blocked,'model_resumed':False,'service_invoked':False})
 
     async def tool(self, body):
         execution = str(body.get("execution_id", ""))
@@ -368,6 +402,10 @@ def register(app, ctrl, private):
     @app.get(PREFIX + '/services', dependencies=[Depends(owner)])
     async def services():
         return {'services': await service.services()}
+
+    @app.post(PREFIX + '/services/{sid}/preflight', dependencies=[Depends(owner)])
+    async def preflight(sid:str,body:dict):
+        return await service.capabilities.preflight(body.get('project'),sid,body.get('inputs',{}))
 
     @app.post(PREFIX + '/services/{sid}/run', dependencies=[Depends(owner)], status_code=202)
     async def service_run(sid: str, body: dict, request: Request):
