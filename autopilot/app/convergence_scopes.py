@@ -11,6 +11,7 @@ provisioning is a database row; no directory or permission is changed by hand.
 Workflow service-principal calls keep the scope's fixed project.
 """
 import asyncio
+from collections import OrderedDict
 import contextlib
 import hashlib
 import math
@@ -26,7 +27,7 @@ from fastapi import Depends, HTTPException, Request
 from .convergence import digest, PREFIX, TERMINAL
 
 POLICY=1
-OPERATIONS={'read','list','write','godot_info','godot_import','godot_run','godot_export','verify','status','projects','project_create','run'} | LIBRARY_ACTIONS
+OPERATIONS={'read','list','write','edit','godot_info','godot_import','godot_run','godot_export','verify','status','projects','project_create','run'} | LIBRARY_ACTIONS
 WORKSPACE=re.compile(r'[a-z0-9][a-z0-9-]{1,39}')
 MAX_WORKSPACES=32
 # Hourly caps per caller, in two buckets so observing never competes with work:
@@ -71,12 +72,13 @@ CONTRACT={
     'project_create':{'action':'project_create','project':'orbit'},
     'projects':{'action':'projects'},
     'write':{'action':'write','project':'orbit','path':'src/app.js','content':'...'},
+    'edit':{'action':'edit','project':'orbit','path':'src/app.js','edits':[{'old':'exact unique text','new':'replacement'}]},
     'read':{'action':'read','project':'orbit','path':'src/app.js'},
     'list':{'action':'list','project':'orbit'},
     'run':{'action':'run','project':'orbit','argv':['node','--test'],'timeout':60},
     'verify':{'action':'verify','project':'orbit'},
     'notes':['Workspaces are created for you: project_create, or the first write to a new name.',
-        'Editing an existing file needs expected_sha256 from read; new files are create-only.',
+        'Existing files: edit (exact text replacement) or write. expected_sha256 is optional when the file is unchanged since your own last read/write/edit of it.',
         'run accepts node, python3 and npm test/run <script>; no network, no deletion, max 120 s.',
         'godot_run runs the main scene, or a test scene with {"scene":"res://tests/x.tscn","frames":600}; never change run/main_scene to test.',
         'godot_export refuses a diagnostic main scene and replaces the preview build only when the export is clean.',
@@ -93,10 +95,65 @@ def project_path(value):
         raise HTTPException(403,'path is outside the approved source area')
     return str(path)
 
+MAX_EDITS=50
+KNOWN_HASHES=4096
+
+
+def edit_error(status,code,**fields):
+    return HTTPException(status,{'code':code,**fields})
+
+
+def edit_specs(value):
+    """Validate the edits list before touching any file."""
+    if not isinstance(value,list) or not 1<=len(value)<=MAX_EDITS:raise edit_error(400,'edit_invalid',reason=f'edits: a list of 1-{MAX_EDITS} {{old,new}} objects')
+    out=[]
+    for i,e in enumerate(value):
+        if not isinstance(e,dict) or set(e)-{'old','new','all'}:raise edit_error(400,'edit_invalid',edit=i,reason='fields: old, new, optional all')
+        old,new,every=e.get('old'),e.get('new'),e.get('all',False)
+        if not isinstance(old,str) or not old:raise edit_error(400,'edit_invalid',edit=i,reason='old must be non-empty text; use write for new files')
+        if not isinstance(new,str):raise edit_error(400,'edit_invalid',edit=i,reason='new must be text (empty deletes)')
+        if type(every) is not bool:raise edit_error(400,'edit_invalid',edit=i,reason='all must be a boolean')
+        if old==new:raise edit_error(400,'edit_invalid',edit=i,reason='old equals new')
+        out.append((old,new,every))
+    return out
+
+
+def line_of(text,offset):
+    return text.count('\n',0,offset)+1
+
+
+def apply_edits(text,specs):
+    """All-or-nothing exact replacements, applied in order to an in-memory copy."""
+    counts=[]
+    for i,(old,new,every) in enumerate(specs):
+        n=text.count(old)
+        if n==0:
+            hint=None
+            stripped=old.strip()
+            if stripped and stripped!=old and text.count(stripped)==1:
+                hint=f'matches only without leading/trailing whitespace, at line {line_of(text,text.index(stripped))}'
+            else:
+                first=next((l.strip() for l in old.split('\n') if l.strip()),'')
+                lines=[k+1 for k,l in enumerate(text.split('\n')) if first and l.strip()==first][:5]
+                if lines:hint=f'first line of old matches (ignoring indentation) at line(s) {lines}; copy the exact text from read'
+            raise edit_error(422,'edit_no_match',edit=i,**({'hint':hint} if hint else {'hint':'read the file and copy the exact current text'}),message='Nothing was written.')
+        if n>1 and not every:
+            lines=[];start=0
+            while len(lines)<10:
+                k=text.find(old,start)
+                if k<0:break
+                lines.append(line_of(text,k));start=k+1
+            raise edit_error(422,'edit_ambiguous',edit=i,matches=n,lines=lines,message='Add surrounding text to make old unique, or set all:true. Nothing was written.')
+        text=text.replace(old,new) if every else text.replace(old,new,1)
+        counts.append(n if every else 1)
+    return text,counts
+
 
 class ScopedRuntime:
     def __init__(self,service):
         self.service=service;self.db=service.db;self.locks={}
+        # Last sha256 this controller returned to one caller/thread/workspace/path (memory only).
+        self.known=OrderedDict()
         self.db.x('CREATE TABLE IF NOT EXISTS cv_runtime_scopes(id TEXT PRIMARY KEY,project INTEGER NOT NULL,secret_hash TEXT UNIQUE NOT NULL,workflow TEXT NOT NULL,workflow_version TEXT NOT NULL,agents TEXT NOT NULL,enabled INTEGER NOT NULL,expires REAL NOT NULL,policy INTEGER NOT NULL)')
         self.db.x('CREATE TABLE IF NOT EXISTS cv_scope_calls(scope TEXT NOT NULL,execution TEXT NOT NULL,created REAL NOT NULL,PRIMARY KEY(scope,execution))')
         if 'kind' not in [c['name'] for c in self.db.all('PRAGMA table_info(cv_scope_calls)')]:
@@ -244,16 +301,19 @@ class ScopedRuntime:
         payload=body.get('payload')
         if isinstance(payload,str):
             try:payload=json.loads(payload)
-            except ValueError:raise HTTPException(400,'payload must be JSON')
+            except json.JSONDecodeError as e:
+                raise HTTPException(400,{'code':'payload_not_json','at':e.pos,'line':e.lineno,'column':e.colno,'error':e.msg,
+                    'message':'payload is not valid JSON. Send payload as an object, not a string; nothing was executed.'}) from None
         if not isinstance(payload,dict) or not isinstance(payload.get('action'),str):raise HTTPException(400,'payload must contain the operation directly, for example {"action":"status"}; do not wrap payload inside payload')
         if payload['action'] not in OPERATIONS:raise HTTPException(403,'operation is not preauthorized; use the existing owner-approved path')
         payload=dict(payload);context=payload.pop('lab_context',None)
         action=payload['action']
         name=payload.pop('project',None)
         if action=='project_create' and name is None:raise HTTPException(400,'project_create needs "project": a workspace name')
-        allowed={'action'}|({'path','expected_sha256'} if action=='read' else {'path','content','expected_sha256'} if action=='write' else {'argv','timeout'} if action=='run' else {'attach'} if action=='verify' else {'scene','frames'} if action=='godot_run' else LIBRARY_FIELDS.get(action,set()))
+        allowed={'action'}|({'path','expected_sha256'} if action=='read' else {'path','content','expected_sha256'} if action=='write' else {'path','edits','expected_sha256'} if action=='edit' else {'argv','timeout'} if action=='run' else {'attach'} if action=='verify' else {'scene','frames'} if action=='godot_run' else LIBRARY_FIELDS.get(action,set()))
         if set(payload)-allowed:raise HTTPException(400,'unsupported operation fields')
-        if action in ('read','write'):payload={**payload,'path':project_path(payload.get('path'))}
+        if action in ('read','write','edit'):payload={**payload,'path':project_path(payload.get('path'))}
+        if action=='edit':edit_specs(payload.get('edits'))
         if action=='run':payload={**payload,'argv':run_argv(payload.get('argv')),'timeout':run_timeout(payload.get('timeout',60))}
         if action=='godot_run':
             if 'scene' in payload:payload={**payload,'scene':godot_scene(payload['scene'])}
@@ -261,7 +321,7 @@ class ScopedRuntime:
         if action=='verify' and 'attach' in payload and type(payload['attach']) is not bool:raise HTTPException(400,'attach must be a boolean')
         if action=='write':
             if not isinstance(payload.get('content'),str) or len(payload['content'].encode())>1024**2:raise HTTPException(413,'write limit: 1 MiB')
-        if action in ('read','write'):
+        if action in ('read','write','edit'):
             expected=payload.get('expected_sha256')
             if expected is not None and (not isinstance(expected,str) or not re.fullmatch(r'[0-9a-f]{64}',expected)):raise HTTPException(400,'invalid expected hash')
         agent=parent.get('agentId') or None
@@ -311,7 +371,7 @@ class ScopedRuntime:
             self.db.x('INSERT OR IGNORE INTO cv_scope_calls(scope,execution,created,kind) VALUES(?,?,?,?)',(caller,eid,time.time(),kind))
             self.service.event(rid,'scoped_identity',{'scope':scope['id'],'execution_id':eid,'workflow':scope['workflow'],'native_agent':parent.get('agentId'),'policy':POLICY})
             try:
-                if action in ('write','run','godot_import','godot_run','godot_export'):
+                if action in ('write','edit','run','godot_import','godot_run','godot_export'):
                     result=self.service.get(rid)['result']
                     for field in ('verification','verification_summary','verification_cache_hit','preview_url','screenshot_url','artifacts'):result.pop(field,None)
                     self.db.x('UPDATE cv_runs SET result=? WHERE id=?',(json.dumps(result),rid))
@@ -352,6 +412,10 @@ class ScopedRuntime:
                         headers={'Retry-After':'30'}) from None
                 raise
 
+    def remember(self,key,sha):
+        self.known[key]=sha;self.known.move_to_end(key)
+        while len(self.known)>KNOWN_HASHES:self.known.popitem(last=False)
+
     async def operate(self,scope,rid,payload,agent=None,workspace=None,thread=None,model=None):
         s=self.service;pid=scope['project'];action=payload['action'];base={'project':pid,'run':rid}
         if action=='status':
@@ -363,24 +427,49 @@ class ScopedRuntime:
         if action=='projects':
             if not agent:return {'workspaces':[],'project_id':pid}
             return {'workspaces':[{'name':w['name'],'project_id':w['project']} for w in self.workspaces(scope,agent)],'limit':MAX_WORKSPACES}
-        if action in ('write','run','godot_import','godot_run','godot_export'):
+        if action in ('write','edit','run','godot_import','godot_run','godot_export'):
             usage=await s.worker({**base,'action':'usage'})
             if usage['bytes']>256*1024**2 or usage['files']>2000:raise HTTPException(413,'workspace limit; owner cleanup required')
-        if action=='write':
-            # Explain optimistic concurrency before the executor's deliberately terse
-            # error boundary. The executor still enforces create_only / hash atomically.
+        key=(scope['id'],agent,thread,pid,payload.get('path')) if agent and thread and payload.get('path') else None
+        if action in ('write','edit'):
+            # Optimistic concurrency. A missing expected_sha256 is filled only with the hash this
+            # controller last returned to the same caller, thread, workspace and path; the current
+            # hash is never revealed, so nobody can overwrite a version they have not seen.
             try:current=await s.worker({**base,'action':'read','path':payload['path']})
             except httpx.HTTPStatusError:current=None
+            if action=='edit' and not current:
+                raise edit_error(404,'edit_no_file',path=payload['path'],message='File does not exist; create it with write.')
             if current and current.get('sha256'):
-                expected=payload.get('expected_sha256')
+                expected=payload.get('expected_sha256') or self.known.get(key)
                 if not expected or expected!=current['sha256']:
+                    if key:self.known.pop(key,None)
                     code='write_requires_hash' if not expected else 'write_conflict'
-                    raise HTTPException(409,{'code':code,'message':'Existing file: call read, then retry write with expected_sha256 from that read. Do not retry the same write or change extensions.',
+                    raise HTTPException(409,{'code':code,'message':'File changed or was never read by you: call read, then retry with expected_sha256 from that read. Nothing was written.',
                         'path':payload['path'],'next_action':{'action':'read','path':payload['path']}})
-        if action in ('read','list','write'):
-            result=await s.worker({**base,**payload,**({'create_only':not payload.get('expected_sha256')} if action=='write' else {})})
+                payload={**payload,'expected_sha256':expected}
+            replaced=None
+            if action=='edit':
+                if current.get('binary') or not isinstance(current.get('content'),str):raise edit_error(400,'edit_invalid',reason='binary file; use write')
+                content,replaced=apply_edits(current['content'],edit_specs(payload['edits']))
+                if len(content.encode())>1024**2:raise HTTPException(413,'write limit: 1 MiB')
+                payload={'action':'write','path':payload['path'],'content':content,'expected_sha256':payload['expected_sha256']}
+            try:
+                result=await s.worker({**base,**payload,'create_only':not payload.get('expected_sha256')})
+            except httpx.HTTPStatusError as error:
+                # The executor checks the hash under its project lock: a change between the
+                # read above and this write is a conflict, never retried or overwritten.
+                if payload.get('expected_sha256') and error.response.status_code==400:
+                    if key:self.known.pop(key,None)
+                    raise HTTPException(409,{'code':'write_conflict','message':'File changed during the operation; nothing was written. Read it, then retry.',
+                        'path':payload['path'],'next_action':{'action':'read','path':payload['path']}}) from None
+                raise
+            if key and result.get('sha256'):self.remember(key,result['sha256'])
+            return {**result,**({'replaced':replaced} if replaced is not None else {})}
+        if action in ('read','list'):
+            result=await s.worker({**base,**payload})
             if action=='read' and payload.get('expected_sha256') and result.get('sha256')!=payload['expected_sha256']:
                 raise HTTPException(409,'file version differs from the requested hash')
+            if action=='read' and key and result.get('sha256'):self.remember(key,result['sha256'])
             return result
         if action=='verify':
             await s.verify(rid,inline=True)

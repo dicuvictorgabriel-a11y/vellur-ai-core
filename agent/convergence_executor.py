@@ -4,6 +4,7 @@ Supervisor has only SETUID/SETGID/CHOWN. Commands run under a different, per-pro
 uid with a clean environment. A project cannot read another project's files or
 the supervisor's root-only credential. Container egress is disabled by deployment.
 """
+import contextlib
 import hashlib
 from library_store import resolve as library_asset, receipt as library_receipt
 import base64
@@ -198,8 +199,21 @@ def file_operation(root, body):
         if len(raw) > 1024**2:
             raise ValueError("file too large or invalid")
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        path.write_bytes(raw)
-        os.chmod(path, 0o600)
+        # Atomic: write a hidden temp file beside the target, fsync, then rename over it.
+        # A failure at any point leaves the previous file intact. The caller already holds
+        # this project's lock, so the hash check above and the rename cannot interleave.
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix='.nova-write-')
+        try:
+            with os.fdopen(fd, 'wb') as stream:
+                stream.write(raw)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, path)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+            raise
         return {"path": body["path"], "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
     if action in ("read", "artifact"):
         raw = path.read_bytes()
