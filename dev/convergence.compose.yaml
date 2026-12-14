@@ -12,6 +12,8 @@ services:
       AUTOPILOT_PUBLIC_ORIGIN: https://nova-lab.vellurdigital.com
       CONVERGENCE_PRIVATE_FILE: /run/private.json
     volumes:
+      - library-ipc:/run/library
+      - library-store:/deps:ro
       - data:/data
       - ./private.json:/run/private.json:ro
       - ./password-verifier.json:/run/password-verifier.json:ro
@@ -37,6 +39,7 @@ services:
     restart: unless-stopped
     init: true
     volumes:
+      - library-store:/deps:ro
       - work:/work
       - ./executor-key:/run/secrets/tool_key:ro
       - executor-ipc:/run/executor
@@ -60,3 +63,6 @@ volumes:
   data: {}
   work: {}
   executor-ipc: {}
+
+  library-ipc: {}
+  library-store: {}

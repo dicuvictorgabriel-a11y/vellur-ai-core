@@ -5,6 +5,7 @@ uid with a clean environment. A project cannot read another project's files or
 the supervisor's root-only credential. Container egress is disabled by deployment.
 """
 import hashlib
+from library_store import resolve as library_asset, receipt as library_receipt
 import base64
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -85,7 +86,7 @@ def identity(uid, root, browser=False):
     return drop
 
 
-def execute(project, run, argv, timeout=60, budget_bytes=None):
+def execute(project, run, argv, timeout=60, budget_bytes=None, bindings=None):
     root, uid = workspace(project)
     if not isinstance(argv, list) or not argv or len(argv) > 40 or any(not isinstance(a, str) or len(a) > 4000 for a in argv):
         raise ValueError("argv must be a bounded string array")
@@ -93,6 +94,13 @@ def execute(project, run, argv, timeout=60, budget_bytes=None):
         raise ValueError("invalid timeout")
     env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": str(root), "TMPDIR": str(root),
            "LANG": "C.UTF-8", "CI": "1", "PYTHONDONTWRITEBYTECODE": "1"}
+    python_paths=[];node_paths=[]
+    for binding in bindings or []:
+        value=library_receipt(binding['artifact_id'])
+        if value['ecosystem']=='pypi':python_paths.append('/deps/'+binding['artifact_id']+'/'+value['root'])
+        if value['ecosystem']=='npm':node_paths.append('/deps/'+binding['artifact_id']+'/node_modules')
+    if python_paths:env['PYTHONPATH']=os.pathsep.join(python_paths)
+    if node_paths:env['NODE_PATH']=os.pathsep.join(node_paths)
     # Output goes to a bounded regular file, avoiding unbounded PIPE accumulation.
     fd, filename = tempfile.mkstemp(prefix='cv-output-')
     os.close(fd)
@@ -207,18 +215,26 @@ def file_operation(root, body):
     raise ValueError("unsupported operation")
 
 
-def verify_project(root):
+def verify_project(root, bindings=None):
+    bindings = bindings or []
     """Existing NOVA browser gate, under the project uid, with no agent process running."""
     index=target(root,'index.html')
     if not index.is_file():
         return {'verified':False,'unavailable':'No index.html; this verifier only covers web previews'}
     seen={}
     class Preview(SimpleHTTPRequestHandler):
+        extensions_map = {**SimpleHTTPRequestHandler.extensions_map, '.js':'text/javascript', '.mjs':'text/javascript', '.wasm':'application/wasm'}
+        def translate_path(self, path):
+            name=unquote(urlsplit(path).path).lstrip('/')
+            if name.startswith('deps/'):
+                try:return str(library_asset(bindings,name)[0])
+                except (ValueError,OSError):return str(root/'.nova-library-not-found')
+            return super().translate_path(path)
         def log_message(self,*_):pass
         def do_GET(self):
             name=unquote(urlsplit(self.path).path).lstrip('/') or 'index.html'
             try:
-                path=target(root,name)
+                path=library_asset(bindings,name)[0] if name.startswith('deps/') else target(root,name)
                 if any(p.startswith('.') or p=='attachments' for p in Path(name).parts):raise ValueError()
                 if path.suffix.lower() not in {'.html','.css','.js','.mjs','.json','.png','.jpg','.jpeg','.svg','.webp','.gif','.woff','.woff2','.wasm','.data','.pck','.ogg','.mp3','.wav','.ico'}:raise ValueError()
                 if not path.is_file():raise ValueError()
@@ -235,14 +251,14 @@ def verify_project(root):
     out=root/'.nova'/'verification'/uuid.uuid4().hex;out.mkdir(parents=True,mode=0o700)
     options={'url':f'http://127.0.0.1:{server.server_port}/index.html','outdir':str(out),'prefix':'independent',
         'interact':True,'controls':['mobile'],'viewports':[{'name':'mobile','width':390,'height':844,'mobile':True}],
-        'wait_ms':250,'workspace':False,'orientation':False,'touch':False}
+        'wait_ms':5000 if (root/'project.godot').is_file() and (root/'index.wasm').is_file() else 250,'workspace':False,'orientation':False,'touch':False}
     env={'PATH':'/usr/local/bin:/usr/bin:/bin','HOME':str(root),'TMPDIR':str(out),'LANG':'C.UTF-8',
          'NODE_PATH':'/usr/local/lib/node_modules','PLAYWRIGHT_BROWSERS_PATH':'/opt/pw-browsers'}
     try:
         result=subprocess.run(['/usr/local/bin/nova-browser-check',json.dumps(options)],cwd=root,env=env,
             stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=100)
         report=json.loads(result.stdout)
-        unchanged=all(hashlib.sha256(target(root,name).read_bytes()).hexdigest()==sha for name,sha in seen.items())
+        unchanged=all(hashlib.sha256((library_asset(bindings,name)[0] if name.startswith('deps/') else target(root,name)).read_bytes()).hexdigest()==sha for name,sha in seen.items())
         image=next(iter(out.glob('*mobile*.png')),None) or next(iter(out.glob('*.png')),None)
         return {'verified':bool(report.get('ok') and unchanged),'source_unchanged':unchanged,'manifest':seen,
             'report':report,'screenshot_base64':base64.b64encode(image.read_bytes()).decode() if image else None}
@@ -257,7 +273,7 @@ def operate(body):
         kill_project_processes(uid)
         return {'cancelled': True}
     if action == 'command':
-        return execute(body['project'], body['run'], body['argv'], body.get('timeout', 60),body.get('budget_bytes'))
+        return execute(body['project'], body['run'], body['argv'], body.get('timeout', 60),body.get('budget_bytes'),body.get('library_bindings'))
     if action not in {'read', 'artifact', 'asset_chunk', 'usage', 'write', 'write_binary', 'list', 'verify', 'fingerprint'}:
         raise ValueError('unsupported operation')
     if action=='verify':kill_project_processes(uid)
@@ -325,7 +341,7 @@ if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == '--files':
         # No supervisor credential is loaded in the unprivileged helper.
         body=json.load(sys.stdin)
-        print(json.dumps(verify_project(Path(sys.argv[2])) if body.get('action')=='verify' else file_operation(Path(sys.argv[2]),body)))
+        print(json.dumps(verify_project(Path(sys.argv[2]),body.get('library_bindings')) if body.get('action')=='verify' else file_operation(Path(sys.argv[2]),body)))
         raise SystemExit(0)
     SECRET = Path(os.environ.get("CONVERGENCE_KEY_FILE", "/run/secrets/tool_key")).read_text().strip()
     ROOT.mkdir(exist_ok=True, mode=0o711)

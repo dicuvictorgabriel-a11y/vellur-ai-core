@@ -98,3 +98,21 @@ Private before-state: `/opt/nova-convergence/backups/vision-runtime-20261211T110
 - Existing non-CONVERGENCE containers retained image/start metadata; original native runtime workflow and `nova_runtime` approval policy are unchanged.
 
 The authenticated deterministic harness **PROJECT VISION · Runtime integration checks** (`Awi42EM6S9Wyt3OM`) is test infrastructure, not an orchestration engine. It is disabled after acceptance; reactivate explicitly for maintenance tests. Sanitized evidence is retained in the owner deployment workspace; bearer links and credentials remain outside Git.
+
+## Isolated agent workspaces (13 December 2026)
+
+Root cause of the NOVA Legacy Native "permission" error (PROJECT ORBIT, n8n execution 1538): not the filesystem. `nova_workspace_op` is this wrapper; the scope allowed only NOVA Experimental, so the real native caller `ZBiIe4mkf28cGAAC` got 403 `native agent is outside this scope`. Earlier passing checks (executions 1533/1535) ran without native provenance and never exercised that path.
+
+Change (controller only; executor, n8n, wrapper and credential unchanged):
+
+- Each approved native agent works in its **own executor projects**, keyed by the agent id n8n reports in `parentAgentRun`, never by model arguments. `main` is provisioned on first use; named workspaces via `{"action":"project_create","project":"orbit"}` or the first `write` to a new name. Max 8 per agent. The executor's existing per-project directory and uid (100000+id), no egress and limits provide the isolation; no directory or permission is changed by hand.
+- Every operation takes optional `"project":"<name>"`. Names resolve only inside the caller's own namespace; numeric ids, traversal and other agents' names are refused or unknown. Workflow service-principal calls keep project 7 and cannot address agent workspaces. Agents approved before this change keep the scope project as `main` (NOVA Experimental → project 7).
+- New `run`: `node`, `python3`, `npm test`, `npm run <script>`; arguments stay inside the workspace; 1-120 s; no shell, installs, npx or network. New `projects`. `status` returns the full contract.
+- Rate limit and one-at-a-time lock are per caller (agent), so agents do not block each other. Revoke expires previews and cancels work in every workspace of the scope.
+- Owner grant: `sudo python3 /opt/nova-convergence/source/dev/convergence_vision_admin.py grant-agent <n8n agent id>` (published agents only). Granted 13 Dec: `ZBiIe4mkf28cGAAC` (NOVA Legacy Native).
+
+Live acceptance: `dev/convergence_workspaces_e2e.py` (phase1, restart, phase2) inside the controller: 26/26, real DB, executor, commands, browser gate and preview; only the credential + n8n execution lookup is substituted (the key stays in n8n). Backup and rollback: `/opt/nova-convergence/backups/workspaces-20261213T105101Z/`, `staging-workspaces-20261213T105101Z/rollback.sh`; previous image tag `nova-convergence/controller:before-workspaces-20261213T105101Z`.
+
+Real native turn (13 Dec, owner-approved, $0.0069): NOVA Legacy Native version `6455ac5d-fde2-4362-a19e-681cb43eeab9` (instructions and tool description updated for workspaces; backup `backups/workspaces-20261213T105101Z/legacy-native-agent-before.json`) ran project_create, two writes, `node --test` (exit 0) and verify (passed, preview issued) in workspace `live-check` (project 16) through wrapper executions 1539-1543, each with verified native provenance. Files on disk match the reported hashes.
+
+Verify diagnosis (13 Dec, 20261213T123844Z): scoped verify now adds diagnosis, plain sentences derived from the browser gate report (page errors, blocked requests, one-colour screenshot with scripts running, missing mobile viewport tag). Verdict unchanged. Prompted by NOVA Legacy Native concluding the runtime blocks JavaScript when its page drew white text on the default white page. Backup backups/diagnosis-20261213T123844Z/, rollback staging-diagnosis-20261213T123844Z/rollback.sh, previous image nova-convergence/controller:before-diagnosis-20261213T123844Z.

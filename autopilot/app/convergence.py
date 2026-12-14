@@ -9,6 +9,7 @@ import hashlib
 import hmac
 import json
 import mimetypes
+from .library_store import resolve as library_asset
 from pathlib import Path
 import secrets
 import time
@@ -35,6 +36,10 @@ class Convergence:
         self.client = httpx.AsyncClient(timeout=180, transport=transport)
         self.worker_client=(httpx.AsyncClient(timeout=180,transport=httpx.AsyncHTTPTransport(uds=private['worker_socket']))
             if private.get('worker_socket') else self.client)
+        from .convergence_library import Library
+        self.library = Library(self)
+        from .screenshot_delivery import ScreenshotDelivery
+        self.screenshots=ScreenshotDelivery(self)
         self.jobs = {}
         self.catalog_cache = (0, [])
         self.db.x("CREATE TABLE IF NOT EXISTS cv_projects(id INTEGER PRIMARY KEY,name TEXT NOT NULL,created REAL NOT NULL)")
@@ -324,13 +329,14 @@ class Convergence:
         async def check():
             try:
                 before=await self.worker({'project':row['project'],'run':rid,'action':'fingerprint'})
-                fingerprint=digest({'source':before['fingerprint'],'checker_schema':1})
+                bindings=self.library.bindings(row['project'])
+                fingerprint=digest({'source':before['fingerprint'],'checker_schema':3,'library':bindings})
                 old=self.db.one('SELECT result FROM cv_verifications WHERE project=? AND fingerprint=?',(row['project'],fingerprint))
                 cached=old is not None
                 if old:
                     facts=json.loads(old['result'])
                 else:
-                    facts=await self.worker({'project':row['project'],'run':rid,'action':'verify'})
+                    facts=await self.worker({'project':row['project'],'run':rid,'action':'verify','library_bindings':bindings})
                     image=facts.pop('screenshot_base64',None)
                     if image:
                         folder=Path(self.private.get('data_dir','/data'))/'verification';folder.mkdir(exist_ok=True,mode=0o700)
@@ -347,7 +353,7 @@ class Convergence:
                 result={**row['result'],'verification':facts,'verification_cache_hit':cached,
                         'verification_summary':'Independent NOVA browser gate: '+('passed' if facts.get('verified') else 'not verified')}
                 if facts.get('verified'):
-                    result['preview_url']=self.grant(row,'preview',facts.get('manifest',{}))+'index.html'
+                    result['preview_url']=self.grant(row,'preview',{**facts.get('manifest',{}),'__library_bindings__':bindings})+'index.html'
                     if facts.get('screenshot_id'):
                         result['screenshot_url']=self.grant(row,'screenshot',{'id':facts['screenshot_id'],'sha256':facts['screenshot_sha256']})+'screenshot.png'
                     result['artifacts']=[{'name':'index.html','url':result['preview_url']}]
@@ -373,6 +379,7 @@ class Convergence:
             job.cancel()
         await asyncio.gather(*jobs, return_exceptions=True)
         if self.worker_client is not self.client:await self.worker_client.aclose()
+        await self.library.client.aclose()
         await self.client.aclose()
 
 
@@ -514,13 +521,25 @@ def register(app, ctrl, private):
         preview_host=urlsplit(private.get('preview_origin','')).hostname
         if preview_host and request.url.hostname==preview_host:
             headers['Content-Security-Policy']=headers['Content-Security-Policy'].replace('sandbox allow-scripts ','sandbox allow-scripts allow-same-origin ')
-        if grant['kind']=='screenshot' and path=='screenshot.png':
-            source=Path(private.get('data_dir','/data'))/'verification'/(data['id']+'.png')
+        # Opaque sandboxed NOVA iframes fetch ESM with Origin: null. These are
+        # capability-URL static assets only, without cookies or API access.
+        if grant['kind']=='preview' and preview_host and request.url.hostname==preview_host and request.headers.get('origin')=='null':
+            headers['Access-Control-Allow-Origin']='null'
+            headers['Vary']='Origin'
+        if grant['kind'] in ('screenshot','screenshot-model') and path=='screenshot.png':
+            source=Path(private.get('data_dir','/data'))/'verification'/(data['id']+('.model.png' if grant['kind']=='screenshot-model' else '.png'))
             if not source.is_file():raise HTTPException(404)
             raw=source.read_bytes()
             if hashlib.sha256(raw).hexdigest()!=data.get('sha256'):
                 raise HTTPException(410,'Screenshot changed; request a fresh verified link')
             return Response(raw,media_type='image/png',headers=headers)
+        if grant['kind']=='preview' and path.startswith('deps/'):
+            try:source,meta=library_asset(data.get('__library_bindings__',[]),path)
+            except (ValueError,OSError):raise HTTPException(404) from None
+            from fastapi.responses import FileResponse
+            mime='text/javascript' if source.suffix in ('.js','.mjs') else mimetypes.guess_type(str(source))[0] or 'application/octet-stream'
+            headers['Content-Length']=str(meta['bytes'])
+            return FileResponse(source,media_type=mime,headers=headers)
         if grant['kind']!='preview' or path not in data:raise HTTPException(404)
         artifact=await service.worker({'project':grant['project'],'run':'shared','action':'asset_chunk','path':path,'offset':0})
         if artifact['sha256']!=data[path]:raise HTTPException(410,'Preview changed; request a fresh verified link')
@@ -532,7 +551,7 @@ def register(app, ctrl, private):
                 part=await service.worker({'project':grant['project'],'run':'shared','action':'asset_chunk','path':path,'offset':offset,'tag':artifact['tag']})
                 if not part['bytes']:raise RuntimeError('preview stream truncated')
         headers['Content-Length']=str(artifact['total'])
-        return StreamingResponse(chunks(),media_type=mimetypes.guess_type(path)[0] or 'application/octet-stream',headers=headers)
+        return StreamingResponse(chunks(),media_type=('text/javascript' if Path(path).suffix in ('.js','.mjs') else mimetypes.guess_type(path)[0] or 'application/octet-stream'),headers=headers)
 
     @app.get(PREFIX + "/files/{project}/{path:path}", dependencies=[Depends(owner)])
     async def file(project: int, path: str):

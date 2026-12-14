@@ -15,3 +15,7 @@ frontend/*.tsbuildinfo
 autopilot/app/static/react/
 frontend/test-results/
 frontend/playwright-report/
+
+# runtime bind-mount placeholders and local logs, never source
+dev/private.json
+dev/password-verifier.json

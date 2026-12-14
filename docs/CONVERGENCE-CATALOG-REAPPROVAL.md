@@ -58,3 +58,4 @@ This verifies the actual published version, entry authentication/delegation guar
 The previous benchmark is finished/unverified and was not resumed by this repair. A new owner request is required to launch work. Future workflow publication still requires exact catalog reapproval; full paid benchmark quality remains unverified until the owner runs it.
 
 Backups: `/opt/nova-convergence/backups/catalog-reapproval-20261211T150022Z/`, `/opt/nova-convergence/backups/catalog-preflight-20261211T151323Z/`, and discovery/agent snapshots in the same private backup directory. Rollback only after draining Lab work; retain webhook authentication, explicit version checks and paid native approval. Production, executor configuration, creative workflow and main were not changed.
+

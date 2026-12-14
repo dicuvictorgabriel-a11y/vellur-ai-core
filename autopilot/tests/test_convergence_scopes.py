@@ -133,21 +133,142 @@ async def test_routine_write_is_create_only_or_compare_and_swap(scoped):
 @pytest.mark.asyncio
 async def test_headless_export_uses_only_fixed_web_command_and_budget(scoped):
     scope,_,_,calls=scoped
+    from app.convergence_scopes import EXPORT_SCRIPT
     await scope.tool(KEY,request('godot_export'))
-    assert calls[-1]['argv']==['nova-godot4','--headless','--path','.','--export-release','Web','index.html']
+    # A fixed, controller-owned script: stage, check, then promote. No model text reaches argv.
+    assert calls[-1]['argv']==['python3','-c',EXPORT_SCRIPT]
+    assert "'--export-release','Web'" in EXPORT_SCRIPT and 'export-staging' in EXPORT_SCRIPT
     assert calls[-1]['timeout']==120 and calls[-1]['budget_bytes']==256*1024**2
 
 
 @pytest.mark.asyncio
-async def test_parallel_operation_and_hourly_budget(scoped):
+async def test_parallel_operation_and_hourly_budget(scoped,monkeypatch):
     scope,s,_,calls=scoped
+    import app.convergence_scopes as module
+    monkeypatch.setattr(module,'BUSY_WAIT',.3)
     lock=scope.locks.setdefault('project-vision',asyncio.Lock());await lock.acquire()
     with pytest.raises(HTTPException) as e:await scope.tool(KEY,request())
-    assert e.value.status_code==429;lock.release()
+    assert e.value.status_code==429 and e.value.detail['code']=='busy' and e.value.headers['Retry-After']=='5';lock.release()
     import time
-    for i in range(120):s.db.x('INSERT INTO cv_scope_calls VALUES(?,?,?)',('project-vision',str(i),time.time()))
-    with pytest.raises(HTTPException) as e:await scope.tool(KEY,request(eid='999'))
+    for i in range(120):s.db.x('INSERT INTO cv_scope_calls(scope,execution,created) VALUES(?,?,?)',('project-vision',str(i),time.time()-600))
+    with pytest.raises(HTTPException) as e:await scope.tool(KEY,request('godot_run',eid='999'))
     assert e.value.status_code==429 and not calls
+    detail=e.value.detail
+    assert detail['code']=='quota_exhausted' and detail['bucket']=='work' and 2990<=detail['retry_after_s']<=3001
+    assert e.value.headers['Retry-After']==str(detail['retry_after_s'])
+
+
+@pytest.mark.asyncio
+async def test_observing_never_competes_with_work(scoped):
+    scope,s,_,calls=scoped
+    import time
+    # The work budget is spent (the Dec 14 incident): status, list and read still answer.
+    for i in range(120):s.db.x('INSERT INTO cv_scope_calls(scope,execution,created) VALUES(?,?,?)',('project-vision',str(i),time.time()))
+    assert (await scope.tool(KEY,request('status',eid='7001')))['ok']
+    assert (await scope.tool(KEY,request('list',eid='7002')))['ok']
+    assert (await scope.tool(KEY,request('read',eid='7003')))['ok']
+    with pytest.raises(HTTPException) as e:await scope.tool(KEY,request('write',eid='7004',content='x'))
+    assert e.value.status_code==429 and e.value.detail['bucket']=='work'
+    # Observing has its own, larger, still bounded budget.
+    for i in range(600):s.db.x("INSERT INTO cv_scope_calls(scope,execution,created,kind) VALUES(?,?,?,'observe')",('project-vision',str(50000+i),time.time()))
+    with pytest.raises(HTTPException) as e:await scope.tool(KEY,request('status',eid='7005'))
+    assert e.value.status_code==429 and e.value.detail['bucket']=='observe'
+
+
+@pytest.mark.asyncio
+async def test_busy_caller_waits_for_its_previous_operation(scoped):
+    scope,_,_,_=scoped
+    lock=scope.locks.setdefault('project-vision',asyncio.Lock());await lock.acquire()
+    asyncio.get_running_loop().call_later(.5,lock.release)
+    assert (await scope.tool(KEY,request('status',eid='7101')))['ok']
+
+
+@pytest.mark.asyncio
+async def test_executor_restart_is_retried_when_nothing_was_delivered(scoped,monkeypatch):
+    scope,s,_,calls=scoped
+    import app.convergence_scopes as module
+    monkeypatch.setattr(module.asyncio,'sleep',_instant)
+    real=s.worker;failures={'n':2}
+    async def flaky(body):
+        if failures['n']:
+            failures['n']-=1;raise httpx.ConnectError('executor restarting')
+        return await real(body)
+    s.worker=flaky
+    result=await scope.tool(KEY,request('godot_run',eid='7201'))
+    assert result['ok'] and failures['n']==0
+    # Never delivered at all: a clear 503 with retry_after, not an opaque failure.
+    async def down(body):raise httpx.ConnectError('executor down')
+    s.worker=down
+    with pytest.raises(HTTPException) as e:await scope.tool(KEY,request('godot_run',eid='7202'))
+    assert e.value.status_code==503 and e.value.detail['code']=='executor_unavailable' and 'Nothing was executed' in e.value.detail['message']
+
+
+@pytest.mark.asyncio
+async def test_a_dropped_answer_is_repeated_only_without_side_effects(scoped,monkeypatch):
+    scope,s,_,calls=scoped
+    import app.convergence_scopes as module
+    monkeypatch.setattr(module.asyncio,'sleep',_instant)
+    real=s.worker;seen=[]
+    async def dropping(body):
+        seen.append(body['action'])
+        if body['action'] in ('read','command') and seen.count(body['action'])==1:raise httpx.RemoteProtocolError('peer closed')
+        return await real(body)
+    s.worker=dropping
+    assert (await scope.tool(KEY,request('read',eid='7301')))['ok']
+    assert seen.count('read')==2, 'a read is repeated'
+    with pytest.raises(HTTPException) as e:await scope.tool(KEY,request('godot_run',eid='7302'))
+    assert e.value.status_code==503 and 'outcome is unknown' in e.value.detail['message']
+    assert seen.count('command')==1, 'a command with side effects is never repeated blindly'
+
+
+async def _instant(*_):return None
+
+
+@pytest.mark.asyncio
+async def test_tests_run_a_scene_without_touching_the_main_scene(scoped):
+    scope,_,_,calls=scoped
+    await scope.tool(KEY,request('godot_run',eid='7401',scene='res://tests/gameplay.tscn',frames=900))
+    assert calls[-1]['argv']==['nova-godot4','--headless','--path','.','--fixed-fps','60','--quit-after','900','res://tests/gameplay.tscn']
+    assert calls[-1]['timeout']==120
+    await scope.tool(KEY,request('godot_run',eid='7402'))
+    assert calls[-1]['argv'][-2:]==['--quit-after','12'] and calls[-1]['timeout']==30
+    for bad in ('/etc/x.tscn','res://../x.tscn','res://.godot/x.tscn','res://a.gd',7):
+        with pytest.raises(HTTPException):await scope.tool(KEY,request('godot_run',eid='7403',scene=bad))
+    with pytest.raises(HTTPException):await scope.tool(KEY,request('godot_run',eid='7404',frames=10**6))
+
+
+def test_export_script_refuses_diagnostic_main_scene_and_keeps_last_build(tmp_path):
+    """Runs the real export script against a workspace with a fake Godot."""
+    import os,subprocess,sys,textwrap
+    from app.convergence_scopes import EXPORT_SCRIPT
+    bin_dir=tmp_path/'bin';bin_dir.mkdir()
+    fake=bin_dir/'nova-godot4'
+    fake.write_text(textwrap.dedent('''\
+        #!/usr/bin/env python3
+        import os,pathlib,sys
+        out=pathlib.Path(sys.argv[-1]);mode=os.environ.get('FAKE','ok')
+        if mode=='error':print('ERROR: Parse Error in res://scripts/game.gd');sys.exit(0)
+        for ext in ('.html','.js','.wasm','.pck'):
+            if mode=='partial' and ext=='.wasm':continue
+            out.with_suffix(ext).write_text('new'+ext)
+        '''))
+    fake.chmod(0o755)
+    ws=tmp_path/'ws';ws.mkdir()
+    (ws/'main.tscn').write_text('[gd_scene]');(ws/'probe_loop.tscn').write_text('[gd_scene]')
+    for ext in ('.html','.js','.wasm','.pck'):(ws/('index'+ext)).write_text('last-good'+ext)
+    def export(main,mode='ok'):
+        (ws/'project.godot').write_text(f'config_version=5\n[application]\nrun/main_scene="{main}"\n')
+        env={**os.environ,'PATH':str(bin_dir)+os.pathsep+os.environ['PATH'],'FAKE':mode}
+        return subprocess.run([sys.executable,'-c',EXPORT_SCRIPT],cwd=ws,env=env,capture_output=True,text=True)
+    r=export('res://probe_loop.tscn')
+    assert r.returncode==4 and 'diagnostic scene' in r.stdout and (ws/'index.wasm').read_text()=='last-good.wasm'
+    r=export('res://main.tscn','error')
+    assert r.returncode==5 and 'NOT PROMOTED' in r.stdout and (ws/'index.pck').read_text()=='last-good.pck'
+    r=export('res://main.tscn','partial')
+    assert r.returncode==6 and (ws/'index.html').read_text()=='last-good.html'
+    r=export('res://main.tscn')
+    assert r.returncode==0 and all((ws/('index'+e)).read_text()=='new'+e for e in ('.html','.js','.wasm','.pck'))
+    assert '"main_scene": "res://main.tscn"' in r.stdout
 
 
 @pytest.mark.asyncio
@@ -284,3 +405,141 @@ def test_worker_rejects_symlink_escape_and_oversized_asset(files_runtime,tmp_pat
     with pytest.raises(ValueError):files_runtime.file_operation(tmp_path,{'action':'read','path':'link.txt'})
     with (tmp_path/'large.wasm').open('wb') as stream:stream.truncate(64*1024**2+1)
     with pytest.raises(ValueError):files_runtime.file_operation(tmp_path,{'action':'asset_chunk','path':'large.wasm'})
+
+
+# --- Isolated agent workspaces (policy 2) -------------------------------------------------
+
+def native(identity,agent,thread='t-'):
+    identity['data']={'parentAgentRun':{'agentId':agent,'threadId':thread+agent,'runId':'r','toolCallId':'c','integrationType':'n8n_chat'}}
+
+
+@pytest.mark.asyncio
+async def test_unapproved_native_agent_is_refused_until_owner_grants_it(scoped):
+    scope,s,identity,calls=scoped;native(identity,'LegacyNative01')
+    with pytest.raises(HTTPException) as e:await scope.tool(KEY,request('status'))
+    assert e.value.status_code==403 and e.value.detail=='native agent is outside this scope' and not calls
+
+
+@pytest.mark.asyncio
+async def test_existing_agent_and_service_principal_keep_the_scope_project(scoped):
+    scope,s,identity,calls=scoped
+    await scope.tool(KEY,request('list',eid='1'))
+    assert calls[-1]['project']==7
+    native(identity,'agent')
+    await scope.tool(KEY,request('list',eid='2'))
+    assert calls[-1]['project']==7
+    with pytest.raises(HTTPException) as e:
+        identity['data']={};await scope.tool(KEY,request('list',eid='3',project='orbit'))
+    assert e.value.status_code==403
+
+
+async def grant(scope,s,agent='LegacyNative01'):
+    async def transport(req):
+        if req.url.path=='/api/v1/agents/'+agent:return httpx.Response(200,json={'id':agent,'activeVersionId':'v9'})
+        raise AssertionError(str(req.url))
+    original=s.client;s.client=httpx.AsyncClient(transport=httpx.MockTransport(transport))
+    try:return await scope.grant_agent('project-vision',{'agent_id':agent})
+    finally:await s.client.aclose();s.client=original
+
+
+@pytest.mark.asyncio
+async def test_granted_agent_gets_its_own_workspaces_automatically(scoped):
+    scope,s,identity,calls=scoped
+    assert (await grant(scope,s))['agents']==['agent','LegacyNative01']
+    native(identity,'LegacyNative01')
+    status=await scope.tool(KEY,request('status',eid='10'))
+    assert status['workspace']=='main' and status['project_id']!=7 and 'run' in status['allowed_operations']
+    created=await scope.tool(KEY,request('project_create',eid='11',project='orbit'))
+    assert created['workspace']=='orbit' and created['project_id'] not in (7,status['project_id'])
+    await scope.tool(KEY,request('write',eid='12',project='orbit',path='src/app.js',content='x'))
+    assert calls[-1]['project']==created['project_id'] and calls[-1]['create_only'] is True
+    # A first write to a new name provisions it too.
+    await scope.tool(KEY,request('write',eid='13',project='atlas',path='index.html',content='<p>x</p>'))
+    listed=await scope.tool(KEY,request('projects',eid='14'))
+    assert [w['name'] for w in listed['workspaces']]==['main','orbit','atlas']
+
+
+@pytest.mark.asyncio
+async def test_workspaces_are_private_to_the_agent_that_owns_them(scoped):
+    scope,s,identity,calls=scoped
+    await grant(scope,s)
+    native(identity,'LegacyNative01')
+    orbit=(await scope.tool(KEY,request('project_create',eid='20',project='orbit')))['project_id']
+    native(identity,'agent')
+    # The other agent cannot reach it by name: its own namespace has no "orbit".
+    with pytest.raises(HTTPException) as e:await scope.tool(KEY,request('read',eid='21',project='orbit'))
+    assert e.value.status_code==404
+    before=len(calls)
+    for bad in ({'project':7},{'project':str(orbit)},{'project':'../orbit'},{'project':'Orbit'}):
+        with pytest.raises(HTTPException) as e:await scope.tool(KEY,request('list',eid='22'+str(len(calls)),**bad))
+        assert e.value.status_code in (400,404)
+    assert len(calls)==before and all(c['project']!=orbit for c in calls)
+
+
+@pytest.mark.asyncio
+async def test_run_is_bounded_to_deterministic_programs(scoped):
+    scope,s,identity,calls=scoped
+    await grant(scope,s);native(identity,'LegacyNative01')
+    with pytest.raises(HTTPException) as e:await scope.tool(KEY,request('run',eid='29',project='orbit',argv=['node','--test']))
+    assert e.value.status_code==404
+    await scope.tool(KEY,request('project_create',eid='28',project='orbit'))
+    result=await scope.tool(KEY,request('run',eid='30',project='orbit',argv=['node','--test'],timeout=30))
+    assert result['ok'] is True and calls[-1]['action']=='command' and calls[-1]['argv']==['node','--test'] and calls[-1]['timeout']==30
+    for argv in (['sh','-c','id'],['bash'],['npm','install','left-pad'],['npx','vite'],['node','/etc/passwd'],['python3','../x.py'],[],'node'):
+        with pytest.raises(HTTPException) as e:await scope.tool(KEY,request('run',eid='31'+str(argv),project='orbit',argv=argv))
+        assert e.value.status_code in (400,403)
+    with pytest.raises(HTTPException):await scope.tool(KEY,request('run',eid='32',project='orbit',argv=['node','a.js'],timeout=999))
+    assert all(c['argv'][0]=='node' for c in calls if c['action']=='command')
+
+
+@pytest.mark.asyncio
+async def test_verify_and_preview_use_the_agent_workspace(scoped):
+    scope,s,identity,calls=scoped
+    await grant(scope,s);native(identity,'LegacyNative01')
+    pid=(await scope.tool(KEY,request('project_create',eid='40',project='orbit')))['project_id']
+    result=await scope.tool(KEY,request('verify',eid='41',project='orbit'))
+    assert result['ok'] is True and result['preview_url'].startswith('https://lab.invalid/convergence/view/')
+    assert {c['project'] for c in calls if c['action'] in ('verify','fingerprint')}=={pid}
+    assert s.db.one('SELECT project FROM cv_grants ORDER BY expires DESC LIMIT 1')['project']==pid
+
+
+@pytest.mark.asyncio
+async def test_workspace_limit_and_revoke_cover_agent_workspaces(scoped):
+    scope,s,identity,calls=scoped
+    await grant(scope,s);native(identity,'LegacyNative01')
+    for i in range(8):await scope.tool(KEY,request('project_create',eid='50'+str(i),project='w'+str(i)))
+    with pytest.raises(HTTPException) as e:await scope.tool(KEY,request('project_create',eid='59',project='one-too-many'))
+    assert e.value.status_code==413
+    pid=s.db.one("SELECT project FROM cv_scope_workspaces WHERE name='w1'")['project']
+    s.db.x('INSERT INTO cv_grants VALUES(?,?,?,?,?,?)',('h',pid,'r','preview','{}',9999999999))
+    await scope.revoke('project-vision')
+    assert s.db.one("SELECT expires FROM cv_grants WHERE hash='h'")['expires']==0
+    with pytest.raises(HTTPException):await scope.tool(KEY,request('status',eid='60'))
+
+
+@pytest.mark.asyncio
+async def test_grant_requires_a_published_agent(scoped):
+    scope,s,_,_=scoped
+    async def transport(req):return httpx.Response(200,json={'id':'draftagent','activeVersionId':None})
+    original=s.client;s.client=httpx.AsyncClient(transport=httpx.MockTransport(transport))
+    try:
+        with pytest.raises(HTTPException) as e:await scope.grant_agent('project-vision',{'agent_id':'draftagent'})
+        assert e.value.status_code==409
+        with pytest.raises(HTTPException):await scope.grant_agent('project-vision',{'agent_id':'../x'})
+    finally:await s.client.aclose();s.client=original
+
+
+def test_verify_diagnosis_explains_a_blank_page():
+    from app.convergence_scopes import diagnose
+    blank={'report':{'viewports':[{'name':'mobile','width':390,'height':844,'mobile':True,'page_errors':[],'failed_requests':[],
+        'contexts':[{'type':'2d','ok':True}],'canvases':[{'width':980,'height':2121,'rendered':False}],
+        'performance':{'frames':45},'pixels':{'colors':1},'blank':True}]}}
+    notes=diagnose(blank)
+    assert any('Scripts ran without errors (2d context created, 45 frames)' in n and 'not a runtime restriction' in n for n in notes)
+    assert any('viewport' in n and '980px' in n for n in notes)
+    broken={'report':{'viewports':[{'name':'desktop','width':1280,'height':800,'page_errors':['ReferenceError: THREE is not defined'],
+        'failed_requests':['https://unpkg.com/three net::ERR_FAILED'],'pixels':{'colors':1},'blank':True}]}}
+    notes=diagnose(broken)
+    assert any('THREE is not defined' in n for n in notes) and any('no network' in n for n in notes)
+    assert diagnose({'report':{'viewports':[{'name':'mobile','width':390,'pixels':{'colors':40},'blank':False}]}})==[]
+    assert diagnose(None)==[]

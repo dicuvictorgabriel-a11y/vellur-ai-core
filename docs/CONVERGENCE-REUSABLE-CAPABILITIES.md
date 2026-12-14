@@ -124,3 +124,4 @@ Root workflow and runtime wrapper versions are pinned. The installed n8n Execute
 Only the experimental controller and named experimental workflows/agent were changed. Backups: `/opt/nova-convergence/backups/reusable-capabilities/`, `/opt/nova-convergence/backups/capability-controller-20261211T124454Z/`; the original pipeline snapshot is in `/opt/nova-convergence/backups/creative-integration-20261211T123420Z/`.
 
 To roll back: stop new service admission by disabling its catalog row, cancel/drain active experimental tasks, remove only the additive `nova_service` tool/instruction block using the agent's current config hash, restore the previous Lab apply integration and controller source, and republish reviewed workflow versions. Preserve concurrent owner edits. **Keep webhook authentication enabled**; never restore the unauthenticated baseline. Existing VISION grants, project files, credentials, production NOVA and main remain untouched.
+

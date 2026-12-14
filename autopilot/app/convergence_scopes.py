@@ -3,21 +3,86 @@
 A principal's key is kept in an n8n credential. Each call also proves an executing,
 owner-approved workflow/version through n8n's API. Missing native-agent metadata is
 never filled in or trusted from a model. Legacy native authorization remains separate.
+
+Workspaces (policy 2): every approved native agent gets its own executor projects,
+named by the agent and owned by the agent identity n8n reports, never by model
+arguments. The executor already gives each project its own directory and uid, so
+provisioning is a database row; no directory or permission is changed by hand.
+Workflow service-principal calls keep the scope's fixed project.
 """
 import asyncio
+import contextlib
 import hashlib
+import math
 import hmac
 import json
 from pathlib import PurePosixPath
 import re
 import time
 import httpx
+from .convergence_library import ACTIONS as LIBRARY_ACTIONS, FIELDS as LIBRARY_FIELDS
 
 from fastapi import Depends, HTTPException, Request
 from .convergence import digest, PREFIX, TERMINAL
 
 POLICY=1
-OPERATIONS={'read','list','write','godot_info','godot_import','godot_run','godot_export','verify','status'}
+OPERATIONS={'read','list','write','godot_info','godot_import','godot_run','godot_export','verify','status','projects','project_create','run'} | LIBRARY_ACTIONS
+WORKSPACE=re.compile(r'[a-z0-9][a-z0-9-]{1,39}')
+MAX_WORKSPACES=8
+# Hourly caps per caller, in two buckets so observing never competes with work:
+# status/list/read cannot be starved by builds, and cannot exhaust the work budget.
+READ_ONLY={'status','projects','read','list','godot_info','library_status','deps_list','github_inspect'}
+HOURLY={'observe':600,'work':120}
+BUSY_WAIT=20  # seconds a call waits for the caller's previous operation before 429
+# Diagnostic scenes may be run (godot_run scene=...) but never shipped as the main scene.
+DIAGNOSTIC_SCENE=re.compile(r'(?:^|/)(?:probe|smoke|diag|debug)[^/]*\.t?scn$',re.I)
+# Export into a hidden staging folder, promote to the preview root only when the export is
+# clean and complete: a failed or partial export never replaces the last working build.
+EXPORT_SCRIPT=r'''
+import json,os,pathlib,re,shutil,subprocess,sys
+root=pathlib.Path('.')
+text=(root/'project.godot').read_text()
+m=re.search(r'(?m)^run/main_scene\s*=\s*"([^"]*)"',text)
+main=m[1] if m else ''
+if not main:print('EXPORT REFUSED: project.godot has no run/main_scene');sys.exit(4)
+if re.search(PATTERN,main,re.I):print('EXPORT REFUSED: the main scene '+main+' is a diagnostic scene. Restore the real main scene; run tests with godot_run and "scene".');sys.exit(4)
+if not (root/main.replace('res://','',1)).is_file():print('EXPORT REFUSED: the main scene '+main+' does not exist');sys.exit(4)
+stage=root/'.nova'/'export-staging'
+shutil.rmtree(stage,ignore_errors=True);stage.mkdir(parents=True)
+r=subprocess.run(['nova-godot4','--headless','--path','.','--export-release','Web',str(stage/'index.html')],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
+print(r.stdout[-120000:])
+if r.returncode or 'ERROR:' in r.stdout:print('EXPORT NOT PROMOTED: the last working build is unchanged.');sys.exit(r.returncode or 5)
+missing=[n for n in ('index.html','index.js','index.wasm','index.pck') if not (stage/n).is_file()]
+if missing:print('EXPORT NOT PROMOTED: missing '+', '.join(missing)+'; the last working build is unchanged.');sys.exit(6)
+done=[]
+for f in sorted(stage.iterdir()):
+    if f.is_file():os.replace(f,root/f.name);done.append(f.name)
+print(json.dumps({'promoted':done,'main_scene':main}))
+'''.replace('PATTERN',repr(DIAGNOSTIC_SCENE.pattern))
+# Executor connection failures that never delivered the request are safe to repeat.
+UNDELIVERED=(httpx.ConnectError,httpx.ConnectTimeout)
+DROPPED=(httpx.RemoteProtocolError,httpx.ReadError)
+# Deterministic programs inside the project's uid sandbox (no egress, no host files,
+# no credentials). npm is limited to scripts the project itself declares.
+RUN_PROGRAMS={'node','python3','npm'}
+NPM_COMMANDS={'test','run','run-script'}
+CONTRACT={
+    'project':'optional workspace name ([a-z0-9-], 2-40 chars) on any operation; omitted means your main workspace',
+    'project_create':{'action':'project_create','project':'orbit'},
+    'projects':{'action':'projects'},
+    'write':{'action':'write','project':'orbit','path':'src/app.js','content':'...'},
+    'read':{'action':'read','project':'orbit','path':'src/app.js'},
+    'list':{'action':'list','project':'orbit'},
+    'run':{'action':'run','project':'orbit','argv':['node','--test'],'timeout':60},
+    'verify':{'action':'verify','project':'orbit'},
+    'notes':['Workspaces are created for you: project_create, or the first write to a new name.',
+        'Editing an existing file needs expected_sha256 from read; new files are create-only.',
+        'run accepts node, python3 and npm test/run <script>; no network, no deletion, max 120 s.',
+        'godot_run runs the main scene, or a test scene with {"scene":"res://tests/x.tscn","frames":600}; never change run/main_scene to test.',
+        'godot_export refuses a diagnostic main scene and replaces the preview build only when the export is clean.',
+        'A 429 carries retry_after_s: wait that long; status/list/read have their own larger budget.',
+        'verify needs index.html at the workspace root and returns preview_url when the browser gate passes.'],
+}
 
 
 def project_path(value):
@@ -34,6 +99,42 @@ class ScopedRuntime:
         self.service=service;self.db=service.db;self.locks={}
         self.db.x('CREATE TABLE IF NOT EXISTS cv_runtime_scopes(id TEXT PRIMARY KEY,project INTEGER NOT NULL,secret_hash TEXT UNIQUE NOT NULL,workflow TEXT NOT NULL,workflow_version TEXT NOT NULL,agents TEXT NOT NULL,enabled INTEGER NOT NULL,expires REAL NOT NULL,policy INTEGER NOT NULL)')
         self.db.x('CREATE TABLE IF NOT EXISTS cv_scope_calls(scope TEXT NOT NULL,execution TEXT NOT NULL,created REAL NOT NULL,PRIMARY KEY(scope,execution))')
+        if 'kind' not in [c['name'] for c in self.db.all('PRAGMA table_info(cv_scope_calls)')]:
+            self.db.x("ALTER TABLE cv_scope_calls ADD COLUMN kind TEXT NOT NULL DEFAULT 'work'")
+        self.db.x('CREATE TABLE IF NOT EXISTS cv_scope_workspaces(scope TEXT NOT NULL,agent TEXT NOT NULL,name TEXT NOT NULL,project INTEGER UNIQUE NOT NULL,created REAL NOT NULL,PRIMARY KEY(scope,agent,name))')
+        # Agents already approved before workspaces existed keep the scope project as "main".
+        for row in self.db.all('SELECT id,project,agents FROM cv_runtime_scopes'):
+            self.seed(row)
+
+    def seed(self,scope):
+        if self.db.one('SELECT name FROM cv_scope_workspaces WHERE scope=? LIMIT 1',(scope['id'],)):return
+        if self.db.one('SELECT name FROM cv_scope_workspaces WHERE project=?',(scope['project'],)):return
+        agents=json.loads(scope['agents'])
+        if agents:
+            self.db.x('INSERT OR IGNORE INTO cv_scope_workspaces VALUES(?,?,?,?,?)',(scope['id'],agents[0],'main',scope['project'],time.time()))
+
+    def workspaces(self,scope,agent):
+        return self.db.all('SELECT name,project FROM cv_scope_workspaces WHERE scope=? AND agent=? ORDER BY created',(scope['id'],agent))
+
+    def workspace(self,scope,agent,name,create=False):
+        """The executor project for (scope, native agent, name). Never another agent's."""
+        if not agent:
+            if name is not None:raise HTTPException(403,'named workspaces need a native agent identity')
+            return scope['project'],None
+        name='main' if name is None else name
+        if not isinstance(name,str) or not WORKSPACE.fullmatch(name):raise HTTPException(400,'invalid workspace name: use 2-40 lowercase letters, digits or dashes')
+        row=self.db.one('SELECT project FROM cv_scope_workspaces WHERE scope=? AND agent=? AND name=?',(scope['id'],agent,name))
+        if row:return row['project'],name
+        if not create:raise HTTPException(404,'unknown workspace '+name+'; create it with project_create or write a file to it')
+        with self.db.transaction() as con:
+            row=con.execute('SELECT project FROM cv_scope_workspaces WHERE scope=? AND agent=? AND name=?',(scope['id'],agent,name)).fetchone()
+            if row:return row['project'],name
+            count=con.execute('SELECT COUNT(*) AS n FROM cv_scope_workspaces WHERE scope=? AND agent=?',(scope['id'],agent)).fetchone()['n']
+            if count>=MAX_WORKSPACES:raise HTTPException(413,'workspace limit: '+str(MAX_WORKSPACES)+' per agent; owner cleanup required')
+            pid=con.execute('INSERT INTO cv_projects(name,created) VALUES(?,?)',('agent '+agent+' · '+name,time.time())).lastrowid
+            con.execute('INSERT INTO cv_scope_workspaces VALUES(?,?,?,?,?)',(scope['id'],agent,name,pid,time.time()))
+        self.service.event('scope:'+scope['id'],'workspace_provisioned',{'scope':scope['id'],'agent':agent,'workspace':name,'project':pid})
+        return pid,name
 
     def context_for(self,row):
         # Correlation identifies a Lab lease, not a fixed-project permission grant.
@@ -81,6 +182,7 @@ class ScopedRuntime:
         if not isinstance(agents,list) or not agents or any(not isinstance(a,str) for a in agents):raise HTTPException(400,'approved agents required')
         if self.db.one('SELECT id FROM cv_runtime_scopes WHERE id=? OR project=?',(sid,pid)):raise HTTPException(409,'scope/project already bound')
         self.db.x('INSERT INTO cv_runtime_scopes VALUES(?,?,?,?,?,?,1,?,?)',(sid,pid,secret,workflow['id'],workflow['activeVersionId'],json.dumps(agents),time.time()+30*86400,POLICY))
+        self.seed({'id':sid,'project':pid,'agents':json.dumps(agents)})
         self.service.event('scope:'+sid,'scope_granted',{'scope':sid,'project':pid,'workflow':workflow['id'],'policy':POLICY})
         return {'id':sid,'project':pid,'policy':POLICY,'expires_in_days':30}
 
@@ -88,9 +190,11 @@ class ScopedRuntime:
         scope=self.db.one('SELECT * FROM cv_runtime_scopes WHERE id=?',(sid,))
         if not scope:raise HTTPException(404,'unknown runtime scope')
         self.db.x('UPDATE cv_runtime_scopes SET enabled=0 WHERE id=?',(sid,))
-        self.db.x('UPDATE cv_grants SET expires=0 WHERE project=?',(scope['project'],))
-        for r in self.db.all("SELECT id FROM cv_runs WHERE project=? AND (agent_id=? OR id IN (SELECT run FROM cv_tool_receipts WHERE key LIKE ?)) AND state NOT IN ('succeeded','unverified','failed','cancelled','interrupted')",(scope['project'],'scope:'+sid,'scope:'+sid+':%')):
-            await self.service.cancel(r['id'],'scope_revoked')
+        projects=sorted({scope['project']}|{r['project'] for r in self.db.all('SELECT project FROM cv_scope_workspaces WHERE scope=?',(sid,))})
+        for pid in projects:
+            self.db.x('UPDATE cv_grants SET expires=0 WHERE project=?',(pid,))
+            for r in self.db.all("SELECT id FROM cv_runs WHERE project=? AND (agent_id=? OR id IN (SELECT run FROM cv_tool_receipts WHERE key LIKE ?)) AND state NOT IN ('succeeded','unverified','failed','cancelled','interrupted')",(pid,'scope:'+sid,'scope:'+sid+':%')):
+                await self.service.cancel(r['id'],'scope_revoked')
         self.service.event('scope:'+sid,'scope_revoked',{'scope':sid})
         return {'id':sid,'revoked':True}
 
@@ -103,6 +207,22 @@ class ScopedRuntime:
         self.db.x('UPDATE cv_runtime_scopes SET enabled=1,expires=?,workflow_version=? WHERE id=?',(time.time()+30*86400,version,sid))
         self.service.event('scope:'+sid,'scope_approved',{'scope':sid,'workflow_version':version,'policy':POLICY})
         return {'id':sid,'enabled':True,'workflow_version':version,'expires_in_days':30}
+
+    async def grant_agent(self,sid,body):
+        """Owner-only: let one more published native agent use this scope, in its own workspaces."""
+        scope=self.db.one('SELECT * FROM cv_runtime_scopes WHERE id=?',(sid,))
+        if not scope:raise HTTPException(404,'unknown runtime scope')
+        agent_id=body.get('agent_id')
+        if not isinstance(agent_id,str) or not re.fullmatch(r'[A-Za-z0-9]{8,64}',agent_id):raise HTTPException(400,'invalid agent id')
+        try:agent=await self.service.n8n('GET','agents/'+agent_id)
+        except httpx.HTTPStatusError:raise HTTPException(404,'agent not found in n8n') from None
+        if not agent.get('activeVersionId'):raise HTTPException(409,'publish the agent first')
+        agents=json.loads(scope['agents'])
+        if agent_id not in agents:
+            agents.append(agent_id)
+            self.db.x('UPDATE cv_runtime_scopes SET agents=? WHERE id=?',(json.dumps(agents),sid))
+        self.service.event('scope:'+sid,'scope_agent_granted',{'scope':sid,'agent':agent_id,'policy':POLICY})
+        return {'id':sid,'agents':agents,'isolated_workspaces':True}
 
     async def identity(self,key,body):
         if not isinstance(key,str) or not 32<=len(key)<=128:raise HTTPException(401,'scoped credential required')
@@ -129,21 +249,48 @@ class ScopedRuntime:
         if payload['action'] not in OPERATIONS:raise HTTPException(403,'operation is not preauthorized; use the existing owner-approved path')
         payload=dict(payload);context=payload.pop('lab_context',None)
         action=payload['action']
-        allowed={'action'}|({'path','expected_sha256'} if action=='read' else {'path','content','expected_sha256'} if action=='write' else set())
+        name=payload.pop('project',None)
+        if action=='project_create' and name is None:raise HTTPException(400,'project_create needs "project": a workspace name')
+        allowed={'action'}|({'path','expected_sha256'} if action=='read' else {'path','content','expected_sha256'} if action=='write' else {'argv','timeout'} if action=='run' else {'attach'} if action=='verify' else {'scene','frames'} if action=='godot_run' else LIBRARY_FIELDS.get(action,set()))
         if set(payload)-allowed:raise HTTPException(400,'unsupported operation fields')
         if action in ('read','write'):payload={**payload,'path':project_path(payload.get('path'))}
+        if action=='run':payload={**payload,'argv':run_argv(payload.get('argv')),'timeout':run_timeout(payload.get('timeout',60))}
+        if action=='godot_run':
+            if 'scene' in payload:payload={**payload,'scene':godot_scene(payload['scene'])}
+            if 'frames' in payload and (type(payload['frames']) is not int or not 1<=payload['frames']<=3600):raise HTTPException(400,'frames must be 1-3600')
+        if action=='verify' and 'attach' in payload and type(payload['attach']) is not bool:raise HTTPException(400,'attach must be a boolean')
         if action=='write':
             if not isinstance(payload.get('content'),str) or len(payload['content'].encode())>1024**2:raise HTTPException(413,'write limit: 1 MiB')
         if action in ('read','write'):
             expected=payload.get('expected_sha256')
             if expected is not None and (not isinstance(expected,str) or not re.fullmatch(r'[0-9a-f]{64}',expected)):raise HTTPException(400,'invalid expected hash')
-        lock=self.locks.setdefault(scope['id'],asyncio.Lock())
-        if lock.locked():raise HTTPException(429,'scope has an operation in progress')
+        agent=parent.get('agentId') or None
+        # One operation at a time per caller identity; agents never wait on each other.
+        caller=scope['id']+('#'+agent if agent else '')
+        lock=self.locks.setdefault(caller,asyncio.Lock())
+        # Wait briefly for the caller's previous operation instead of failing at once.
+        deadline=time.monotonic()+BUSY_WAIT
+        while lock.locked():
+            if time.monotonic()>=deadline:
+                raise HTTPException(429,{'code':'busy','message':'scope has an operation in progress','retry_after_s':5},headers={'Retry-After':'5'})
+            await asyncio.sleep(.2)
         async with lock:
+            # The main workspace is provisioned on first use; named ones on project_create or first write.
+            pid,workspace=self.workspace(scope,agent,name,create=name is None or action in ('project_create','write'))
+            if action=='project_create':
+                self.service.event('scope:'+scope['id'],'workspace_ready',{'agent':agent,'workspace':workspace,'project':pid})
+                return {'ok':True,'scope':scope['id'],'workspace':workspace,'project_id':pid,'workspaces':[w['name'] for w in self.workspaces(scope,agent)]}
+            scope={**dict(scope),'project':pid}
             parent_run=await self.lab_parent(scope,parent,context)
-            recent=self.db.one('SELECT COUNT(*) AS n FROM cv_scope_calls WHERE scope=? AND created>?',(scope['id'],time.time()-3600))['n']
-            old=self.db.one('SELECT execution FROM cv_scope_calls WHERE scope=? AND execution=?',(scope['id'],eid))
-            if not old and recent>=120:raise HTTPException(429,'scope limit: 120 operations per hour')
+            kind='observe' if action in READ_ONLY else 'work'
+            window=time.time()-3600
+            recent=self.db.one('SELECT COUNT(*) AS n,MIN(created) AS first FROM cv_scope_calls WHERE scope=? AND created>? AND kind=?',(caller,window,kind))
+            old=self.db.one('SELECT execution FROM cv_scope_calls WHERE scope=? AND execution=?',(caller,eid))
+            if not old and recent['n']>=HOURLY[kind]:
+                wait=max(1,math.ceil(recent['first']+3600-time.time()))
+                raise HTTPException(429,{'code':'quota_exhausted','bucket':kind,'limit':HOURLY[kind],'retry_after_s':wait,
+                    'message':f'scope limit: {HOURLY[kind]} {kind} operations per hour; retry after {wait} s. Waiting costs nothing; do not retry sooner.'},
+                    headers={'Retry-After':str(wait)})
             receipt_key='scope:'+scope['id']+':'+eid;checksum=digest({'operation':payload,'context':context})
             if parent_run:
                 rid=parent_run['id']
@@ -161,21 +308,31 @@ class ScopedRuntime:
                     if prior['state']=='done':return json.loads(prior['result'])
                     raise HTTPException(409,'previous outcome is uncertain; reconcile before retry')
                 con.execute("INSERT INTO cv_tool_receipts(key,run,digest,state) VALUES(?,?,?,'executing')",(receipt_key,rid,checksum))
-            self.db.x('INSERT OR IGNORE INTO cv_scope_calls VALUES(?,?,?)',(scope['id'],eid,time.time()))
+            self.db.x('INSERT OR IGNORE INTO cv_scope_calls(scope,execution,created,kind) VALUES(?,?,?,?)',(caller,eid,time.time(),kind))
             self.service.event(rid,'scoped_identity',{'scope':scope['id'],'execution_id':eid,'workflow':scope['workflow'],'native_agent':parent.get('agentId'),'policy':POLICY})
             try:
-                if action in ('write','godot_import','godot_run','godot_export'):
+                if action in ('write','run','godot_import','godot_run','godot_export'):
                     result=self.service.get(rid)['result']
                     for field in ('verification','verification_summary','verification_cache_hit','preview_url','screenshot_url','artifacts'):result.pop(field,None)
                     self.db.x('UPDATE cv_runs SET result=? WHERE id=?',(json.dumps(result),rid))
-                receipt=await self.operate(scope,rid,payload)
+                for attempt in range(4):
+                    try:
+                        receipt=await self.operate(scope,rid,payload,agent=agent,workspace=workspace,thread=parent.get('threadId'),model=parent.get('novaScreenshotModel'))
+                        break
+                    except UNDELIVERED:
+                        if attempt==3:raise
+                    except DROPPED:
+                        # A dropped answer is repeated only for operations without side effects.
+                        if action not in READ_ONLY or attempt==3:raise
+                    self.service.event(rid,'executor_retry',{'action':action,'attempt':attempt+1})
+                    await asyncio.sleep(2**attempt)
                 latest=self.db.one('SELECT enabled,expires FROM cv_runtime_scopes WHERE id=?',(scope['id'],))
                 if not latest['enabled'] or latest['expires']<=time.time() or self.service.get(rid)['state'] in ('cancelled','interrupted'):raise HTTPException(403,'scope revoked or operation cancelled')
                 if parent_run and self.service.get(rid)['state']!='running':raise HTTPException(403,'Lab lease is no longer active')
                 ok=receipt.get('exit_code',0)==0 and not receipt.get('timed_out') and not receipt.get('quota_exceeded')
                 if action.startswith('godot_') and 'ERROR:' in receipt.get('output',''):ok=False
                 if action=='verify':ok=bool(receipt.get('verification',{}).get('verified'))
-                receipt={**receipt,'ok':ok,'scope':scope['id'],'project_id':scope['project'],'operation_id':rid}
+                receipt={**receipt,'ok':ok,'scope':scope['id'],'project_id':scope['project'],'operation_id':rid,**({'workspace':workspace} if workspace else {})}
                 self.db.x("UPDATE cv_tool_receipts SET state='done',result=? WHERE key=?",(json.dumps(receipt),receipt_key))
                 if not parent_run:
                     result={**self.service.get(rid)['result'],'runtime_receipt':receipt,'text':'VISION · '+action+(' passed' if ok else ' needs attention'),'approvals':[]}
@@ -185,15 +342,41 @@ class ScopedRuntime:
             except BaseException as error:
                 if not parent_run:self.db.x("UPDATE cv_runs SET state='failed',updated=? WHERE id=? AND state='running'",(time.time(),rid))
                 self.service.event(rid,'failed',{'error':type(error).__name__})
-                if isinstance(error,httpx.HTTPStatusError):raise HTTPException(409,'Runtime refused the operation; reread existing files and inspect the project before retrying') from None
+                if isinstance(error,httpx.HTTPStatusError):
+                    status=error.response.status_code
+                    raise HTTPException(status if status in (400,403,404,409,413,429) else 502,
+                        {'code':'runtime_rejected','action':action,'message':'Executor rejected this operation. Check status for the supported contract; no success or write is confirmed.'}) from None
+                if isinstance(error,UNDELIVERED+DROPPED):
+                    raise HTTPException(503,{'code':'executor_unavailable','action':action,'retry_after_s':30,
+                        'message':'The executor was unavailable (restart or overload). '+('Nothing was executed.' if isinstance(error,UNDELIVERED) else 'The outcome is unknown: read the files before repeating a write.')},
+                        headers={'Retry-After':'30'}) from None
                 raise
 
-    async def operate(self,scope,rid,payload):
+    async def operate(self,scope,rid,payload,agent=None,workspace=None,thread=None,model=None):
         s=self.service;pid=scope['project'];action=payload['action'];base={'project':pid,'run':rid}
-        if action=='status':return {'scope':scope['id'],'project_id':pid,'policy':scope['policy'],'expires':scope['expires'],'allowed_operations':sorted(OPERATIONS)}
-        if action in ('write','godot_import','godot_run','godot_export'):
+        if action=='status':
+            return {'scope':scope['id'],'project_id':pid,'policy':scope['policy'],'expires':scope['expires'],'allowed_operations':sorted(OPERATIONS),
+                'library_contract':{'discover':{'action':'library_status'},'list':{'action':'deps_list'}},
+                **({'workspace':workspace,'workspaces':[w['name'] for w in self.workspaces(scope,agent)],'contract':CONTRACT} if agent else {})}
+        if action in LIBRARY_ACTIONS:
+            return await s.library.operate(pid,rid,payload)
+        if action=='projects':
+            if not agent:return {'workspaces':[],'project_id':pid}
+            return {'workspaces':[{'name':w['name'],'project_id':w['project']} for w in self.workspaces(scope,agent)],'limit':MAX_WORKSPACES}
+        if action in ('write','run','godot_import','godot_run','godot_export'):
             usage=await s.worker({**base,'action':'usage'})
             if usage['bytes']>256*1024**2 or usage['files']>2000:raise HTTPException(413,'workspace limit; owner cleanup required')
+        if action=='write':
+            # Explain optimistic concurrency before the executor's deliberately terse
+            # error boundary. The executor still enforces create_only / hash atomically.
+            try:current=await s.worker({**base,'action':'read','path':payload['path']})
+            except httpx.HTTPStatusError:current=None
+            if current and current.get('sha256'):
+                expected=payload.get('expected_sha256')
+                if not expected or expected!=current['sha256']:
+                    code='write_requires_hash' if not expected else 'write_conflict'
+                    raise HTTPException(409,{'code':code,'message':'Existing file: call read, then retry write with expected_sha256 from that read. Do not retry the same write or change extensions.',
+                        'path':payload['path'],'next_action':{'action':'read','path':payload['path']}})
         if action in ('read','list','write'):
             result=await s.worker({**base,**payload,**({'create_only':not payload.get('expected_sha256')} if action=='write' else {})})
             if action=='read' and payload.get('expected_sha256') and result.get('sha256')!=payload['expected_sha256']:
@@ -202,13 +385,22 @@ class ScopedRuntime:
         if action=='verify':
             await s.verify(rid,inline=True)
             result=s.get(rid)['result']
-            return {k:v for k,v in result.items() if k in ('verification','verification_summary','verification_cache_hit','preview_url','screenshot_url','artifacts')}
+            out={k:v for k,v in result.items() if k in ('verification','verification_summary','verification_cache_hit','preview_url','screenshot_url','artifacts')}
+            principal=':'.join([scope['id'],agent or '',thread]) if thread else None
+            out.update(await s.screenshots.receipt(s.get(rid),out.get('verification') or {},payload.get('attach',True),principal,model))
+            notes=diagnose(out.get('verification'))
+            if notes:out['diagnosis']=notes
+            out.update(entrypoint='index.html',verification_scope='browser_runtime_only',task_completion_verified=False)
+            return out
         commands={
             'godot_info':['nova-godot4','--version'],
             'godot_import':['nova-godot4','--headless','--path','.','--editor','--import'],
             'godot_run':['nova-godot4','--headless','--path','.','--fixed-fps','60','--quit-after','12'],
             'godot_export':['nova-godot4','--headless','--path','.','--export-release','Web','index.html'],
         }
+        if action=='godot_run':
+            argv=[*commands['godot_run'][:-1],str(payload.get('frames',12)),*([payload['scene']] if payload.get('scene') else [])]
+            return await s.worker({**base,'action':'command','argv':argv,'timeout':120 if payload.get('scene') or payload.get('frames',12)>600 else 30,'budget_bytes':256*1024**2})
         if action=='godot_export':
             preset=await s.worker({**base,'action':'read','path':'export_presets.cfg'})
             import configparser
@@ -216,8 +408,34 @@ class ScopedRuntime:
             web=[section for section in cfg.sections() if re.fullmatch(r'preset\.\d+',section) and cfg.get(section,'name',fallback='')=='"Web"']
             if len(web)!=1 or cfg.get(web[0],'platform',fallback='')!='"Web"' or cfg.get(web[0]+'.options','variant/thread_support',fallback='true')!='false':
                 raise HTTPException(400,'Web preset must explicitly use platform Web and variant/thread_support=false')
+            return await s.worker({**base,'action':'command','argv':['python3','-c',EXPORT_SCRIPT],'timeout':120,'budget_bytes':256*1024**2})
+        if action=='run':
+            return await s.worker({**base,'action':'command','argv':payload['argv'],'timeout':payload['timeout'],'budget_bytes':256*1024**2,'library_bindings':s.library.bindings(pid)})
         result=await s.worker({**base,'action':'command','argv':commands[action],'timeout':120 if action in ('godot_import','godot_export') else 30,'budget_bytes':256*1024**2})
         return result
+
+
+def run_argv(argv):
+    if not isinstance(argv,list) or not 1<=len(argv)<=24 or any(not isinstance(a,str) or not a or len(a)>400 or any(ord(c)<32 for c in a) for a in argv):
+        raise HTTPException(400,'argv must be a list of 1-24 non-empty strings')
+    program=argv[0]
+    if program not in RUN_PROGRAMS:raise HTTPException(403,'run allows only '+', '.join(sorted(RUN_PROGRAMS))+'; no shell, package installs or network')
+    if program=='npm' and (len(argv)<2 or argv[1] not in NPM_COMMANDS):raise HTTPException(403,'npm is limited to: npm test, npm run <script>')
+    for arg in argv[1:]:
+        # Keep file arguments inside the workspace; the uid sandbox enforces the rest.
+        if arg.startswith('/') or '..' in PurePosixPath(arg).parts or arg.startswith('~'):raise HTTPException(403,'arguments must stay inside the workspace')
+    return argv
+
+
+def godot_scene(value):
+    if not isinstance(value,str) or not value.startswith('res://') or not value.endswith(('.tscn','.scn')):
+        raise HTTPException(400,'scene must be a res:// path to a .tscn or .scn file')
+    return 'res://'+project_path(value[len('res://'):])
+
+
+def run_timeout(value):
+    if type(value) is not int or not 1<=value<=120:raise HTTPException(400,'timeout must be 1-120 seconds')
+    return value
 
 
 def register(app,service,owner):
@@ -231,3 +449,37 @@ def register(app,service,owner):
     async def revoke(sid:str):return await scopes.revoke(sid)
     @app.post(PREFIX+'/runtime-scopes/{sid}/approve',dependencies=[Depends(owner)])
     async def approve(sid:str,body:dict):return await scopes.approve(sid,body)
+    @app.post(PREFIX+'/runtime-scopes/{sid}/agents',dependencies=[Depends(owner)])
+    async def grant_agent(sid:str,body:dict):return await scopes.grant_agent(sid,body)
+
+
+def diagnose(verification):
+    """Plain-language reading of the browser gate report, so an agent can act on it.
+
+    Facts only from the report; changes no verdict."""
+    report=(verification or {}).get('report') or {}
+    notes=[]
+    for view in report.get('viewports') or []:
+        name=f"{view.get('name','viewport')} {view.get('width')}x{view.get('height')}"
+        errors=view.get('page_errors') or []
+        failed=view.get('failed_requests') or []
+        if errors:notes.append(f"{name}: page errors: "+'; '.join(str(e)[:200] for e in errors[:3]))
+        if failed:notes.append(f"{name}: requests that failed (no network; only workspace files are served): "+'; '.join(str(f)[:160] for f in failed[:3]))
+        pixels=view.get('pixels') or {}
+        if view.get('blank') or pixels.get('colors')==1:
+            frames=(view.get('performance') or {}).get('frames')
+            contexts=[c.get('type') for c in view.get('contexts') or [] if c.get('ok')]
+            if not errors:
+                ran='Scripts ran without errors'+(f" ({', '.join(contexts)} context created" if contexts else ' (')+(f", {frames} frames)" if frames else ')')
+                notes.append(f"{name}: {ran}, but the screenshot is one solid color. What was drawn is invisible: the same color as the background "
+                             "(for example white text on the default white page), outside the visible area, or cleared before the frame. "
+                             "This is not a runtime restriction: give the page or canvas a background and draw with a contrasting color.")
+            else:
+                notes.append(f"{name}: the screenshot is one solid color; fix the page errors above first.")
+        width=view.get('width') or 0
+        for canvas in view.get('canvases') or []:
+            if width and (canvas.get('width') or 0)>width*1.5 and view.get('mobile'):
+                notes.append(f"{name}: the canvas is {canvas.get('width')}px wide on a {width}px screen: the page has no mobile viewport tag; "
+                             'add <meta name="viewport" content="width=device-width, initial-scale=1">.')
+                break
+    return notes
