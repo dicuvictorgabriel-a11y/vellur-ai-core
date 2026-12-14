@@ -1228,6 +1228,30 @@ function validationStates(value) {
     ? [child] : validationStates(child));
 }
 
+// A heavy scene (asset decoding, shader compilation under software WebGL) can block the main thread for seconds
+// right after load. Wait, within maxMs, until frames flow (3 consecutive frames under 100 ms apart), so pacing is
+// measured on the running page rather than on its start-up. Bounded on the Node side: a blocked page cannot hold it.
+async function settle(page, maxMs = 5000) {
+  const started = Date.now();
+  while (Date.now() - started < maxMs) {
+    const left = maxMs - (Date.now() - started);
+    const flowing = await Promise.race([
+      page.evaluate(() => new Promise(resolve => {
+        let last = performance.now(), good = 0;
+        const timer = setTimeout(() => resolve(false), 1500);
+        const step = t => {
+          good = t - last < 100 ? good + 1 : 0; last = t;
+          if (good >= 3) { clearTimeout(timer); resolve(true); } else requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+      })).catch(() => false),
+      new Promise(resolve => setTimeout(() => resolve(false), left)),
+    ]);
+    if (flowing) return { settled: true, ms: Date.now() - started };
+  }
+  return { settled: false, ms: Date.now() - started };
+}
+
 async function framePacing(page, sampleMs = 750) {
   return page.evaluate(sampleMs => new Promise(resolve => {
     const frames = [];
@@ -1358,6 +1382,7 @@ if (require.main === module) (async () => {
       await s.open();
       if ((i === 0 || vp.name === 'mobile') &&
           await s.page.evaluate(() => Boolean(document.querySelector('canvas'))).catch(() => false)) {
+        s.out.settle = await settle(s.page);
         s.out.performance = await framePacing(s.page);
         const perf = s.out.performance;
         if (frameLimited(perf)) {
@@ -1369,6 +1394,8 @@ if (require.main === module) (async () => {
             s.out.gameplay = await s.enterGameplay(true);
             s.out.alternative = {strategy:'native pointer smoke',scope:'entry only; full interaction and visual QA remain unverified'};
           }
+          // Still report what the page shows (title, screenshot, rendered canvases) when interaction is not measured.
+          await basics(s, true).catch(() => {});
           result.viewports.push(s.out);
           await s.close();
           break;
