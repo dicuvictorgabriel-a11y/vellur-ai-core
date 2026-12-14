@@ -243,3 +243,28 @@ async def test_t15_edit_result_over_one_mib_is_refused(rt):
 def test_apply_edits_matches_reference_semantics():
     assert apply_edits('aXbXc',edit_specs([{'old':'X','new':'-','all':True}]))==('a-b-c',[2])
     assert apply_edits('abc',edit_specs([{'old':'b','new':''}]))==('ac',[1])
+
+
+@pytest.mark.asyncio
+async def test_granted_roblox_agent_gets_isolated_workspaces_and_edit(rt):
+    """Mirrors the live grant: Legacy owns named workspaces, a second agent is added later."""
+    scope=rt['scope'];run=rt['identity']['data']['parentAgentRun']
+    scope.db.x("UPDATE cv_runtime_scopes SET agents=? WHERE id='project-vision'",(json.dumps(['agent','roblox']),))
+    await create(rt)                                     # Legacy ('agent') main workspace
+    await rt['call']({'action':'write','project':'arena','path':'a.js','content':'legacy'})
+    legacy={w['name']:w['project'] for w in scope.workspaces({'id':'project-vision'},'agent')}
+    run.update(agentId='roblox',threadId='roblox-thread')
+    r=await rt['call']({'action':'write','path':'src/game.js','content':'roblox v1'})
+    mine={w['name']:w['project'] for w in scope.workspaces({'id':'project-vision'},'roblox')}
+    assert mine['main'] not in (7,*legacy.values()) and r['project_id']==mine['main']
+    # Legacy's named workspace and files are invisible: the name is per agent.
+    await expect(rt['call']({'action':'read','project':'arena','path':'a.js'}),404)
+    # Same path in its own workspace is independent; Legacy's file is not a known hash for it.
+    r=await rt['call']({'action':'edit','path':'src/game.js','edits':[{'old':'v1','new':'v2'}]})
+    assert r['replaced']==[1]
+    run.update(agentId='agent',threadId='thread-1')
+    assert (await rt['call']({'action':'read','path':'src/game.js'}))['content']=='let a = 1;\nlet b = 2;\nlet b2 = 2;\n'
+    # An agent outside the scope is still refused before any executor call.
+    run.update(agentId='stranger');sent=len(rt['calls'])
+    await expect(rt['call']({'action':'status'}),403)
+    assert len(rt['calls'])==sent
