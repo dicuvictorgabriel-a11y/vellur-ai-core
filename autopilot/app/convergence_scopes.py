@@ -103,6 +103,21 @@ def edit_error(status,code,**fields):
     return HTTPException(status,{'code':code,**fields})
 
 
+async def read_failure(worker,base,path):
+    """Why a read was refused, in terms the agent can act on (the executor only says it refused)."""
+    if PurePosixPath(path).parts[0]=='deps':
+        return HTTPException(400,{'code':'read_library_path','path':path,
+            'message':'deps/ holds the dependency library (added with deps_add) that the browser loads from ./deps/; '
+                      'it is not part of the workspace and cannot be read. Use deps_list for names and versions; nothing was read.'})
+    try:files=[f for f in (await worker({**base,'action':'list'})).get('files',[]) if not any(p.startswith('.') for p in PurePosixPath(f).parts)]
+    except httpx.HTTPStatusError:files=None
+    if files is not None and path not in files:
+        return HTTPException(404,{'code':'read_no_file','path':path,'files':sorted(files)[:80],'files_total':len(files),
+            'message':'File does not exist in this workspace; nothing was read. Create it with write, or read one of files.'})
+    return HTTPException(400,{'code':'read_rejected','path':path,
+        'message':'The file exists but cannot be read as text (over 1 MiB, binary or a symlink); nothing was read.'})
+
+
 def edit_specs(value):
     """Validate the edits list before touching any file."""
     if not isinstance(value,list) or not 1<=len(value)<=MAX_EDITS:raise edit_error(400,'edit_invalid',reason=f'edits: a list of 1-{MAX_EDITS} {{old,new}} objects')
@@ -466,7 +481,10 @@ class ScopedRuntime:
             if key and result.get('sha256'):self.remember(key,result['sha256'])
             return {**result,**({'replaced':replaced} if replaced is not None else {})}
         if action in ('read','list'):
-            result=await s.worker({**base,**payload})
+            try:result=await s.worker({**base,**payload})
+            except httpx.HTTPStatusError:
+                if action!='read':raise
+                raise await read_failure(s.worker,base,payload['path']) from None
             if action=='read' and payload.get('expected_sha256') and result.get('sha256')!=payload['expected_sha256']:
                 raise HTTPException(409,'file version differs from the requested hash')
             if action=='read' and key and result.get('sha256'):self.remember(key,result['sha256'])

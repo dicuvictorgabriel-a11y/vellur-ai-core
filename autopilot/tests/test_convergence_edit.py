@@ -268,3 +268,31 @@ async def test_granted_roblox_agent_gets_isolated_workspaces_and_edit(rt):
     run.update(agentId='stranger');sent=len(rt['calls'])
     await expect(rt['call']({'action':'status'}),403)
     assert len(rt['calls'])==sent
+
+
+# Read failures say why, so the agent does not probe for the cause.
+@pytest.mark.asyncio
+async def test_read_missing_file_is_404_with_the_workspace_files(rt):
+    await create(rt)
+    detail=await expect(rt['call']({'action':'read','path':'src/app.js'}),404,'read_no_file')
+    assert detail['path']=='src/app.js' and 'src/game.js' in detail['files'] and detail['files_total']>=1
+    assert not any(f.startswith('.') or '/.' in f for f in detail['files'])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('path',['deps/npm/three@0.180.0/build/three.module.js','./deps/npm/three@0.180.0/examples/jsm/postprocessing/EffectComposer.js'])
+async def test_read_of_the_dependency_library_is_explained(rt,path):
+    await create(rt)
+    detail=await expect(rt['call']({'action':'read','path':path}),400,'read_library_path')
+    assert 'deps_list' in detail['message']
+
+
+@pytest.mark.asyncio
+async def test_read_of_an_unreadable_existing_file_is_read_rejected(rt):
+    await create(rt)
+    from pathlib import Path
+    game=next((Path(rt['s'].private['data_dir'])/'work').rglob('src/game.js'))
+    (game.parent/'big.bin').write_bytes(b'x'*(1024**2+1))
+    await expect(rt['call']({'action':'read','path':'src/big.bin'}),400,'read_rejected')
+    ok=await rt['call']({'action':'read','path':'src/game.js'})
+    assert ok['sha256'] and ok['ok'] is not False
