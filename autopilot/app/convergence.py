@@ -541,7 +541,11 @@ def register(app, ctrl, private):
             headers['Content-Length']=str(meta['bytes'])
             return FileResponse(source,media_type=mime,headers=headers)
         if grant['kind']!='preview' or path not in data:raise HTTPException(404)
-        artifact=await service.worker({'project':grant['project'],'run':'shared','action':'asset_chunk','path':path,'offset':0})
+        try:artifact=await service.worker({'project':grant['project'],'run':'shared','action':'asset_chunk','path':path,'offset':0})
+        except httpx.HTTPStatusError as error:
+            # The workspace or file is gone (an owner cleanup): the link is dead, not a server fault.
+            if 400<=error.response.status_code<500:raise HTTPException(410,'This preview is no longer available; its workspace was removed') from None
+            raise
         if artifact['sha256']!=data[path]:raise HTTPException(410,'Preview changed; request a fresh verified link')
         async def chunks():
             part=artifact;offset=0

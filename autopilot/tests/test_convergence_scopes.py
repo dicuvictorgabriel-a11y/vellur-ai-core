@@ -8,7 +8,7 @@ import httpx
 import pytest
 
 from app.convergence import Convergence
-from app.convergence_scopes import ScopedRuntime,project_path
+from app.convergence_scopes import MAX_WORKSPACES,ScopedRuntime,project_path
 from app.db import DB
 
 KEY='test-only-scope-key-'+40*'x'
@@ -521,7 +521,8 @@ async def test_verify_and_preview_use_the_agent_workspace(scoped):
 async def test_workspace_limit_and_revoke_cover_agent_workspaces(scoped):
     scope,s,identity,calls=scoped
     await grant(scope,s);native(identity,'LegacyNative01')
-    for i in range(8):await scope.tool(KEY,request('project_create',eid='50'+str(i),project='w'+str(i)))
+    assert MAX_WORKSPACES==32  # owner decision, 2026-12-14
+    for i in range(MAX_WORKSPACES):await scope.tool(KEY,request('project_create',eid='5'+str(i).zfill(3),project='w'+str(i)))
     with pytest.raises(HTTPException) as e:await scope.tool(KEY,request('project_create',eid='59',project='one-too-many'))
     assert e.value.status_code==413
     pid=s.db.one("SELECT project FROM cv_scope_workspaces WHERE name='w1'")['project']

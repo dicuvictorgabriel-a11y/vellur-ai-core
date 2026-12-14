@@ -28,7 +28,7 @@ from .convergence import digest, PREFIX, TERMINAL
 POLICY=1
 OPERATIONS={'read','list','write','godot_info','godot_import','godot_run','godot_export','verify','status','projects','project_create','run'} | LIBRARY_ACTIONS
 WORKSPACE=re.compile(r'[a-z0-9][a-z0-9-]{1,39}')
-MAX_WORKSPACES=8
+MAX_WORKSPACES=32
 # Hourly caps per caller, in two buckets so observing never competes with work:
 # status/list/read cannot be starved by builds, and cannot exhaust the work budget.
 READ_ONLY={'status','projects','read','list','godot_info','library_status','deps_list','github_inspect'}
