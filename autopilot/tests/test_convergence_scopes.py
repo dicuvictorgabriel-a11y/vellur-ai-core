@@ -17,6 +17,10 @@ KEY='test-only-scope-key-'+40*'x'
 @pytest.fixture
 async def scoped(tmp_path):
     db=DB(str(tmp_path/'cv.db'));calls=[]
+    # The fake executor keeps a file table: 'source.gd' exists, every other path
+    # exists only once written (the controller reads before a write to decide
+    # between create-only and compare-and-swap).
+    files={'source.gd'}
     identity={'workflowId':'wrapper','workflowVersionId':'approved-v1','status':'running','data':{}}
     async def transport(req):
         if req.url.host=='n8n':
@@ -29,7 +33,9 @@ async def scoped(tmp_path):
         elif body['action']=='fingerprint':result={'fingerprint':'fixed-source','files':{}}
         elif body['action']=='verify':result={'verified':True,'manifest':{'index.html':'sha'},'report':{'ok':True}}
         elif body['action']=='read' and body['path']=='export_presets.cfg':result={'content':'[preset.0]\nname="Web"\nplatform="Web"\n[preset.0.options]\nvariant/thread_support=false\n'}
+        elif body['action']=='read' and body['path'] not in files:return httpx.Response(404,json={'detail':'not found'})
         else:result={'exit_code':0,'path':body.get('path'),'sha256':'a'*64,'content':'source'}
+        if body['action']=='write':files.add(body['path'])
         return httpx.Response(200,json=result)
     s=Convergence(db,{'n8n_url':'http://n8n','worker_url':'http://worker','api_key':'test-api-key','tool_key':'test-tool-key','agent_id':'agent','tool_workflows':['legacy'],'public_origin':'https://lab.invalid','data_dir':str(tmp_path)},httpx.MockTransport(transport))
     db.x('INSERT INTO cv_projects VALUES(7,?,1)',('VISION',))
@@ -124,10 +130,15 @@ async def test_model_cannot_override_project_or_command(scoped):
 @pytest.mark.asyncio
 async def test_routine_write_is_create_only_or_compare_and_swap(scoped):
     scope,_,_,calls=scoped
-    await scope.tool(KEY,request('write',content='source'))
+    await scope.tool(KEY,request('write',path='new.gd',content='source'))
     assert calls[-1]['create_only'] is True
     await scope.tool(KEY,request('write',eid='2',content='changed',expected_sha256='a'*64))
     assert calls[-1]['create_only'] is False and calls[-1]['expected_sha256']=='a'*64
+    # Overwriting an existing file without its current hash is refused before the executor.
+    sent=len(calls)
+    with pytest.raises(HTTPException) as e:await scope.tool(KEY,request('write',eid='3',content='blind'))
+    assert e.value.status_code==409 and e.value.detail['code']=='write_requires_hash'
+    assert all(c['action']!='write' for c in calls[sent:])
 
 
 @pytest.mark.asyncio
@@ -345,7 +356,7 @@ async def test_bound_lab_verification_and_revoke_keep_shared_lifecycle(scoped):
     result=await scope.tool(KEY,request('verify'))
     assert result['verification']['verified'] and s.get(rid)['state']=='running'
     assert s.get(rid)['result']['verification']['verified']
-    await scope.tool(KEY,request('write',eid='2',content='changed'))
+    await scope.tool(KEY,request('write',eid='2',content='changed',expected_sha256='a'*64))
     assert 'verification' not in s.get(rid)['result']
     await scope.revoke('project-vision')
     assert s.get(rid)['state']=='cancelled' and calls[-1]['action']=='cancel'
@@ -369,9 +380,12 @@ async def test_payload_errors_are_diagnostic_400_without_authorization_changes(s
 
 
 @pytest.fixture
-def files_runtime():
+def files_runtime(monkeypatch):
     import importlib.util
     from pathlib import Path
+    # Production runs `python3 /opt/convergence_executor.py`, which puts the script's
+    # directory (with library_store.py) on sys.path; loading by file path does not.
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2]/'agent'))
     spec=importlib.util.spec_from_file_location('scoped_executor_files',Path(__file__).resolve().parents[2]/'agent/convergence_executor.py')
     module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
     assert module.SECRET is None
