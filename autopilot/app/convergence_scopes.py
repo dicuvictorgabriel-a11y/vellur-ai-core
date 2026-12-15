@@ -128,8 +128,8 @@ def edit_specs(value):
         if not isinstance(old,str) or not old:raise edit_error(400,'edit_invalid',edit=i,reason='old must be non-empty text; use write for new files')
         if not isinstance(new,str):raise edit_error(400,'edit_invalid',edit=i,reason='new must be text (empty deletes)')
         if type(every) is not bool:raise edit_error(400,'edit_invalid',edit=i,reason='all must be a boolean')
-        if old==new:raise edit_error(400,'edit_invalid',edit=i,reason='old equals new')
         out.append((old,new,every))
+    if all(old==new for old,new,_ in out):raise edit_error(400,'edit_invalid',reason='every edit has old equal to new: nothing to change; nothing was written')
     return out
 
 
@@ -141,12 +141,20 @@ def apply_edits(text,specs):
     """All-or-nothing exact replacements, applied in order to an in-memory copy."""
     counts=[]
     for i,(old,new,every) in enumerate(specs):
+        if old==new:
+            counts.append(0);continue
         n=text.count(old)
+        stripped=old.strip()
+        if n==0 and stripped and stripped!=old and text.count(stripped)==1:
+            # Same text apart from leading/trailing whitespace, found exactly once: replace the trimmed text and keep
+            # the file's own surrounding whitespace (new is trimmed by the same amounts it differs from old).
+            lead=old[:len(old)-len(old.lstrip())];trail=old[len(old.rstrip()):]
+            body=new[len(lead):] if new.startswith(lead) else new.lstrip()
+            body=body[:len(body)-len(trail)] if trail and body.endswith(trail) else body.rstrip() if trail else body
+            text=text.replace(stripped,body,1);counts.append(1);continue
         if n==0:
             hint=None
-            stripped=old.strip()
-            if stripped and stripped!=old and text.count(stripped)==1:
-                hint=f'matches only without leading/trailing whitespace, at line {line_of(text,text.index(stripped))}'
+            if False:pass
             else:
                 first=next((l.strip() for l in old.split('\n') if l.strip()),'')
                 lines=[k+1 for k,l in enumerate(text.split('\n')) if first and l.strip()==first][:5]
@@ -314,6 +322,9 @@ class ScopedRuntime:
     async def tool(self,key,body):
         scope,eid,parent=await self.identity(key,body)
         payload=body.get('payload')
+        if payload is None or payload=={} or (isinstance(payload,str) and not payload.strip()):
+            raise HTTPException(400,{'code':'payload_missing','message':'The tool call had no payload; nothing was executed. '
+                'Send the operation as payload, for example {"action":"read","path":"index.html"}.'})
         if isinstance(payload,str):
             try:payload=json.loads(payload)
             except json.JSONDecodeError as e:
@@ -479,7 +490,12 @@ class ScopedRuntime:
                         'path':payload['path'],'next_action':{'action':'read','path':payload['path']}}) from None
                 raise
             if key and result.get('sha256'):self.remember(key,result['sha256'])
-            return {**result,**({'replaced':replaced} if replaced is not None else {})}
+            extra={}
+            if replaced is not None:
+                extra['replaced']=replaced
+                skipped=[i for i,n in enumerate(replaced) if n==0]
+                if skipped:extra['skipped']={'edits':skipped,'reason':'old equals new: nothing to change'}
+            return {**result,**extra}
         if action in ('read','list'):
             try:result=await s.worker({**base,**payload})
             except httpx.HTTPStatusError:
@@ -497,6 +513,12 @@ class ScopedRuntime:
             out.update(await s.screenshots.receipt(s.get(rid),out.get('verification') or {},payload.get('attach',True),principal,model))
             notes=diagnose(out.get('verification'))
             if notes:out['diagnosis']=notes
+            facts=out.get('verification') or {}
+            if not facts.get('verified') and (facts.get('report') or {}).get('performance_limited') and out.get('preview_url'):
+                out['verify_status']='performance_limited'
+                out['verify_note']=('The page loads and renders without errors; only frame pacing is limited by the sandbox software WebGL, '
+                    'so this gate cannot pass for this scene. Repeating verify on unchanged code returns the same cached result. '
+                    'Do not optimise production graphics for the sandbox: rely on project tests and give the owner preview_url.')
             out.update(entrypoint='index.html',verification_scope='browser_runtime_only',task_completion_verified=False)
             return out
         commands={

@@ -122,11 +122,63 @@ async function pixelStats(page, png, rects) {
       };
       return { colors: colors.size, std: Math.round(Math.sqrt(Math.max(0, sq / n - mean * mean)) * 10) / 10, area: w * h,
                luma: { p10: percentile(0.1), p50: percentile(0.5), p90: percentile(0.9),
-                       crushed: luminance.slice(0, 9).reduce((a, b) => a + b, 0) / n },
+                       crushed: luminance.slice(0, 9).reduce((a, b) => a + b, 0) / n,
+                       clipped: luminance.slice(250).reduce((a, b) => a + b, 0) / n },
                hist: hist.map((v) => v / n), grid: grid.map((v, i) => (gn[i] ? v / gn[i] : 0)) };
     };
     return { page: measure(0, 0, c.width, c.height), rects: rects.map((r) => measure(r.x, r.y, r.width, r.height)) };
   }, { b64: png.toString('base64'), rects });
+}
+
+// Text "eyes" for text-only models: a plain description of a screenshot from the pixel statistics above (exposure,
+// contrast, dominant colours, a 3x3 brightness map) plus the visible UI text, and the same for the canvas alone.
+const TONE = [[15, 'black'], [40, 'very dark'], [80, 'dark'], [150, 'mid-tone'], [210, 'bright'], [256, 'blown out']];
+const tone = (l) => TONE.find(([t]) => l < t)[1];
+function colourName(bin) {
+  const r = (bin >> 4) * 85, g = ((bin >> 2) & 3) * 85, b = (bin & 3) * 85;
+  const max = Math.max(r, g, b), min = Math.min(r, g, b), l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  const shade = l < 40 ? 'near-black ' : l < 100 ? 'dark ' : l > 200 ? 'light ' : '';
+  if (max - min < 60) return l < 40 ? 'black' : l > 220 ? 'white' : shade + 'grey';
+  const hue = r >= g && r >= b ? (g > b + 40 ? (g >= r - 40 ? 'yellow' : 'orange') : b > g + 40 ? 'magenta' : 'red')
+    : g >= b ? (r > b + 40 ? 'yellow-green' : b > r + 40 ? 'teal' : 'green') : (r > g + 40 ? 'purple' : g > r + 40 ? 'cyan' : 'blue');
+  return shade + hue;
+}
+function describeStats(st) {
+  if (!st || !st.area || !st.luma) return null;
+  const { p10, p50, p90, crushed, clipped } = st.luma;
+  const colours = [];
+  st.hist.map((v, i) => [v, i]).sort((a, b) => b[0] - a[0]).forEach(([v, i]) => {
+    const name = colourName(i);
+    if (v >= 0.03 && colours.length < 5 && !colours.some((c) => c.startsWith(name + ' '))) colours.push(`${name} ${Math.round(v * 100)}%`);
+  });
+  const g = st.grid || [], cell = (r, c) => {
+    let sum = 0, n = 0;
+    for (let y = Math.floor(r * 8 / 3); y < Math.floor((r + 1) * 8 / 3); y++) for (let x = Math.floor(c * 8 / 3); x < Math.floor((c + 1) * 8 / 3); x++) { sum += g[y * 8 + x] || 0; n++; }
+    return n ? sum / n : 0;
+  };
+  const rows = ['top', 'middle', 'bottom'].map((name, r) => `${name}: ${[0, 1, 2].map((c) => tone(cell(r, c))).join(' / ')}`);
+  const range = p90 - p10;
+  return {
+    exposure: `${tone(p50)} overall (median luminance ${p50}/255, p10 ${p10}, p90 ${p90})`,
+    contrast: range < 25 ? 'very flat' : range < 60 ? 'low' : range < 140 ? 'moderate' : 'high',
+    crushed_blacks: `${Math.round(crushed * 100)}% of pixels`, clipped_highlights: `${Math.round(clipped * 100)}% of pixels`,
+    colours, brightness_map: rows, distinct_colours: st.colors,
+  };
+}
+async function uiText(page) {
+  return page.evaluate(() => {
+    const out = [], vw = innerWidth, vh = innerHeight; let cover = 0;
+    for (const el of document.querySelectorAll('body *')) {
+      if (el.closest('canvas,script,style')) continue;
+      const st = getComputedStyle(el), r = el.getBoundingClientRect();
+      if (st.visibility === 'hidden' || st.display === 'none' || +st.opacity === 0 || r.width < 2 || r.height < 2 || r.bottom < 0 || r.top > vh) continue;
+      const bg = st.backgroundColor.match(/[\d.]+/g);
+      if (bg && (bg.length < 4 || +bg[3] > 0.5)) cover = Math.max(cover, (Math.min(r.right, vw) - Math.max(r.left, 0)) * (Math.min(r.bottom, vh) - Math.max(r.top, 0)) / (vw * vh));
+      const own = [...el.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join(' ').replace(/\s+/g, ' ').trim();
+      if (own && out.length < 12) out.push(own.slice(0, 80));
+    }
+    return { text: out, largest_opaque_panel: `${Math.round(cover * 100)}% of the screen` };
+  }).catch(() => null);
 }
 
 const visible = (s) => s.area > 0 && (s.colors >= 4 || s.std >= 3);
@@ -1213,6 +1265,11 @@ async function basics(s, first) {
   const stats = await pixelStats(s.probe, png, []).catch(() => null);
   const c = await canvasShot(page, s.probe, null).catch(() => null);
   if (stats) { out.pixels = { colors: stats.page.colors, std: stats.page.std, area: stats.page.area }; out.blank = !(stats.page.colors >= 3 || stats.page.std >= 2); }
+  // `look` is what a sighted reviewer would say first; models without image input read this instead of the PNG.
+  const ui = await uiText(page);
+  const scene = c && c.all[0] ? describeStats(c.all[0]) : null;
+  out.look = { screen: stats ? describeStats(stats.page) : null, ...(scene ? { scene_canvas_only: scene } : {}), ...(ui ? { ui } : {}) };
+  if (scene && c.all[0].luma.p90 < 20) out.look.warning = 'the 3D canvas alone is almost entirely black: the scene is unlit, not yet rendered, or hidden behind the UI';
   if (c) out.canvases = c.rects.slice(0, 8).map((r, i) => ({ width: Math.round(r.width), height: Math.round(r.height), colors: c.all[i].colors,
                                                              std: c.all[i].std, area: c.all[i].area, rendered: visible(c.all[i]) }));
 }
@@ -1586,4 +1643,4 @@ if (require.main === module) (async () => {
   process.exitCode = result.validation?.status === 'failed' ? 1 : result.ok ? 0 : 2;
 })();
 
-module.exports = { frameLimited, validationStates };
+module.exports = { frameLimited, validationStates, describeStats, colourName };

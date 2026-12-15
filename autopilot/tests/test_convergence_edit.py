@@ -105,7 +105,7 @@ async def test_t4_no_match_and_whitespace_hints_write_nothing(rt):
     await create(rt,content='function f() {\n    return 1;\n}\n')
     d=await expect(rt['call']({'action':'edit','path':'src/game.js','edits':[{'old':'return 2;','new':'x'}]}),422,'edit_no_match')
     assert d['edit']==0 and 'Nothing was written' in d['message']
-    d=await expect(rt['call']({'action':'edit','path':'src/game.js','edits':[{'old':'\treturn 1;','new':'x'}]}),422,'edit_no_match')
+    d=await expect(rt['call']({'action':'edit','path':'src/game.js','edits':[{'old':'\treturn 1;\n\t}','new':'x'}]}),422,'edit_no_match')
     assert 'line(s) [2]' in d['hint'] or 'line 2' in d['hint']
     assert disk(rt,'game.js')=='function f() {\n    return 1;\n}\n'
 
@@ -221,6 +221,7 @@ def test_t14_failed_write_leaves_the_original_and_no_temp_file(executor,tmp_path
     ({'action':'edit','path':'src/game.js','edits':[{'old':'','new':'x'}]},400),
     ({'action':'edit','path':'src/game.js','edits':[]},400),
     ({'action':'edit','path':'src/game.js','edits':[{'old':'a','new':'a'}]},400),
+    ({'action':'edit','path':'src/game.js','edits':[{'old':'a','new':'a'},{'old':'b','new':'b'}]},400),
     ({'action':'edit','path':'src/game.js','edits':[{'old':'a','new':'b','regex':True}]},400),
     ({'action':'edit','path':'../escape.js','edits':[{'old':'a','new':'b'}]},403),
     ({'action':'edit','path':'src/game.js','edits':[{'old':'a','new':'b'}],'content':'x'},400),
@@ -296,3 +297,46 @@ async def test_read_of_an_unreadable_existing_file_is_read_rejected(rt):
     await expect(rt['call']({'action':'read','path':'src/big.bin'}),400,'read_rejected')
     ok=await rt['call']({'action':'read','path':'src/game.js'})
     assert ok['sha256'] and ok['ok'] is not False
+
+
+@pytest.mark.asyncio
+async def test_noop_edits_are_skipped_and_reported_the_rest_applies(rt):
+    await create(rt)
+    r=await rt['call']({'action':'edit','path':'src/game.js','edits':[{'old':'let a = 1;','new':'let a = 1;'},{'old':'let a = 1;','new':'let a = 3;'}]})
+    assert r['replaced']==[0,1] and r['skipped']['edits']==[0]
+    assert disk(rt,'game.js').startswith('let a = 3;\n')
+
+
+@pytest.mark.asyncio
+async def test_trimmed_unique_match_applies_and_keeps_file_whitespace(rt):
+    await create(rt,content='function f() {\n    return 1;\n}\n')
+    r=await rt['call']({'action':'edit','path':'src/game.js','edits':[{'old':'\treturn 1;\n','new':'\treturn 5;\n'}]})
+    assert r['replaced']==[1]
+    assert disk(rt,'game.js')=='function f() {\n    return 5;\n}\n'
+
+
+@pytest.mark.asyncio
+async def test_trimmed_match_that_is_ambiguous_is_still_refused(rt):
+    await create(rt,content='x = 1;\nx = 1;\n')
+    await expect(rt['call']({'action':'edit','path':'src/game.js','edits':[{'old':'  x = 1;','new':'  x = 2;'}]}),422)
+    assert disk(rt,'game.js')=='x = 1;\nx = 1;\n'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('payload',[{},None,''])
+async def test_empty_payload_is_payload_missing(rt,payload):
+    d=await expect(rt['call'](payload),400,'payload_missing')
+    assert 'action' in d['message'] and not rt['calls']
+
+
+def test_previewable_only_for_clean_performance_limited_pages():
+    from app.convergence import previewable
+    view={'page_errors':[],'failed_requests':[],'status':200,'blank':False}
+    ok={'source_unchanged':True,'manifest':{'index.html':'h'},'report':{'execution_ok':True,'performance_limited':True,
+        'validation':{'status':'unavailable'},'viewports':[view]}}
+    assert previewable(ok)
+    assert not previewable({**ok,'source_unchanged':False})
+    assert not previewable({**ok,'report':{**ok['report'],'viewports':[{**view,'page_errors':['boom']}]}})
+    assert not previewable({**ok,'report':{**ok['report'],'viewports':[{**view,'blank':True}]}})
+    assert not previewable({**ok,'report':{**ok['report'],'performance_limited':False}})
+    assert not previewable({**ok,'report':{**ok['report'],'validation':{'status':'failed'}}})

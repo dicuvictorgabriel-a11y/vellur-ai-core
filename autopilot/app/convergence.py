@@ -26,6 +26,16 @@ PREFIX = "/autopilot/api/convergence"
 TERMINAL = {"succeeded", "unverified", "failed", "cancelled", "interrupted"}
 
 
+def previewable(facts):
+    """A page the gate could not pass only because sandbox frame pacing limits coverage: it loaded, ran without
+    errors or failed requests and drew something. It stays unverified, but the owner can still open it."""
+    report=(facts or {}).get('report') or {}
+    views=report.get('viewports') or []
+    return bool(facts.get('source_unchanged') and report.get('execution_ok') and report.get('performance_limited')
+        and (report.get('validation') or {}).get('status')!='failed' and 'index.html' in (facts.get('manifest') or {}) and views
+        and not any(v.get('page_errors') or v.get('failed_requests') or v.get('load_error') or v.get('blank') or (v.get('status') or 200)>=400 for v in views))
+
+
 def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
@@ -348,11 +358,11 @@ class Convergence:
                     after=await self.worker({'project':row['project'],'run':rid,'action':'fingerprint'})
                     if after['fingerprint']!=before['fingerprint']:
                         facts['verified']=False;facts['source_unchanged']=False
-                    if facts.get('verified'):
+                    if facts.get('verified') or previewable(facts):
                         self.db.x('INSERT OR REPLACE INTO cv_verifications VALUES(?,?,?)',(row['project'],fingerprint,json.dumps(facts)))
                 result={**row['result'],'verification':facts,'verification_cache_hit':cached,
                         'verification_summary':'Independent NOVA browser gate: '+('passed' if facts.get('verified') else 'not verified')}
-                if facts.get('verified'):
+                if facts.get('verified') or previewable(facts):
                     result['preview_url']=self.grant(row,'preview',{**facts.get('manifest',{}),'__library_bindings__':bindings})+'index.html'
                     if facts.get('screenshot_id'):
                         result['screenshot_url']=self.grant(row,'screenshot',{'id':facts['screenshot_id'],'sha256':facts['screenshot_sha256']})+'screenshot.png'
